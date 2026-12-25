@@ -57,3 +57,100 @@ test('ETF view identifies shortened names, sorts without moving missing values u
   assert.equal(panel.textContent, '公司')
   assert.equal(w.portfolioEtf.active, false)
 })
+
+const comparison = readFileSync(new URL('../portfolio/overlap.html', import.meta.url), 'utf8')
+const baseSymbol = '510330.XSHG'
+const peerSymbol = '159919.XSHE'
+const extraSymbol = '588000.XSHG'
+const stock = (symbol, weight) => ({symbol, weight, name:'股票'})
+const data = (rows, daily=true) => ({
+  ok:true, name:'沪深300ETF', daily, date:daily?'2025-01-10':'2024-12-31',
+  source:'示例', rows, refresh_after:10,
+})
+async function mountComparison(t, {held, directory, snapshots}) {
+  const dom = new JSDOM('<head>' + fragment + comparison + '</head><body><button id="securityTabCompany"></button><section></section></body>',
+    {runScripts:'outside-only', pretendToBeVisual:true})
+  const w = dom.window
+  t.after(() => w.close())
+  const panel = w.document.querySelector('section')
+  const sync = () => w.portfolioEtf.sync(panel, baseSymbol, '沪深300ETF', 'company', 'zh')
+  const calls = []
+  Object.assign(w, {
+    __FT_KLINE_APP__: {action: async (name,args) => {
+      calls.push([name,args.symbol])
+      if (name === 'etf_profile') return {ok:true, etf:true}
+      if (name === 'etf_peers') return {ok:true,items:held}
+      if (name === 'etf_directory') return {ok:!!directory,items:directory}
+      if (name === 'etf_components') return snapshots[args.symbol]
+      throw Error(name)
+    }},
+    renderSecurityWorkspace:sync, reportSize(){}, dismissActivityNotice(){},
+    reloadIconMarkup:()=>'', escapeHtml:s=>String(s).replaceAll('<','&lt;'), insightEmptyMarkup:s=>s,
+  })
+  for(const script of w.document.querySelectorAll('script')) w.eval(script.textContent)
+  sync()
+  const find = selector => panel.querySelector(selector)
+  find('[data-etf-tab="overlap"]').click() // The initial component request is still pending.
+  await setImmediate()
+  const input = find('input')
+  const search = async q => {
+    input.focus()
+    input.value=q
+    input.dispatchEvent(new w.Event('input'))
+    await setImmediate()
+  }
+  return {panel, find, search, calls}
+}
+
+test('overlap sums minimum weights, keeps missing weights unknown and searches outside the account', async t => {
+  const base = {symbol:baseSymbol,name:'基准ETF'}
+  const peer = {symbol:peerSymbol,name:'另一个ETF'}
+  const extra = {symbol:extraSymbol,name:'科创50ETF'}
+  const a='600000.XSHG', b='000001.XSHE', c='600001.XSHG'
+  const {panel,find,search,calls} = await mountComparison(t,{
+    held:[base,peer], directory:[base,peer,extra],
+    snapshots:{
+      [baseSymbol]:data([stock(a,5),stock(b,2),stock(c,null)]),
+      [peerSymbol]:data([stock(b,8),stock(a,3),stock(c,4)]),
+      [extraSymbol]:data([stock('688001.XSHG',10)],false),
+    },
+  })
+  assert.equal(panel.querySelectorAll('[data-peer]').length,1)
+  assert.equal(find('[data-peer] b').textContent,'5.00%')
+  assert.equal(find('[data-peer] .etf-limited').textContent,'部分')
+  find('[data-peer] button').click()
+  assert.equal(panel.querySelectorAll('.etf-details tbody tr').length,3)
+  assert.equal(find('.etf-details tbody tr:last-child td:last-child').textContent,'—')
+  assert.equal(calls.filter(([n,id])=>n==='etf_components' && id===baseSymbol).length,1)
+  await search('ETF')
+  assert.equal(panel.querySelectorAll('[data-pick]').length,1)
+  await search('科创')
+  find('[data-pick]').click()
+  await setImmediate()
+  assert.equal(find('tr.open b').textContent,'—')
+  assert.match(find('.etf-details').textContent,/未见共同/)
+  assert.match(find('tr.open').textContent,/临时对比/)
+  await search('588000')
+  assert.equal(find('[data-pick]'),null)
+  find('[data-remove]').click()
+  assert.equal(panel.querySelectorAll('[data-peer]').length,1)
+  find('[data-etf-tab="stocks"]').click()
+  await setImmediate()
+  assert.equal(panel.querySelectorAll('[data-stock]').length,3)
+})
+
+test('a six-digit code works without the directory or other holdings and a removed comparison stays removed', async t => {
+  let resolve
+  const pending = new Promise(done=>{resolve=done})
+  const {panel,find,search,calls} = await mountComparison(t,{
+    held:[], snapshots:{[baseSymbol]:data([stock('600000.XSHG',8)]), [extraSymbol]:pending},
+  })
+  assert.match(panel.textContent,/没有其他可对比/)
+  await search('588000')
+  find('[data-pick]').click()
+  assert.equal(calls.at(-1)[1],extraSymbol)
+  find('[data-remove]').click()
+  resolve(data([stock('600000.XSHG',5)]))
+  await setImmediate()
+  assert.equal(find('[data-peer]'),null)
+})

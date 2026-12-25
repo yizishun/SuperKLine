@@ -1,7 +1,8 @@
 <style>
   .etf-top, .etf-feed { display:flex; gap:6px 12px; align-items:center; flex-wrap:wrap; }
   .etf-top { padding:12px 0 8px; }
-  .etf-top strong { font-size:14px; }
+  .etf-top .security-nav-tab { height:28px; font-size:13px; }
+  .etf-top .security-nav-tab.active::after { bottom:-1px; }
   .etf-top .btn { margin-left:auto; }
   .etf-top span, .etf-feed, .etf-method, .etf-grid small { color:var(--text-soft); font-size:11px; font-variant-numeric:tabular-nums; }
   .etf-feed { justify-content:space-between; margin:0 0 10px; }
@@ -32,20 +33,41 @@ window.portfolioEtf = (() => {
   const signed = (v, digits, unit) => v == null ? "—" : (v > 0 ? "+" : "") + num(v, digits, unit);
   const tone = value => value > 0 ? "up" : value < 0 ? "down" : "";
 
-  function render(s) {
+  function render(s, refreshAll = false) {
     const {panel, data, en} = s;
     const text = (zh, english) => en ? english : zh;
     const rows = data?.rows || [];
     const coverage = rows.reduce((n, r) => n + (r.weight ?? 0), 0);
     const maximum = Math.max(0, ...rows.map(r => r.weight));
-    const title = text("成分股", "Constituents");
+    const tabs = [[false,text("成分股", "Constituents")], [true,text("持仓重叠", "Overlap")]].map(([mode,label]) => {
+      const active = mode === Boolean(s.overlap);
+      return `<button class="security-nav-tab${active ? " active" : ""}" data-etf-tab="${mode ? "overlap" : "stocks"}" aria-pressed="${active}">${label}</button>`;
+    }).join("");
     const refresh = text("刷新", "Refresh");
     const weighted = rows.filter(r => r.weight != null).length;
     const count = rows.length ? text(rows.length + " 只 · ", rows.length + " stocks · ") +
       (data.daily ? text("估算权重合计 ", "Est. weight ") : text("披露权重合计 ", "Reported weight ")) +
       (maximum ? num(coverage, 2) : "—") + (weighted < rows.length ? text("（" + weighted + " 只有权重）", " (" + weighted + " weighted)") : "") : "";
-    const top = `<div class="etf-top"><strong>${title}</strong><span>${count}</span>
+    const top = `<div class="etf-top">${tabs}<span>${s.overlap ? "" : count}</span>
       <button type="button" class="btn workspace-reload" data-refresh>${reloadIconMarkup()}${refresh}</button></div>`;
+    function mount(content) {
+      panel.innerHTML = top + content;
+      panel.querySelector("[data-refresh]").onclick = () => refreshView(s);
+      for (const tab of panel.querySelectorAll("[data-etf-tab]")) tab.onclick = () => {
+        const overlap = tab.dataset.etfTab === "overlap";
+        if (overlap === Boolean(s.overlap)) return;
+        clearTimeout(s.timer);
+        s.overlap = overlap;
+        render(s);
+        if (!overlap) load(s);
+      };
+    }
+    if (s.overlap) {
+      mount('<div class="etf-overlap"></div>');
+      panel.setAttribute("aria-busy", "false");
+      window.showEtfOverlap(s, {call, text, num, refreshAll});
+      return;
+    }
     let body = "";
     if (s.error) body += `<p role="status" class="etf-method">${text("更新失败，请重试。", "Update failed. Try again.")}</p>`;
     if (!rows.length && !s.error) {
@@ -83,9 +105,7 @@ window.portfolioEtf = (() => {
     const focus = panel.contains(document.activeElement) ? document.activeElement : null;
     const selector = focus?.dataset.sort ? '[data-sort="' + focus.dataset.sort + '"]' :
       focus?.closest("[data-stock]") ? '[data-stock="' + focus.closest("[data-stock]").dataset.stock + '"] button' : "";
-    panel.innerHTML = top + body;
-    const button = panel.querySelector("[data-refresh]");
-    button.onclick = () => load(s);
+    mount(body);
     for (const th of panel.querySelectorAll("[data-sort]")) th.onclick = () => {
       s.desc = th.dataset.sort === s.key ? !s.desc : true;
       s.key = th.dataset.sort;
@@ -103,8 +123,13 @@ window.portfolioEtf = (() => {
     reportSize();
   }
 
+  function refreshView(s) {
+    if (s.overlap) return render(s, true);
+    return load(s);
+  }
+
   async function load(s) {
-    if (!visible(s) || s.busy) return;
+    if (!visible(s) || s.overlap || s.busy) return;
     clearTimeout(s.timer);
     s.busy = true;
     s.panel.setAttribute("aria-busy", "true");
@@ -112,7 +137,8 @@ window.portfolioEtf = (() => {
     button.disabled = true;
     button.classList.add("loading");
     try {
-      const data = await call("etf_components", s.symbol);
+      s.pending = call("etf_components", s.symbol);
+      const data = await s.pending;
       if (!data?.ok || !Array.isArray(data.rows)) throw Error();
       s.data = data;
       s.error = false;
@@ -120,8 +146,9 @@ window.portfolioEtf = (() => {
       s.error = true;
     } finally {
       s.busy = false;
+      s.pending = null;
       if (current === s) s.panel.setAttribute("aria-busy", "false");
-      if (visible(s)) {
+      if (visible(s) && !s.overlap) {
         render(s);
         const seconds = s.error ? 30 : s.data.refresh_after;
         s.timer = setTimeout(() => load(s), seconds * 1000);
@@ -134,7 +161,8 @@ window.portfolioEtf = (() => {
     const candidate = /^(5[1268]\d{4}\.XSHG|15\d{4}\.XSHE)$/.test(symbol);
     if (!current || symbol !== current.symbol) {
       clearTimeout(current?.timer);
-      current = {panel, symbol, en, key:"weight", desc:true, ...sorts.get(symbol)};
+      if (current) current.active = false;
+      current = {panel, symbol, name, en, key:"weight", desc:true, ...sorts.get(symbol)};
       if (candidate && !profiles.has(symbol)) {
         const target = current;
         call("etf_profile", symbol).then(result => {
@@ -167,6 +195,6 @@ window.portfolioEtf = (() => {
     if (document.hidden) clearTimeout(current.timer);
     else load(current);
   });
-  return {sync, get active() { return current?.active; }, refresh: () => load(current)};
+  return {sync, get active() { return current?.active; }, refresh: () => refreshView(current)};
 })();
 </script>

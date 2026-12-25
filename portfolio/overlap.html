@@ -1,0 +1,251 @@
+<style>
+  .etf-compare-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:6px 0 14px; flex-wrap:wrap; }
+  .etf-compare-bar strong { font-size:13px; }
+  .etf-overlap small { display:block; font-size:11px; line-height:1.6; color:var(--text-soft); font-weight:400; }
+  .etf-find { width:245px; max-width:100%; position:relative; }
+  .etf-find input { width:100%; border:1px solid var(--border); background:var(--bg-soft); border-radius:4px; padding:7px 9px; font:inherit; color:var(--text); font-size:12px; }
+  .etf-find input:focus { outline:1px solid var(--accent); }
+  .etf-matches { position:absolute; top:calc(100% + 4px); width:100%; z-index:4; border:1px solid var(--border); border-radius:4px; box-shadow:var(--shadow); background:var(--bg); max-height:260px; overflow:auto; }
+  .etf-matches button, .etf-matches p { display:flex; align-items:center; gap:6px; width:100%; margin:0; padding:9px; font-size:12px; text-align:left; }
+  .etf-overlap button { background:transparent; border:0; font-family:inherit; color:inherit; cursor:pointer; }
+  .etf-matches button:focus, .etf-matches button:hover, .etf-summary:hover, .etf-summary.open { background:var(--bg-soft); }
+  .etf-overlap .etf-summary:has([aria-expanded]) { cursor:pointer; }
+  .etf-summary td:first-child { white-space:normal; overflow-wrap:anywhere; }
+  .etf-summary button { font-size:12px; text-align:left; padding:0; }
+  .etf-summary .etf-remove { padding:0 6px; color:var(--text-soft); font-size:16px; }
+  .etf-summary .etf-remove:hover, .etf-summary.open button[aria-expanded] { color:var(--accent); }
+  .etf-summary .etf-meter { display:inline-block; width:68px; height:4px; background:var(--border); vertical-align:middle; margin-right:10px; }
+  .etf-meter i { display:block; height:100%; background:var(--accent); opacity:.75; }
+  .etf-summary b { display:inline-block; min-width:54px; font-weight:600; }
+  .etf-summary .etf-limited { color:var(--warn); }
+  .etf-overlap td.etf-details { white-space:normal; padding:8px 12px 14px; }
+  .etf-details .company-data-table td { padding-block:7px; }
+  .etf-overlap .etf-details small { display:inline; margin-left:6px; }
+  @media (max-width:600px) {
+    .etf-summary .etf-meter { display:none; }
+    .etf-overlap .etf-details small { display:block; margin:0; }
+    .etf-overlap .company-data-table :is(td,th) { padding-inline:3px; }
+    .etf-overlap .company-data-table th { white-space:normal; }
+    .etf-find { width:100%; }
+  }
+</style>
+<script>
+(() => {
+  let directory;
+  function compare(base, peer) {
+    const weights = new Map(base.rows.map(r => [r.symbol, r.weight]));
+    const common = [];
+    for (const r of peer.rows) {
+      if (!weights.has(r.symbol)) continue;
+      const left = weights.get(r.symbol), right = r.weight;
+      const shared = left == null || right == null ? null : Math.min(left, right);
+      common.push({symbol:r.symbol, name:r.name, left, right, shared});
+    }
+    common.sort((a,b) => (b.shared ?? -1) - (a.shared ?? -1));
+    const partial = !base.daily || !peer.daily || base.date !== peer.date ||
+      [base, peer].some(d => d.rows.some(r => r.weight == null));
+    const known = common.filter(r => r.shared != null);
+    const score = partial && !known.length ? null : known.reduce((sum, r) => sum + r.shared, 0);
+    return {common, score, partial};
+  }
+
+  window.showEtfOverlap = function(s, {call, text, num, refreshAll}) {
+    const root = s.panel.querySelector(".etf-overlap");
+    const live = () => root.isConnected && s.active && s.overlap;
+    const extras = s.extras ??= new Map();
+    const peers = new Map();
+    const wait = text("加载中…", "Loading…");
+    const missing = text("暂无沪深成分", "No mainland stocks");
+    const failed = text("加载失败，请刷新", "Load failed. Refresh to retry.");
+    const placeholder = text("搜索 ETF 名称或代码进行对比", "Compare by ETF name or code");
+    const symbol = s.symbol;
+    let base, error, ready = false, expanded = s.expanded;
+    root.innerHTML = `<div class="etf-compare-bar">
+      <div data-base></div>
+      <div class="etf-find"><input type="search" autocomplete="off" aria-label="${placeholder}" placeholder="${placeholder}">
+      <div class="etf-matches" hidden></div></div></div>
+      <div data-results></div>
+      <p class="etf-method">${text("重叠度为共同股票在两只 ETF 中较小权重之和。仅比较沪深股票。标有「部分」的结果存在披露不全、权重缺失或日期差异，不能代表完整重叠度。",
+        "Overlap sums the smaller weight of each shared mainland stock. Partial results use incomplete holdings, missing weights or different dates.")}</p>`;
+    const results = root.querySelector("[data-results]");
+    const input = root.querySelector("input");
+    const matches = root.querySelector(".etf-matches");
+    function basis(d) {
+      const weighted = d.rows.filter(r => r.weight != null).length;
+      const coverage = weighted < d.rows.length ? text(" · 有权重 ", " · weighted ") + weighted + "/" + d.rows.length : "";
+      return escapeHtml(d.source) + " · " + (d.daily ? text("申赎清单", "basket") :
+        text("部分重仓股", "top holdings")) + " " + escapeHtml(d.date) + coverage;
+    }
+    const fund = d => escapeHtml(d.name) + " " + escapeHtml(d.symbol.slice(0,6));
+    const pct = n => num(n, 2);
+    function detail(p, result) {
+      const lines = result.common.map(r => `<tr><td>${escapeHtml(r.name)}<small>${escapeHtml(r.symbol.slice(0,6))}</small></td>
+        <td>${pct(r.left)}</td><td>${pct(r.right)}</td><td>${pct(r.shared)}</td></tr>`).join("");
+      const empty = result.partial ? text("可比数据中未见共同股票", "None found in available data") :
+        text("清单中没有共同的沪深股票", "No shared mainland stocks in the baskets");
+      return `<tr><td colspan="4" class="etf-details">${lines ? `<table class="company-data-table">
+        <thead><tr><th>${text("共同股票","Shared stocks")}</th><th>${symbol.slice(0,6)} ${text("权重","weight")}</th>
+        <th>${p.symbol.slice(0,6)} ${text("权重","weight")}</th><th>${text("重叠权重","Shared weight")}</th></tr></thead>
+        <tbody>${lines}</tbody></table>` : empty}</td></tr>`;
+    }
+    function summary(p) {
+      const result = p.comparison;
+      const open = result && expanded === p.symbol;
+      const label = text("移除临时对比", "Remove comparison");
+      const remove = extras.has(p.symbol) ? ` · ${text("临时对比","Temporary")}<button class="etf-remove" aria-label="${label} ${fund(p)}" data-remove>×</button>` : "";
+      const title = result ? `<button aria-expanded="${!!open}">${fund(p)}</button>` : fund(p);
+      const bar = result?.score == null ? "" : `<span class="etf-meter"><i style="width:${Math.min(100,result.score)}%"></i></span>`;
+      const limited = result?.partial ? `<small class="etf-limited">${text("部分", "Partial")}</small>` : "";
+      return `<tr class="etf-summary${open ? " open" : ""}" data-peer="${escapeHtml(p.symbol)}">
+        <td>${title}${remove}<small>${p.data ? basis(p.data) : ""}</small></td>
+        <td>${result ? bar + "<b>" + pct(result.score) + "</b>" + limited : p.error || wait}</td>
+        <td>${result ? result.common.length : "—"}</td><td>${result ? (open ? "▴" : "▾") : ""}</td></tr>
+        ${open ? detail(p, result) : ""}`;
+    }
+    function draw() {
+      if (!live()) return;
+      root.querySelector("[data-base]").innerHTML = `<strong>${fund({symbol, name:base?.name || s.name})}</strong>
+        <small>${base ? basis(base) : error || wait}</small>`;
+      const sorted = Array.from(peers.values()).sort((a,b) =>
+        (b.comparison?.score ?? -1) - (a.comparison?.score ?? -1));
+      if (error || !ready || !sorted.length) {
+        results.innerHTML = insightEmptyMarkup(error || (!ready ? wait :
+          text("没有其他可对比的 ETF，可搜索添加", "Search for another ETF to compare")));
+      } else {
+        results.innerHTML = `<table class="company-data-table"><thead><tr>
+          <th>${text("对比 ETF", "Compare with")}</th><th>${text("重叠度估算", "Est. overlap")}</th>
+          <th>${text("共同股票", "Shared stocks")}</th><th></th></tr></thead>
+          <tbody>${sorted.map(summary).join("")}</tbody></table>`;
+      }
+      reportSize();
+    }
+    results.onclick = event => {
+      const tr = event.target.closest("[data-peer]");
+      const id = tr?.dataset.peer;
+      if (!id) return;
+      if (event.target.closest("[data-remove]")) {
+        extras.delete(id);
+        peers.delete(id);
+        if (expanded === id) expanded = null;
+      } else if (peers.get(id)?.comparison) expanded = expanded === id ? null : id;
+      else return;
+      s.expanded = expanded;
+      draw();
+    };
+
+    async function resolve(p) {
+      try {
+        const data = await call("etf_components", p.symbol);
+        if (!live() || peers.get(p.symbol) !== p) return;
+        if (!data?.ok) throw Error();
+        if (data.etf === false) {
+          if (!extras.has(p.symbol)) peers.delete(p.symbol);
+          else p.error = text("非 ETF", "Not an ETF");
+        } else {
+          p.name = data.name || p.name;
+          p.data = data;
+          if (!data.rows.length) p.error = missing;
+          else p.comparison = compare(base, data);
+        }
+      } catch { p.error = failed; }
+      draw();
+    }
+    async function start() {
+      draw();
+      try {
+        const held = await call("etf_peers");
+        if (!live()) return;
+        if (!held?.ok) throw Error();
+        const data = refreshAll ? await call("etf_components", symbol) :
+          await (s.pending || s.data || call("etf_components", symbol));
+        if (!live()) return;
+        if (!Array.isArray(data?.rows)) throw Error();
+        base = data;
+        s.data = data;
+        if (!base.rows.length) error = missing;
+        for (const item of held.items) {
+          if (item.symbol !== symbol) peers.set(item.symbol, {...item});
+        }
+        for (const item of extras.values()) peers.set(item.symbol, {...item});
+        ready = true;
+      } catch { error = failed; }
+      draw();
+      if (error || !live()) return;
+      if (document.activeElement === input) search();
+      const queue = [...peers.values()];
+      async function worker() {
+        while (queue.length && live()) {
+          const p = queue.shift();
+          if (peers.get(p.symbol) === p) await resolve(p);
+        }
+      }
+      await Promise.all([worker(), worker(), worker()]);
+    }
+
+    let options = [];
+    function search() {
+      const q = input.value.trim().toUpperCase();
+      matches.hidden = !q;
+      if (!q) { options = []; return; }
+      const digits = q.match(/^(?:5[1268]|15)\d{4}$/);
+      const direct = digits ? q + (q.startsWith("5") ? ".XSHG" : ".XSHE") : "";
+      const blocked = id => id === symbol || peers.has(id);
+      options = (directory || []).filter(p => !blocked(p.symbol) &&
+        (p.symbol.startsWith(q) || p.name.toUpperCase().includes(q))).slice(0, 12);
+      if (direct && !blocked(direct) && !options.length && !directory?.length) options.push({symbol:direct, name:"ETF"});
+      const message = !ready ? wait : direct && blocked(direct) ? text("已在对比中", "Already included") :
+        !directory ? text("目录加载中，也可输入六位代码", "Loading names, or enter a code") :
+        !directory.length ? text("目录暂不可用，请输入六位代码", "Directory unavailable. Enter a code.") :
+        text("没有其他匹配的 ETF", "No other matching ETFs");
+      if (!ready || error) options = [];
+      matches.innerHTML = options.length ? options.map((item, i) =>
+        `<button data-pick="${i}">${fund(item)}</button>`).join("") : `<p>${error || message}</p>`;
+    }
+    function choose(i) {
+      const item = options[i];
+      if (!item || !live() || peers.has(item.symbol)) return;
+      extras.set(item.symbol, item);
+      const p = {...item};
+      peers.set(p.symbol, p);
+      s.expanded = expanded = p.symbol;
+      input.value = "";
+      matches.hidden = true;
+      draw();
+      resolve(p);
+    }
+    input.onfocus = async () => {
+      if (!directory?.length) {
+        try {
+          const result = await call("etf_directory");
+          directory = result?.items || [];
+        } catch { directory = []; }
+      }
+      if (live() && document.activeElement === input) search();
+    };
+    input.oninput = search;
+    matches.onclick = e => {
+      const choice = e.target.closest("[data-pick]");
+      if (choice) choose(Number(choice.dataset.pick));
+    };
+    const find = root.querySelector(".etf-find");
+    find.onfocusout = e => { if (!find.contains(e.relatedTarget)) matches.hidden = true; };
+    find.onkeydown = e => {
+      if (e.isComposing) return;
+      if (e.key === "Escape") matches.hidden = true;
+      if (e.key === "Enter" && e.target === input && !matches.hidden) {
+        e.preventDefault();
+        choose(0);
+      }
+      if (e.key === "ArrowUp" && e.target !== input) {
+        e.preventDefault();
+        (e.target.previousElementSibling || input).focus();
+      }
+      if (e.key === "ArrowDown" && !matches.hidden) {
+        e.preventDefault();
+        (e.target === input ? matches.querySelector("button") : e.target.nextElementSibling)?.focus();
+      }
+    };
+    start();
+  };
+})();
+</script>

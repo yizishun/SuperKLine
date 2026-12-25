@@ -21,13 +21,42 @@ def _read(url, form=None, limit=2_000_000):
         return response.read(limit)
 
 
+def _etf_name(name):
+    return isinstance(name, str) and "ETF" in name.upper() and "联接" not in name
+
+
+@lru_cache(maxsize=1)
+def _directory(day):
+    # Parse the public data array, never execute the script. Filter locally so
+    # neither search terms nor the account's list are sent to the directory.
+    raw = _read("https://fund.eastmoney.com/js/fundcode_search.js", limit=6_000_000)
+    match = re.fullmatch(r"var r\s*=\s*(\[.*\]);?", raw.decode("utf-8-sig").strip(), re.S)
+    if not match:
+        raise ValueError("Invalid fund directory")
+    funds = {}
+    for row in json.loads(match[1]):
+        if not isinstance(row, list) or len(row) < 3 or not _etf_name(row[2]):
+            continue
+        code, _, name = row[:3]
+        if isinstance(code, str) and re.fullmatch(r"(?:5[1268]|15)[0-9]{4}", code):
+            symbol = code + (".XSHG" if code.startswith("5") else ".XSHE")
+            funds[symbol] = name
+    if not funds:
+        raise ValueError("No listed ETFs")
+    return [{"symbol": symbol, "name": name} for symbol, name in funds.items()]
+
+
+def directory():
+    return {"items": _directory(datetime.now(cn_quotes.ZONE).date())}
+
+
 def _identity(text, code):
     # Read only the two scalar fields. Never evaluate provider JavaScript.
     match = re.search(r'var fS_name\s*=\s*"([^"]+)";\s*var fS_code\s*=\s*"([0-9]{6})"', text)
     if not match or match[2] != code:
         raise ValueError("Unexpected fund identity")
     name = match[1]
-    return name if "ETF" in name.upper() and "联接" not in name else ""
+    return name if _etf_name(name) else ""
 
 
 @lru_cache(maxsize=128)
@@ -39,7 +68,7 @@ def _profile(code, day):
         # A broker can abbreviate the ETF name. Verify against a second public name.
         symbol = code + (".XSHG" if code.startswith("5") else ".XSHE")
         name = cn_quotes.fetch_book(symbol)["name"]
-        if "ETF" not in name.upper() or "联接" in name:
+        if not _etf_name(name):
             raise ValueError("ETF identity unavailable")
         return name
 
@@ -67,14 +96,15 @@ def _basket(code, manager, day, data):
             raise ValueError("Wrong basket")
         nav = next((v["value"] for v in info["firstContent"] if "单位资产净值" in v["label"]), None)
         parts = ((r["stockCode"], r["stockName"], r["shareNumber"],
-                  {"上海市场": "1", "深圳市场": "0"}.get(r["listingMarket"])) for r in info["stockResponseList"])
+                  {"上海市场": "1", "深圳市场": "0", "上海证券交易所": "1",
+                   "深圳证券交易所": "0"}.get(r["listingMarket"])) for r in info["stockResponseList"])
     else:
         info = data["pcf_info"][0]
         if info["FundID"] != code or info["TradingDay"] != day.replace("-", ""):
             raise ValueError("Wrong basket")
         nav = info["NAVperCU"]
         parts = ((r["secucode"], r["secuname"], r["secuno"],
-                  {"101": "1", "102": "0"}.get(r["exchangeCode"])) for r in data["stock_info"])
+                  {"101": "1", "102": "0", "XSHG": "1", "XSHE": "0"}.get(r["exchangeCode"])) for r in data["stock_info"])
     nav = _number(nav)
     if not nav:
         raise ValueError("Missing net assets")
@@ -192,5 +222,5 @@ def fetch(symbol, *, profile=False):
         except FEED_ERRORS:
             pass  # The fallback has a separate date and disclosure label.
         else:
-            return _snapshot(basket, now)
-    return _snapshot(_report(code, today), now)
+            return dict(name=name, **_snapshot(basket, now))
+    return dict(name=name, **_snapshot(_report(code, today), now))

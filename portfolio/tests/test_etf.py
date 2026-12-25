@@ -99,3 +99,33 @@ class EtfTest(unittest.TestCase):
         self.assertIsNone(result["as_of"])
         self.assertEqual(result["rows"][0]["weight"], 3.5)
         self.assertIsNone(result["rows"][0]["contribution"])
+
+    def test_directory_is_daily_and_excludes_feeders_and_unlisted_funds(self):
+        rows = [["510330", "", "沪深300ETF华夏"], ["159919", "", "沪深300ETF嘉实"],
+                ["510330", "", "沪深300ETF华夏"], ["159111", "", "某ETF联接"],
+                ["000001", "", "场外ETF"], ["159222", "", "模拟基金"]]
+        raw = ("\ufeffvar r = " + json.dumps(rows) + ";").encode()
+        with patch.object(etf, "_read", return_value=raw) as read:
+            with self.assertRaises(ValueError):
+                read.return_value = raw + b"alert(1)"
+                etf._directory(self.now.date())
+            read.return_value = raw
+            funds = etf._directory(self.now.date())
+            self.assertEqual([r["symbol"] for r in funds], ["510330.XSHG", "159919.XSHE"])
+            self.assertEqual(etf._directory(self.now.date()), funds)
+            self.assertEqual(read.call_count, 2)
+
+    def test_alternate_basket_venue_names(self):
+        hx = {"data": {
+            "secondDate": self.day, "baseInfoContent": [{"label": "基金代码", "value": "510330"}],
+            "firstContent": [{"label": "最小申购、赎回单位资产净值", "value": "10000"}],
+            "stockResponseList": [
+                dict(stockCode="600000", stockName="浦发银行", shareNumber="100", listingMarket="上海证券交易所"),
+                dict(stockCode="000001", stockName="平安银行", shareNumber="100", listingMarket="深圳证券交易所"),
+            ],
+        }}
+        js = dict(pcf_info=[dict(FundID="159919", TradingDay="20250110", NAVperCU="10000")],
+                  stock_info=[dict(secucode="600000", secuname="浦发银行", secuno="100", exchangeCode="XSHG"),
+                              dict(secucode="000001", secuname="平安银行", secuno="100", exchangeCode="XSHE")])
+        self.assertEqual(etf._basket("510330", "华夏", self.day, hx)["rows"],
+                         etf._basket("159919", "嘉实", self.day, js)["rows"])

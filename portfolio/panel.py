@@ -132,9 +132,12 @@ workbench_edit_status workbench_draw_many ack_render
 async def action(request):
     body = await request.json()
     name, args = body["action"], body["arguments"]
-    if name in {"etf_profile", "etf_components"}:
+    if name in {"etf_profile", "etf_components", "etf_directory"}:
         try:
-            result = await asyncio.to_thread(etf.fetch, args.get("symbol"), profile=name == "etf_profile")
+            if name == "etf_directory":
+                result = await asyncio.to_thread(etf.directory)
+            else:
+                result = await asyncio.to_thread(etf.fetch, args.get("symbol"), profile=name == "etf_profile")
         except etf.FEED_ERRORS:
             return JSONResponse({"structuredContent": {"ok": False}})
         return JSONResponse({"structuredContent": {"ok": True, **result}})
@@ -180,7 +183,8 @@ async def upload(request):
 
 
 def application(host, root):
-    chart = mcp_app_html().replace("</head>", (BASE / "etf.html").read_text() + "</head>", 1)
+    views = (BASE / "etf.html").read_text() + (BASE / "overlap.html").read_text()
+    chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text()
     app = Starlette(
         routes=[
