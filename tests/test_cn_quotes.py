@@ -123,3 +123,97 @@ class PublicCandles(unittest.TestCase):
             self.assertEqual(result["trading_date"], rows[-1][0])
         finally:
             quotes.policy.reset(token)
+
+
+class OrderBook(unittest.TestCase):
+    now = datetime(2025, 1, 10, 10, 0, 3, tzinfo=quotes.ZONE)
+
+    def response(self, **changes):
+        fields = [""] * 31
+        fields[:5] = ["1", "测试基金", "510300", "3.902", "3.940"]
+        fields[9:19] = ["3.902", "30", "3.901", "20", "3.900", "15", "3.899", "36", "3.898", "41"]
+        fields[19:29] = ["3.903", "31", "3.904", "26", "3.905", "10", "3.906", "17", "3.907", "35"]
+        fields[30] = "20250110100000"
+        for key, value in changes.items():
+            fields[int(key)] = value
+        return 'v_sh510300="' + "~".join(fields) + '";\n'
+
+    def parse(self, changes=None):
+        return quotes._parse_book("510300.XSHG", "sh510300", self.response(**(changes or {})), self.now)
+
+    def test_levels_in_native_lots(self):
+        result = self.parse()
+        self.assertEqual(result["digits"], 3)
+        self.assertEqual(result["bids"][0], {"price": 3.902, "lots": 30})
+        self.assertEqual(result["asks"][4], {"price": 3.907, "lots": 35})
+        self.assertEqual(result["as_of"], "2025-01-10 10:00:00")
+        self.assertEqual(result["refresh_after"], 3)
+
+    def test_missing_asks_and_unmatched_auction(self):
+        result = self.parse({str(i): "0" for i in range(19, 29)})
+        self.assertEqual(result["asks"], [None] * 5)
+        self.assertEqual(result["bids"][0]["lots"], 30)
+        self.assertIsNone(self.parse({"3": "0"})["last"])
+
+    def test_bad_identity_timestamp_and_depth(self):
+        for invalid in (
+            {"2": "000001"},
+            {"30": "bad"},
+            {"30": "20250110101000"},
+            {"9": "nan"},
+            {"10": "-5"},
+            {"9": "0"},
+            {"11": "4.000"},
+            {"20": "0", "19": "0"},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.parse(invalid)
+        with self.assertRaises(ValueError):
+            quotes._parse_book("510300.XSHG", "sh510300", self.response().replace("v_sh", "v_sz"), self.now)
+
+    def test_polling_breaks_delay_and_weekends(self):
+        def check(hour, minute, seconds_old=2):
+            now = self.now.replace(hour=hour, minute=minute, second=0)
+            return quotes._book_timing(now, now - timedelta(seconds=seconds_old))
+
+        self.assertEqual(check(9, 14), ("休市快照", 60))
+        self.assertEqual(check(9, 15), ("盘中快照", 3))
+        self.assertEqual(check(11, 30), ("午间快照", 5400))
+        self.assertEqual(check(13, 0), ("盘中快照", 3))
+        self.assertEqual(check(14, 0, 60), ("报价延迟", 15))
+        self.assertEqual(check(14, 0, 86400), ("非当日快照", 60))
+        self.assertEqual(check(15, 0), ("休市快照", (48 + 18) * 3600 + 900))
+
+    def test_provider_only_gets_quote_code(self):
+        stock = (
+            self.response()
+            .replace("sh510300", "sz000001")
+            .replace("510300", "000001")
+            .replace("20250110", "20200110")
+        )
+        with patch.object(quotes.free_sources, "_http_get_text", return_value=stock) as request:
+            self.assertEqual(quotes.fetch_book("000001.XSHE")["digits"], 2)
+            request.assert_called_once_with("https://qt.gtimg.cn/q=sz000001")
+            for bad in ["AAPL.US", "000001.XSHG", "000001.XSHE&x=1"]:
+                with self.assertRaises(ValueError):
+                    quotes.fetch_book(bad)
+            self.assertEqual(request.call_count, 1)
+
+    def test_quote_timeout_uses_embedded_snapshot_only(self):
+        fields = self.response().split('"')[1].split("~")
+        fallback = {"code": 0, "data": {"sh510300": {"qt": {"sh510300": fields}}}}
+        with patch.object(quotes.free_sources, "_http_get_text", return_value=None), patch.object(
+            quotes, "_get", return_value=fallback
+        ) as get:
+            q = quotes.fetch_book("510300.XSHG")
+            self.assertEqual(q["asks"], self.parse()["asks"])
+            self.assertIn("sh510300,day,,,2,", get.call_args.args[0])
+            fields[2] = "000001"
+            with self.assertRaises(ValueError):
+                quotes.fetch_book("510300.XSHG")
+            get.return_value = {"code": 0, "data": {}}
+            with self.assertRaises(ValueError):
+                quotes.fetch_book("510300.XSHG")
+            get.side_effect = TimeoutError()
+            with self.assertRaises(OSError):
+                quotes.fetch_book("510300.XSHG")

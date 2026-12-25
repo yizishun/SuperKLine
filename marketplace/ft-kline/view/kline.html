@@ -122,6 +122,17 @@
   }
   #viewScrollbarThumb:hover { background: var(--text); }
   #viewScrollbarThumb.dragging { background: var(--accent); cursor: grabbing; }
+  #viewScrollbar.portfolio { background: var(--bg); border-left-color: transparent; }
+  #viewScrollbar.portfolio #viewScrollbarThumb {
+    /* Keep the original drag target while drawing a slimmer, quieter thumb. */
+    border-inline: 2px solid transparent;
+    background: var(--text-soft) padding-box;
+    opacity: .28;
+    transition: opacity .12s ease;
+  }
+  #viewScrollbar.portfolio:hover #viewScrollbarThumb { opacity: .48; }
+  #viewScrollbar.portfolio #viewScrollbarThumb.dragging { opacity: .65; }
+  #viewScrollbar.portfolio[aria-valuemax="0"] #viewScrollbarThumb { visibility: hidden; }
   * { box-sizing: border-box; }
   .row { display: flex; align-items: center; gap: 8px; }
   .muted { color: var(--text-soft); }
@@ -3553,6 +3564,7 @@ function syncViewScrollbar() {
   const rail = document.getElementById("viewScrollbar");
   const thumb = document.getElementById("viewScrollbarThumb");
   if (!scrollEl || !rail || !thumb) return;
+  if (window.__FT_KLINE_APP__?.portfolio) rail.classList.add("portfolio");
   const scrollRange = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
   const trackLength = Math.max(0, rail.clientHeight - VIEW_SCROLLBAR_INSET * 2);
   const proportionalHeight = scrollEl.scrollHeight > 0

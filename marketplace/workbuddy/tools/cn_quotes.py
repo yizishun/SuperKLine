@@ -1,4 +1,4 @@
-"""Public unadjusted mainland stock / listed fund candles, with no account data."""
+"""Public unadjusted mainland stock / listed fund candles and order books, with no account data."""
 
 from __future__ import annotations
 
@@ -13,11 +13,23 @@ from http.client import HTTPException
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
+from tools import free_sources
+
 ZONE = ZoneInfo("Asia/Shanghai")
 # Opt in per request. Other plugin clients keep their existing provider policy.
 policy = ContextVar("cn_quote_policy", default="native")
 SOURCES = {"auto": "自动", "tencent": "腾讯行情", "eastmoney": "东方财富", "native": "插件默认"}
+_DAILY_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
 _MARKETS = {"XSHG": ("sh", "1"), "XSHE": ("sz", "0")}
+
+
+def supports_symbol(symbol: str) -> bool:
+    return (
+        re.fullmatch(
+            r"((?:60|68|50|51|52|56|58)[0-9]{4})\.(XSHG)|((?:00|30|15|16|18)[0-9]{4})\.(XSHE)", symbol
+        )
+        is not None
+    )
 
 
 def _get(url):
@@ -37,10 +49,9 @@ def _tencent(code, market, step, limit):
             raise ValueError("Tencent query failed")
         return node["qt"][ticker][1], node[key]
     rows, end = [], ""
-    url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
     while len(rows) < limit:
         count = min(640, max(2, limit - len(rows)))
-        doc = _get(f"{url}?param={ticker},day,,{end},{count},")
+        doc = _get(f"{_DAILY_URL}?param={ticker},day,,{end},{count},")
         if doc["code"] != 0:
             raise ValueError("Tencent query failed")
         if rows and not doc["data"]:
@@ -143,11 +154,8 @@ def fetch(symbol, *, interval, interval_value, session_count, limit, adjust, mod
         raise ValueError("Unknown candle source")
     step = interval_value if interval == "minute" else 0
     sessions = session_count or 1
-    match = re.fullmatch(
-        r"((?:60|68|50|51|52|56|58)[0-9]{4})\.(XSHG)|((?:00|30|15|16|18)[0-9]{4})\.(XSHE)", symbol
-    )
     supported = (
-        match
+        supports_symbol(symbol)
         and adjust == "none"
         and (
             (interval == "day" and interval_value == 1)
@@ -215,3 +223,94 @@ def fetch(symbol, *, interval, interval_value, session_count, limit, adjust, mod
         error="public_source_unavailable",
         message=SOURCES[mode] + "未返回完整有效的行情，请切换来源或重试。",
     )
+
+
+def _book_side(fields, offset, direction):
+    """Five levels, best first. A limit move can leave one side empty."""
+    levels = []
+    for i in range(offset, offset + 10, 2):
+        price = float(fields[i] or 0)
+        lots = int(fields[i + 1] or 0)
+        if price == 0 and lots == 0:
+            levels.append(None)
+            continue
+        if not math.isfinite(price) or price <= 0 or lots <= 0:
+            raise ValueError("Invalid order book level")
+        if levels and (not levels[-1] or (price - levels[-1]["price"]) * direction <= 0):
+            raise ValueError("Non-contiguous or unordered price levels")
+        levels.append({"price": price, "lots": lots})
+    return levels
+
+
+def _book_timing(now, stamp):
+    """Shanghai wall-clock windows control polling, not a guarantee of trading or tick freshness."""
+    for delta in range(4):
+        day = now + timedelta(days=delta)
+        if day.weekday() >= 5:
+            continue
+        for hour, minute, length in ((9, 15, 135), (13, 0, 120)):
+            start = day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if now < start:
+                pause = not delta and hour == 13
+                return ("午间快照" if pause else "休市快照"), math.ceil((start - now).total_seconds())
+            if now < start + timedelta(minutes=length):
+                if stamp.date() != now.date():
+                    return "非当日快照", 60
+                if (now - stamp).total_seconds() > 15:
+                    return "报价延迟", 15
+                return "盘中快照", 3
+    raise ValueError("No upcoming weekday")
+
+
+def _parse_book(symbol, ticker, text, now):
+    match = re.fullmatch(r'v_(\w+)="([^"]+)";?', text.strip())
+    if not match or match[1] != ticker:
+        raise ValueError("Unexpected quote response")
+    return _book_fields(symbol, ticker, match[2].split("~"), now)
+
+
+def _book_fields(symbol, ticker, fields, now):
+    if not isinstance(fields, list) or not all(isinstance(v, str) for v in fields[:31]):
+        raise ValueError("Unexpected quote fields")
+    if len(fields) < 31 or fields[2] != ticker[2:] or not re.fullmatch(r"\d{14}", fields[30]):
+        raise ValueError("Invalid quote identity or time")
+    stamp = datetime.strptime(fields[30], "%Y%m%d%H%M%S").replace(tzinfo=ZONE)
+    if stamp > now + timedelta(minutes=1):
+        raise ValueError("Future quote time")
+    last, previous = (float(value or 0) for value in fields[3:5])
+    if not all(math.isfinite(value) and value >= 0 for value in (last, previous)):
+        raise ValueError("Invalid quote price")
+    status, refresh = _book_timing(now, stamp)
+    return dict(
+        symbol=symbol,
+        name=fields[1],
+        source="腾讯行情",
+        as_of=stamp.strftime("%Y-%m-%d %H:%M:%S"),
+        status=status,
+        refresh_after=refresh,
+        digits=3 if ticker[2:].startswith(("15", "16", "18", "5")) else 2,
+        last=last or None,
+        previous=previous or None,
+        bids=_book_side(fields, 9, -1),
+        asks=_book_side(fields, 19, 1),
+    )
+
+
+def fetch_book(symbol):
+    """One public snapshot, independent of the candle source. No account or chart state."""
+    if not supports_symbol(symbol):
+        raise ValueError("Unsupported symbol")
+    code, market = symbol.split(".")
+    ticker = _MARKETS[market][0] + code
+    text = free_sources._http_get_text(f"{free_sources.TENCENT_SOURCE_URL}/q={ticker}")
+    if text:
+        return _parse_book(symbol, ticker, text, datetime.now(ZONE))
+    # The daily endpoint embeds the original quote in qt. Never derive depth from bars.
+    try:
+        doc = _get(f"{_DAILY_URL}?param={ticker},day,,,2,")
+        if doc["code"] != 0:
+            raise ValueError("Quote feed unavailable")
+        fields = doc["data"][ticker]["qt"][ticker]
+    except (KeyError, TypeError, HTTPException) as exc:
+        raise ValueError("Missing quote fallback") from exc
+    return _book_fields(symbol, ticker, fields, datetime.now(ZONE))

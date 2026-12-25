@@ -73,13 +73,54 @@ legend{float:left;font-size:12px;color:var(--text-soft);padding:0}
 .primary,.primary:hover{background:var(--accent);color:white;border-color:var(--accent)}
 #message{padding:6px 12px;display:flex;gap:10px;align-items:center;justify-content:space-between;background:var(--bg-soft);font-size:12px}
 #message.bad{background:#fff7ee;color:#934100}
-main{position:relative;flex:1;min-height:0}
+.workspace{position:relative;flex:1;min-height:0;display:flex}
+main{position:relative;flex:1;min-width:0;min-height:0}
+#bookToggle{display:inline-flex;align-items:center;gap:5px}
+#bookToggle[aria-expanded=true]{color:#c65200;background:#fff8f2;border-color:#ffbc90}
+#book{--up:#f04462;--down:#00b578;flex:none;width:222px;overflow:auto;
+  border-left:1px solid var(--border);background:white;font-size:12px;overscroll-behavior:contain}
+.bookHead{display:flex;align-items:center;height:39px;padding:0 10px 0 12px;gap:5px;border-bottom:1px solid var(--border)}
+.bookHead strong{font-weight:600;font-size:13px;margin-right:auto}
+.bookHead button{display:grid;place-items:center;width:24px;height:24px;color:var(--text-soft);border-radius:4px}
+.bookHead button:hover{background:var(--bg-soft);color:var(--text)}
+.bookHead button:disabled{opacity:.4;cursor:wait}
+#bookQuote{padding:11px 12px 9px;display:grid;gap:4px}
+#bookName{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#bookName small{color:var(--text-soft);font-size:11px;font-weight:400;margin-left:6px}
+#lastQuote{display:flex;align-items:baseline;gap:9px;line-height:1.35;font-weight:500}
+#lastQuote b{font-size:20px;font-weight:600}
+#book .up{color:var(--up)}#book .down{color:#009d69}
+#book table{width:100%;table-layout:fixed;border-collapse:collapse}
+#book th,#book td{text-align:right;font-weight:400;padding:0 12px 0 0;height:clamp(23px,3.55dvh,31px)}
+#book th:first-child{text-align:left;width:26%;padding:0 0 0 12px;color:var(--text-soft)}
+#book th:last-child{width:42%}
+#book thead th{font-size:11px;color:var(--text-soft);background:var(--bg-soft);height:25px}
+#book td{font-weight:500}
+#book td:last-child{font-weight:400;background:linear-gradient(to left,var(--tint) var(--size),transparent var(--size)) right 9px center / calc(100% - 14px) 70% no-repeat}
+#asks{--tint:rgba(0,181,120,.13)}
+#bids{--tint:rgba(240,68,98,.13)}
+#book tbody tr:hover{background:var(--bg-soft)}
+#book .spread td{font-size:11px;height:27px;color:var(--text-soft);background:var(--bg-soft);
+  border-block:1px solid var(--border);padding-left:12px;text-align:left}
+#spread{float:right;color:var(--text)}
+.bookFoot{border-top:1px solid var(--border);padding:9px 12px;color:var(--text-soft);font-size:11px;line-height:1.8}
+#bookSource{float:right}
+#bookTime{display:block}
+#bookNotice{margin:12px;color:var(--text-soft);font-size:12px}
+#bookNotice.bad{color:#934100}
+@media(max-width:799px){
+  #book{position:absolute;z-index:2;right:0;top:0;max-height:100%;border-bottom:1px solid var(--border);box-shadow:var(--shadow)}
+}
+@media(max-width:560px){#bookToggle svg{display:none}#import span{display:none}}
+
+
 iframe{width:100%;height:100%;border:0;display:block}
 #status,#drop{position:absolute;inset:0;background:white;display:grid;align-content:center;justify-items:center;text-align:center;gap:16px;padding:24px;color:var(--text-soft)}
 #drop{position:fixed;z-index:3;background:#fff9f2f5;font-size:15px;outline:dashed 1px var(--accent);outline-offset:-10px}
-@media(max-width:760px){.date{display:none}#source{margin-left:auto}}
-@media(max-width:565px){.detail{display:none}}
+@media(max-width:865px){.date{display:none}#source{margin-left:auto}}
+@media(max-width:650px){.detail{display:none}}
 @media(max-width:430px){.bar{padding:0 4px;gap:3px}#import span{display:none} #broker{max-width:87px} #source{max-width:99px}.btn,select{padding-inline:5px}}
+@media(max-width:370px){#broker{max-width:65px} #source{max-width:76px} #import{margin-left:0}}
 </style>
 <header hidden>
 <div class="bar">
@@ -88,6 +129,7 @@ iframe{width:100%;height:100%;border:0;display:block}
   <div class="detail" hidden><span>持有<b id="qty"></b></span><span>成本<b id="cost"></b></span></div>
   <span class="date"></span>
   <select id="source" title="K 线行情源，切换后重新加载日线" aria-label="K 线行情源"></select>
+  <button id="bookToggle" class="btn" aria-controls="book" aria-expanded="false" title="显示或收起五档盘口" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M13 4v16m3-12h2m-2 4h2m-2 4h2"/></svg>盘口</button>
   <button id="import" aria-label="导入对账单" class="btn" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg><span>导入对账单</span></button>
 </div>
 <div id="positions" popover>
@@ -97,7 +139,27 @@ iframe{width:100%;height:100%;border:0;display:block}
 </div>
 <div id="message" role="status" hidden><span></span><button class="close" aria-label="关闭提示">×</button></div>
 </header>
+<div class="workspace">
 <main><div id="status">正在读取持仓…</div></main>
+<aside id="book" aria-label="五档盘口" hidden>
+  <div class="bookHead">
+    <strong>五档盘口</strong>
+    <button id="reloadBook" title="刷新盘口" aria-label="刷新盘口"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg></button>
+    <button id="closeBook" title="收起盘口" aria-label="收起盘口"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+  </div>
+  <div id="bookData" hidden>
+    <div id="bookQuote"><div id="bookName"></div><div id="lastQuote"></div></div>
+    <table aria-label="买卖五档">
+      <thead><tr><th>档位</th><th>价格</th><th>挂单量（手）</th></tr></thead>
+      <tbody id="asks"></tbody>
+      <tbody class="spread"><tr><td colspan="3"><span id="spread"></span>买卖价差</td></tr></tbody>
+      <tbody id="bids"></tbody>
+    </table>
+    <div class="bookFoot"><span id="bookSource"></span><span id="bookStatus"></span><time id="bookTime" title="行情源时间（北京时间）"></time></div>
+  </div>
+  <p id="bookNotice" role="status"></p>
+</aside>
+</div>
 <dialog aria-labelledby="title">
   <div class="line"><span id="title">导入对账单</span><button class="close" aria-label="关闭导入">×</button></div>
   <fieldset id="options"><legend>选择券商格式</legend></fieldset>
@@ -128,15 +190,15 @@ function panelRoot(){
   return null;
 }
 const root=panelRoot();
-async function api(path,body){
+async function api(path,body,signal){
   if(!root)throw Error('请先在本浏览器打开完整的本机持仓地址。');
   if(path.startsWith('initial?')||path==='action'){
     path+=(path.includes('?')?'&':'?')+'source='+encodeURIComponent($('#source').value);
   }
-  const res=await fetch(root+path,body?{method:'POST',body}:{});
+  const res=await fetch(root+path,body?{method:'POST',body}:{signal});
   if(res.status===404)throw Error('持仓地址已变更，请重新打开完整的本机持仓地址。');
   const data=await res.json();
-  if(!res.ok)throw Error(data.error||'加载失败，请重试。');
+  if(!res.ok)throw Object.assign(Error(data.error||'加载失败，请重试。'),{status:res.status});
   return data;
 }
 function el(tag,text){const node=document.createElement(tag);node.textContent=text;return node}
@@ -147,8 +209,105 @@ function report(msg='',bad=false){
 }
 $('#message button').onclick=()=>report();
 function costText(p){return (p.currency==='CNY'?'':p.currency+' ')+p.cost}
+const book=$('#book'), toggle=$('#bookToggle'), wide=matchMedia('(min-width:800px)');
+let bookTimer, bookRequest, shownBook, bookOpen=wide.matches;
+function bookNotice(text,bad=false){
+  const note=$('#bookNotice');
+  note.textContent=text;
+  note.classList.toggle('bad',bad);
+  note.hidden=!text;
+}
+function drawBook(q){
+  const price=p=>p==null?'—':p.toFixed(q.digits);
+  const color=p=>!p||!q.previous||p===q.previous?'':p>q.previous?'up':'down';
+  $('#bookName').replaceChildren(q.name,el('small',q.symbol.split('.')[0]));
+  const last=$('#lastQuote');
+  last.className=color(q.last);
+  last.replaceChildren(el('b',price(q.last)));
+  if(q.last&&q.previous){
+    const change=(q.last/q.previous-1)*100;
+    last.append(el('span',(change>0?'+':'')+change.toFixed(2)+'%'));
+  }
+  const largest=Math.max(1,...[...q.asks,...q.bids].map(v=>v?.lots||0));
+  function side(id,levels,label,indices){
+    $(id).replaceChildren(...indices.map(i=>{
+      const level=levels[i], row=el('tr','');
+      const header=el('th',label+'一二三四五'[i]);
+      header.scope='row';
+      const value=el('td',price(level?.price));
+      value.className=color(level?.price);
+      const lots=el('td',level?level.lots.toLocaleString('zh-CN'):'—');
+      lots.style.setProperty('--size',((level?.lots||0)*100/largest)+'%');
+      row.append(header,value,lots);
+      return row;
+    }));
+  }
+  side('#asks',q.asks,'卖',[4,3,2,1,0]);
+  side('#bids',q.bids,'买',[0,1,2,3,4]);
+  const ask=q.asks[0]?.price, bid=q.bids[0]?.price;
+  $('#spread').textContent=ask&&bid&&ask>=bid?price(ask-bid):'—';
+  $('#bookSource').textContent=q.source;
+  $('#bookStatus').textContent=q.status;
+  $('#bookTime').textContent=q.as_of;
+  $('#bookData').hidden=false;
+  bookNotice(!q.asks[0]&&!q.bids[0]?'暂无挂单':'');
+}
+function pauseBook(){
+  clearTimeout(bookTimer);
+  bookRequest?.abort();
+  bookRequest=null;
+  $('#reloadBook').disabled=false;
+}
+async function loadBook(){
+  pauseBook();
+  if(book.hidden||!active||document.hidden)return;
+  const symbol=active, request=new AbortController();
+  bookRequest=request;
+  $('#reloadBook').disabled=true;
+  if(!shownBook)bookNotice('正在读取盘口…');
+  try{
+    const q=await api('book?'+new URLSearchParams({symbol}),null,request.signal);
+    if(request!==bookRequest||active!==symbol)return;
+    if(q.symbol!==symbol||shownBook&&q.as_of<shownBook.as_of)throw Error();
+    drawBook(q);
+    shownBook=q;
+    bookTimer=setTimeout(loadBook,q.refresh_after*1000);
+  }catch(err){
+    if(request!==bookRequest)return;
+    const unsupported=err.status===400;
+    if(shownBook)$('#bookStatus').textContent='上次快照';
+    bookNotice(unsupported?err.message:'盘口更新失败，请稍后重试。',true);
+    if(!unsupported)bookTimer=setTimeout(loadBook,30000);
+  }finally{
+    if(request===bookRequest){
+      bookRequest=null;
+      $('#reloadBook').disabled=false;
+    }
+  }
+}
+function setBook(open){
+  bookOpen=open;
+  toggle.disabled=!active;
+  book.hidden=!open||!active;
+  toggle.setAttribute('aria-expanded',String(!book.hidden));
+  loadBook();
+}
+toggle.onclick=()=>setBook(!bookOpen);
+$('#closeBook').onclick=()=>{setBook(false);toggle.focus()};
+$('#reloadBook').onclick=loadBook;
+document.addEventListener('visibilitychange',loadBook);
+wide.onchange=()=>setBook(wide.matches);
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&!wide.matches&&!book.hidden&&!dialog.open&&!list.matches(':popover-open'))setBook(false);
+});
 function highlight(symbol){
-  active=symbol;
+  if(symbol!==active){
+    active=symbol;
+    shownBook=null;
+    $('#bookData').hidden=true;
+    bookNotice('');
+    setBook(bookOpen);
+  }
   const item=account.items.find(p=>p.symbol===symbol);
   $('.detail').hidden=!item;
   $('#qty').textContent=item?.qty.toLocaleString('zh-CN')||'';

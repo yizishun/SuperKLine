@@ -85,6 +85,17 @@ def error(message, code=400):
     return JSONResponse({"error": message}, status_code=code)
 
 
+async def order_book(request):
+    symbol = request.query_params.get("symbol", "")
+    if not cn_quotes.supports_symbol(symbol):
+        return error("五档盘口仅支持沪深股票和常见场内基金。", 400)
+    try:
+        snapshot = await asyncio.to_thread(cn_quotes.fetch_book, symbol)
+    except (OSError, ValueError, OverflowError):
+        return error("暂时无法获取五档盘口", 502)
+    return JSONResponse(snapshot)
+
+
 async def initial(request):
     broker = request.query_params.get("broker", DEFAULT_BROKER)
     symbol = request.query_params.get("symbol")
@@ -174,6 +185,7 @@ def application(host, root):
             Route(root + "sources", lambda req: JSONResponse(cn_quotes.SOURCES)),
             Route(root + "accounts", accounts),
             Route(root + "initial", initial),
+            Route(root + "book", order_book),
             Route(root + "action", action, methods=["POST"]),
             Route(root + "import", upload, methods=["POST"]),
         ]
