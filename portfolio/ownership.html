@@ -1,0 +1,194 @@
+<style>
+  .issuer .owner-snapshot { display:grid; grid-template-columns:minmax(168px,1fr) 1.65fr; align-items:center; gap:16px; border-bottom:1px solid var(--border); padding:14px 0; }
+  .owner-snapshot strong { display:block; font-size:20px; margin:4px 0; }
+  .owner-snapshot span { font-size:12px; }
+  .owner-trend { display:flex; height:78px; }
+  .owner-trend button { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:flex-end; gap:4px; padding:0; border:none; background:none; cursor:pointer; }
+  .owner-trend i { background:var(--accent); width:55%; max-width:32px; opacity:.45; }
+  .owner-trend button.active i { opacity:1; }
+  .owner-trend small { font-size:10px; }
+  .issuer .owner-title { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:6px 12px; margin:10px 0 8px; }
+  .owner-scroll { overflow-x:auto; scrollbar-width:thin; }
+  .issuer .owner-table :is(th,td) { padding:7px 6px; }
+  .issuer .owner-table :is(th,td):first-child { padding-left:0; white-space:normal; overflow-wrap:anywhere; min-width:135px; }
+  .issuer .owner-table :is(th,td):last-child { padding-right:0; }
+  .issuer .owner-table .owner-name { display:flex; gap:6px; align-items:baseline; }
+  .owner-name small { flex:none; width:15px; }
+  .owner-table tbody tr:hover { background:var(--bg-soft); }
+  .owner-share { display:inline-block; width:48px; margin-right:6px; height:4px; background:var(--border); vertical-align:2px; }
+  .owner-share i { display:block; background:var(--accent); height:100%; }
+  .issuer .owner-note { display:block; margin-top:10px; }
+  .issuer .related-head { display:flex; align-items:center; justify-content:space-between; gap:5px 12px; flex-wrap:wrap; margin:12px 0 8px; }
+  .issuer .related-head > small { margin-right:auto; }
+  .issuer .related-head input { width:168px; padding:6px 8px; border:1px solid var(--border); border-radius:4px; font:inherit; color:var(--text); background:var(--bg); }
+  .issuer .related-head input:focus { outline:1px solid var(--accent); }
+  .owner-table button { color:inherit; text-align:inherit; padding:0; border:0; background:none; cursor:pointer; font:inherit; }
+  .owner-table :is(button:hover,button.active,.held) { color:var(--accent); }
+  .owner-table .held { margin-left:6px; }
+  .owner-table .fund-code { margin-left:8px; white-space:nowrap; }
+  .owner-table [data-related] td { padding-block:10px; }
+  @media (max-width:670px) {
+    .owner-table .fund-code { display:block; margin-left:0; }
+    .owner-table [data-related] td { padding-block:5px; }
+  }
+  .owner-table [data-related] { cursor:pointer; }
+  .issuer .related-footer { display:flex; align-items:center; gap:9px; margin-top:10px; }
+  .issuer .related-footer small { margin-right:auto; }
+  .issuer .related-footer button { padding:4px 8px; font-size:11px; }
+  .issuer .related-footer button:disabled { opacity:.45; cursor:default; }
+  @media (max-width:670px) {
+    .owner-share { display:none; }
+    .owner-trend button:nth-child(even):not(:last-child) small, .owner-trend button:nth-last-child(2) small { visibility:hidden; }
+    .owner-trend button { min-width:0; }
+    .issuer .owner-snapshot { gap:8px; }
+    .issuer .owner-table :is(th,td) { padding:7px 3px; }
+  }
+  @media (max-width:480px) {
+    .issuer .owner-snapshot { grid-template-columns:1fr; }
+    .owner-snapshot strong { display:inline; font-size:16px; margin:0 8px; }
+    .issuer .related-head input { width:100%; }
+  }
+</style>
+<script>
+window.portfolioOwnership = (root,s,data,openFund) => {
+  const {text,amount} = s;
+  const host = document.createElement("div");
+  root.append(host);
+  const pct = v => v==null ? "—" : v.toFixed(2)+"%";
+  const quantity = v => v==null ? "—" : Math.abs(v)<10000 ? v.toLocaleString("en-US") : amount(v);
+  const change = (v,format) => {
+    if (v==="新进") return text("新进","New");
+    if (v==="不变") return text("不变","Unchanged");
+    if (v==null) return "—";
+    const color = v>0 ? "var(--up)" : v<0 ? "var(--down)" : "inherit";
+    return `<span style="color:${color}">${v>0?"+":""}${format(v)}</span>`;
+  };
+  const share = v => v==null ? "—" : `<span class="owner-share"><i style="width:${v}%"></i></span>${pct(v)}`;
+  const source = date => `<div class="issuer-source"><span>${text("来源 · 东方财富","Source · Eastmoney")}</span>
+    <span>${date ? text("报告期末 ","Period end ")+date : ""}</span></div>`;
+  const toggle = (key,label,active) => `<button class="security-nav-tab${active?" active":""}" data-group="${key}" aria-pressed="${active}">${label}</button>`;
+  const empty = msg => `<p role="status" class="etf-method">${msg}</p>`;
+
+  function ownership({counts,controller,top,free,date,freeDate}) {
+    const state = s.pages.ownership;
+    const useFree = state.free ?? (!top.length && free.length>0);
+    const rows = useFree ? free : top;
+    const day = useFree ? freeDate : date;
+    const maximum = Math.max(...counts.map(r=>r.count),1);
+    const bars = counts.map((r,i)=>`<button data-count="${i}" aria-label="${r.date} · ${r.count.toLocaleString()}">
+      <i style="height:${54*r.count/maximum}px"></i><small>${r.date.slice(2,7).replace("-","/")}</small></button>`).join("");
+    const total = rows.length===10 && rows.every(r=>r.ratio!=null) ? rows.reduce((n,r)=>n+r.ratio,0) : null;
+    const body = rows.map(r=>`<tr><td><div class="owner-name"><small>${r.rank}</small>${escapeHtml(r.name)}</div></td>
+      <td>${quantity(r.shares)}</td><td>${share(r.ratio)}</td><td>${change(r.change,quantity)}</td></tr>`).join("");
+    host.innerHTML = (counts.length ? `<div class="owner-snapshot"><div data-latest></div><div class="owner-trend">${bars}</div></div>` : "")+
+      (controller ? `<small class="owner-note">${text("实际控制人","Controller")} · ${escapeHtml(controller)}</small>` : "")+
+      `<div class="owner-title"><div class="segment-switch">
+        ${toggle("all",text("十大股东","Top holders"),!useFree)}
+        ${toggle("free",text("十大流通股东","Tradable shares"),useFree)}</div>
+        <small>${day}${total!=null ? text(" · 合计 "," · Total ")+pct(total) : ""}</small></div>`+
+      (rows.length ? `<div class="owner-scroll"><table class="company-data-table owner-table"><thead><tr>
+        <th>${text("股东名称","Shareholder")}</th><th>${text("持股数","Shares")}</th>
+        <th>${useFree ? text("占流通股","% tradable") : text("占总股本","% total")}</th>
+        <th>${text("变动股数","Change")}</th></tr></thead><tbody>${body}</tbody></table></div>
+        <small class="owner-note">${text("变动股数按披露口径展示，送转股等也可能引起数量变化。","Reported changes can also reflect bonus issues or splits.")}</small>` :
+        empty(text("暂无该类股东的定期报告明细","No holder details reported")))+source("");
+    const buttons = host.querySelectorAll("[data-count]");
+    function highlight(i) {
+      const row = counts[i];
+      host.querySelector("[data-latest]").innerHTML = `<small>${text("股东户数","Holders")} · ${row.date}</small>
+        <strong>${row.count.toLocaleString("en-US")}</strong><small>${text("较上期 ","Change ")}${change(row.change,pct)}</small>`;
+      buttons.forEach((button,index)=>button.classList.toggle("active",index===i));
+    }
+    if (counts.length) highlight(counts.length-1);
+    buttons.forEach((b,i)=>{
+      b.onmouseenter = b.onfocus = b.onclick = ()=>highlight(i);
+      b.onmouseleave = b.onblur = ()=>highlight(counts.length-1);
+    });
+    for (const b of host.querySelectorAll("[data-group]")) b.onclick = ()=>{
+      state.free = b.dataset.group==="free";
+      ownership(data.ownership);
+      host.querySelector(".segment-switch .active").focus({preventScroll:true});
+      reportSize();
+    };
+  }
+
+  function related({rows,date}) {
+    if (!rows.length) {
+      host.innerHTML = empty(text("本期公开持股明细中未找到关联 ETF","No related ETFs in available disclosures"))+source(date);
+      return;
+    }
+    const {options,held} = s.pages.related;
+    const isHeld = row => held?.has(row.symbol);
+    const heldCount = rows.filter(isHeld).length;
+    if (!heldCount) options.onlyHeld = false;
+    host.innerHTML = `<div class="related-head"><div class="segment-switch"></div><small>${text("报告期末 ","Period end ")}${date}</small>
+      <input type="search" aria-label="${text("搜索 ETF","Search ETFs")}" placeholder="${text("搜索 ETF 名称或代码","ETF name or code")}"></div>
+      <div data-list></div>
+      <small class="owner-note">${text("权重为该股票占 ETF 净值的比例。仅含本期已披露的持股，未列出不代表未持有。","Weight is the stock’s share of ETF NAV. Disclosures may omit positions.")}</small>`+
+      (held ? "" : empty(text("本地持仓暂不可用","Local holdings unavailable")))+source("");
+    const search = host.querySelector("input");
+    search.value = options.q;
+    const list = host.querySelector("[data-list]");
+    const tabs = host.querySelector(".segment-switch");
+    const labels = {weight:text("净值权重","NAV weight"),shares:text("持股数","Shares"),value:text("持股市值","Value")};
+    const size = 10;
+    function draw() {
+      tabs.innerHTML = toggle("all",text("全部","All")+" "+rows.length,!options.onlyHeld)+
+        (held ? toggle("held",text("已持有","Held")+" "+heldCount,options.onlyHeld) : "");
+      const query = options.q.trim().toUpperCase();
+      const key = options.sort;
+      const matches = rows.filter(r=>(!options.onlyHeld || isHeld(r)) &&
+        (r.name.toUpperCase().includes(query) || r.symbol.slice(0,6).includes(query)));
+      matches.sort((a,b)=>{
+        if ((a[key]==null)!==(b[key]==null)) return a[key]==null ? 1 : -1;
+        return (options.desc ? b[key]-a[key] : a[key]-b[key]) || a.symbol.localeCompare(b.symbol);
+      });
+      const pages = Math.max(1,Math.ceil(matches.length/size));
+      options.page = Math.min(pages-1,Math.max(0,options.page));
+      const start = options.page*size;
+      const heads = Object.keys(labels).map(k=>{
+        const selected = key===k;
+        return `<th aria-sort="${!selected?"none":options.desc?"descending":"ascending"}"><button data-order="${k}" class="${selected?"active":""}">${labels[k]}${selected?(options.desc?" ↓":" ↑"):""}</button></th>`;
+      }).join("");
+      const entries = matches.slice(start,start+size).map(r=>`<tr data-related="${r.symbol}">
+        <td><button>${escapeHtml(r.name)}</button><small class="fund-code">${r.symbol.slice(0,6)}${isHeld(r)?`<span class="held">${text("已持有","Held")}</span>`:""}</small></td>
+        <td>${share(r.weight)}</td><td>${quantity(r.shares)}</td><td>${amount(r.value)}</td></tr>`).join("");
+      list.innerHTML = matches.length ? `<div class="owner-scroll"><table class="company-data-table owner-table">
+        <thead><tr><th>${text("基金名称","Fund")}</th>${heads}</tr></thead><tbody>${entries}</tbody></table></div>
+        <div class="related-footer"><small>${text("共 ","")}${matches.length}${text(" 只"," ETFs")}</small>
+        ${pages>1 ? `<button class="btn" data-step="-1" ${start===0?"disabled":""}>${text("上一页","Prev")}</button>
+          <span>${options.page+1} / ${pages}</span><button class="btn" data-step="1" ${options.page+1===pages?"disabled":""}>${text("下一页","Next")}</button>` : ""}</div>` :
+        empty(options.onlyHeld && !heldCount ? text("本期名单中没有已持有的 ETF","No held ETFs in this disclosure") : text("未找到匹配的 ETF","No matching ETFs"));
+      reportSize();
+    }
+    search.oninput = ()=>{
+      options.q = search.value;
+      options.page = 0;
+      draw();
+    };
+    host.onclick = e=>{
+      const row = e.target.closest("[data-related]");
+      if (row) {
+        openFund(rows.find(r=>r.symbol===row.dataset.related));
+        return;
+      }
+      const button = e.target.closest("button");
+      if (!button) return;
+      const {group,order,step} = button.dataset;
+      if (group) options.onlyHeld = group==="held";
+      if (order) {
+        options.desc = order===options.sort ? !options.desc : true;
+        options.sort = order;
+      }
+      options.page = step ? options.page+Number(step) : 0;
+      draw();
+      const selector = group ? "[data-group].active" : order ? "[data-order].active" : '[data-step="'+step+'"]';
+      host.querySelector(selector)?.focus({preventScroll:true});
+    };
+    draw();
+  }
+
+  if (data.ownership) ownership(data.ownership);
+  else related(data.related);
+};
+</script>

@@ -26,7 +26,7 @@ _MARKETS = {"XSHG": ("sh", "1"), "XSHE": ("sz", "0")}
 def supports_symbol(symbol: str) -> bool:
     return (
         re.fullmatch(
-            r"((?:60|68|50|51|52|56|58)[0-9]{4})\.(XSHG)|((?:00|30|15|16|18)[0-9]{4})\.(XSHE)", symbol
+            r"((?:60|68|50|51|52|53|56|58)[0-9]{4})\.(XSHG)|((?:00|30|15|16|18)[0-9]{4})\.(XSHE)", symbol
         )
         is not None
     )

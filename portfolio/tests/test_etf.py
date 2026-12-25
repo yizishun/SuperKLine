@@ -129,3 +129,11 @@ class EtfTest(unittest.TestCase):
                               dict(secucode="000001", secuname="平安银行", secuno="100", exchangeCode="XSHE")])
         self.assertEqual(etf._basket("510330", "华夏", self.day, hx)["rows"],
                          etf._basket("159919", "嘉实", self.day, js)["rows"])
+
+    def test_shanghai_53_funds_work_through_import_quotes_and_fund_profile(self):
+        import huatai
+        symbol = huatai.symbol("530000")
+        self.assertEqual(symbol, "530000.XSHG")
+        self.assertTrue(etf.cn_quotes.supports_symbol(symbol))
+        with patch.object(etf, "_profile", return_value="示例ETF"):
+            self.assertTrue(etf.fetch(symbol, profile=True)["etf"])

@@ -21,7 +21,11 @@ def _read(url, form=None, limit=2_000_000):
         return response.read(limit)
 
 
-def _etf_name(name):
+def listed_code(code):
+    return isinstance(code, str) and re.fullmatch(r"(?:5[12368]|15)[0-9]{4}", code) is not None
+
+
+def is_etf_name(name):
     return isinstance(name, str) and "ETF" in name.upper() and "联接" not in name
 
 
@@ -35,10 +39,10 @@ def _directory(day):
         raise ValueError("Invalid fund directory")
     funds = {}
     for row in json.loads(match[1]):
-        if not isinstance(row, list) or len(row) < 3 or not _etf_name(row[2]):
+        if not isinstance(row, list) or len(row) < 3 or not is_etf_name(row[2]):
             continue
         code, _, name = row[:3]
-        if isinstance(code, str) and re.fullmatch(r"(?:5[1268]|15)[0-9]{4}", code):
+        if listed_code(code):
             symbol = code + (".XSHG" if code.startswith("5") else ".XSHE")
             funds[symbol] = name
     if not funds:
@@ -56,7 +60,7 @@ def _identity(text, code):
     if not match or match[2] != code:
         raise ValueError("Unexpected fund identity")
     name = match[1]
-    return name if _etf_name(name) else ""
+    return name if is_etf_name(name) else ""
 
 
 @lru_cache(maxsize=128)
@@ -68,7 +72,7 @@ def _profile(code, day):
         # A broker can abbreviate the ETF name. Verify against a second public name.
         symbol = code + (".XSHG" if code.startswith("5") else ".XSHE")
         name = cn_quotes.fetch_book(symbol)["name"]
-        if not _etf_name(name):
+        if not is_etf_name(name):
             raise ValueError("ETF identity unavailable")
         return name
 
@@ -206,7 +210,7 @@ def _snapshot(basket, now):
 
 
 def fetch(symbol, *, profile=False):
-    if not isinstance(symbol, str) or not re.fullmatch(r"(?:5[1268][0-9]{4}\.XSHG|15[0-9]{4}\.XSHE)", symbol):
+    if not isinstance(symbol, str) or not re.fullmatch(r"(?:5[12368][0-9]{4}\.XSHG|15[0-9]{4}\.XSHE)", symbol):
         return {"etf": False}
     now = datetime.now(cn_quotes.ZONE)
     today = now.date()

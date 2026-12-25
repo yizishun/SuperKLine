@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
 
-const source = ['fundamentals','company'].map(name => readFileSync(new URL('../portfolio/'+name+'.html', import.meta.url), 'utf8')).join('')
+const source = ['fundamentals','ownership','company'].map(name => readFileSync(new URL('../portfolio/'+name+'.html', import.meta.url), 'utf8')).join('')
 function app(t) {
   const dom = new JSDOM('<head>' + source + '</head><body><section></section></body>', {runScripts:'outside-only'})
   const w = dom.window
@@ -118,4 +118,58 @@ test('valuation compares positive daily multiples in the selected period and kee
   assert.match(panel.textContent,/暂无可绘制/)
   assert.equal(find('.fund-graph svg'),null)
   assert.equal(find('.fund-dividend strong').textContent,'—')
+})
+
+test('shareholder tabs distinguish total and float percentages and keep dated counts', async t=>{
+  const {requests,find,sync} = app(t)
+  const symbol = '600000.XSHG'
+  sync(symbol)
+  find('[data-issuer-page=ownership]').click()
+  const leader = {name:'<img>',shares:3000,ratio:15,rank:1,change:'新进'}
+  requests[1].resolve({ok:true,symbol,ownership:{
+    date:'2024-09-30',freeDate:'2024-06-30',top:[leader],free:[{...leader,ratio:38,change:-150}],
+    counts:[{date:'2024-06-30',count:800},{date:'2024-09-30',count:900,change:12.5}]}})
+  await setImmediate()
+  assert.equal(find('img'),null)
+  assert.match(find('[data-latest]').textContent,/900/)
+  find('[data-count]').focus()
+  assert.match(find('[data-latest]').textContent,/800/)
+  assert.match(find('.owner-table').textContent,/15.00%/)
+  assert.match(find('.owner-table').textContent,/新进/)
+  find('[data-group=free]').click()
+  assert.match(find('.owner-title').textContent,/2024-06-30/)
+  assert.match(find('.owner-table').textContent,/38.00%/)
+  assert.match(find('.owner-table').textContent,/-150/)
+  assert.equal(requests.length,2)
+})
+
+test('related funds search, page, sort and match held codes locally without sending the portfolio', async t=>{
+  const {requests,find,sync,panel} = app(t)
+  const symbol = '600000.XSHG'
+  sync(symbol)
+  find('[data-issuer-page=related]').click()
+  const rows = Array.from({length:12},(_,i)=>({
+    symbol:(510001+i)+'.XSHG',name:'示例ETF<img>'+i,weight:i||null,shares:100-i,value:1000+i}))
+  assert.deepEqual(requests.map(r=>r.action),['company_overview','company_related','etf_peers'])
+  assert.deepEqual(Object.keys(requests[1].args).sort(),['refresh','symbol'])
+  requests[2].resolve({ok:true,items:[{symbol:rows[3].symbol}]})
+  requests[1].resolve({ok:true,symbol,related:{date:'2024-09-30',rows}})
+  await setImmediate()
+  assert.equal(find('img'),null)
+  assert.equal(find('[data-related]').dataset.related,rows.at(-1).symbol)
+  assert.equal(panel.querySelectorAll('[data-related]').length,10)
+  find('[data-step="1"]').click()
+  assert.equal(panel.querySelectorAll('[data-related]').length,2)
+  find('[data-order=shares]').click()
+  assert.equal(find('[data-related]').dataset.related,rows[0].symbol)
+  find('[data-group=held]').click()
+  assert.equal(panel.querySelectorAll('[data-related]').length,1)
+  assert.equal(find('[data-related]').dataset.related,rows[3].symbol)
+  const search = find('.related-head input')
+  search.value = '510001'
+  search.oninput()
+  assert.equal(find('[data-related]'),null)
+  find('[data-group=all]').click()
+  assert.equal(find('[data-related]').dataset.related,rows[0].symbol)
+  assert.equal(requests.length,3)
 })

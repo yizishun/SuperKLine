@@ -29,7 +29,7 @@ def symbol(raw):
         code = code.zfill(6)
     if re.fullmatch(r"(?:00|30|15|16|18)\d{4}", code):
         return code + ".XSHE"
-    if re.fullmatch(r"(?:60|68|50|51|52|56|58)\d{4}", code):
+    if re.fullmatch(r"(?:60|68|50|51|52|53|56|58)\d{4}", code):
         return code + ".XSHG"
     raise ValueError("存在暂不支持的证券代码，仅支持沪深人民币股票与常见场内基金。")
 

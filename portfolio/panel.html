@@ -424,7 +424,7 @@ window.addEventListener('message',async e=>{
     else if(method==='tools/call'&&params.name==='ft_kline_app_action'){
       if(params.arguments.action==='etf_peers'){
         // Only pass listed-fund candidates from the current account to this frame.
-        const items=account.items.filter(p=>/^(5[1268]\d{4}\.XSHG|15\d{4}\.XSHE)$/.test(p.symbol))
+        const items=account.items.filter(p=>/^(5[12368]\d{4}\.XSHG|15\d{4}\.XSHE)$/.test(p.symbol))
           .map(({symbol,name})=>({symbol,name}));
         return answer({result:{structuredContent:{ok:true,items}}});
       }

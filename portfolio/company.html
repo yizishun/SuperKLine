@@ -1,7 +1,7 @@
 <style>
   .issuer { font-size:12px; font-variant-numeric:tabular-nums; }
   .issuer .issuer-title, .issuer .segment-head, .issuer .issuer-source { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
-  .issuer .issuer-nav { display:flex; align-items:center; gap:18px; border-bottom:1px solid var(--border); }
+  .issuer .issuer-nav { display:flex; align-items:center; gap:clamp(9px,2vw,18px); overflow-x:auto; scrollbar-width:thin; border-bottom:1px solid var(--border); }
   .issuer .issuer-nav .workspace-reload { margin-left:auto; }
   @media (max-width:480px) {
     .issuer .issuer-nav { gap:10px; }
@@ -49,6 +49,7 @@
 <script>
 window.portfolioSecurity = (() => {
   let current;
+  let returnToFunds;
   const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
     if (current) for (const b of current.panel.querySelectorAll("[data-more]")) {
       const p = b.previousElementSibling;
@@ -124,8 +125,9 @@ window.portfolioSecurity = (() => {
   function render(s) {
     const {panel, text, native, page} = s;
     const {data, busy, error} = s.pages[page];
-    const pages = {overview:text("公司概况","Profile"), financials:text("财务分析","Financials"), valuation:text("估值分析","Valuation")};
-    const labels = {profile:text("基本资料","Profile"), business:text("收入构成","Revenue mix"), caps:text("市值","Market cap"),
+    const pages = {overview:text("公司概况","Profile"), financials:text("财务分析","Financials"), valuation:text("估值分析","Valuation"),
+      ownership:text("股东结构","Shareholders"), related:text("关联 ETF","Related ETFs")};
+    const labels = {...pages, top:text("十大股东","Top holders"), profile:text("基本资料","Profile"), business:text("收入构成","Revenue mix"), caps:text("市值","Market cap"),
       reports:pages.financials, history:pages.valuation, dividends:text("分红","Dividends"), peers:text("同行","Peers")};
     const tabs = Object.keys(pages).map(k => `<button class="security-nav-tab${k===page ? " active" : ""}" data-issuer-page="${k}" aria-pressed="${k===page}">${pages[k]}</button>`).join("");
     const nav = `<div class="issuer-nav">${tabs}<button class="btn workspace-reload${busy ? " loading" : ""}" aria-label="${text("刷新","Refresh")}" data-issuer-refresh ${busy ? "disabled" : ""}>${reloadIconMarkup()}<span>${text("刷新","Refresh")}</span></button></div>`;
@@ -137,7 +139,7 @@ window.portfolioSecurity = (() => {
     const other = native ? [
       isOverview && !data?.profile && companySectionHasContent(native,"overview") && companyOverviewMarkup(native),
       page === "financials" && !data && error && companySectionHasContent(native,"financials") && companyModuleMarkup(native,"financials",t("financialSnapshot"),companyFinancialsMarkup),
-      isOverview && companySectionHasContent(native,"holders") && companyModuleMarkup(native,"holders",t("ownershipSnapshot"),companyHoldersMarkup)
+      page === "ownership" && !data && error && companySectionHasContent(native,"holders") && companyModuleMarkup(native,"holders",t("ownershipSnapshot"),companyHoldersMarkup)
     ].filter(Boolean).join("") : "";
     observer?.disconnect();
     s.stopChart?.();
@@ -150,7 +152,15 @@ window.portfolioSecurity = (() => {
       load(s, false);
       panel.querySelector('[data-issuer-page="' + s.page + '"]').focus({preventScroll:true});
     };
-    if (!isOverview && data) {
+    if (data && (page==="ownership" || page==="related")) {
+      window.portfolioOwnership(panel.querySelector(".issuer"), s, data, fund=>{
+        returnToFunds = {symbol:s.symbol, options:s.pages.related.options};
+        openTickerSymbolChart(fund.symbol, fund.name).then(()=>{
+          const origin = workspaceTabForSymbol(s.symbol);
+          if (origin && current!==s) origin.securityTab = "company";
+        }).catch(console.warn);
+      });
+    } else if (!isOverview && data) {
       s.stopChart = window.portfolioFundamentals(panel.querySelector(".issuer"), s, data);
     }
     for (const b of panel.querySelectorAll("[data-more]")) {
@@ -200,7 +210,12 @@ window.portfolioSecurity = (() => {
     state.busy = true;
     render(s);
     try {
-      const result = await window.__FT_KLINE_APP__.action("company_" + page, {symbol:s.symbol, refresh}, 16000);
+      const app = window.__FT_KLINE_APP__;
+      const [result, local] = await Promise.all([
+        app.action("company_" + page, {symbol:s.symbol, refresh}, 16000),
+        page === "related" ? app.action("etf_peers", {}, 3000).catch(()=>null) : null,
+      ]);
+      if (page === "related") state.held = local?.ok ? new Set(local.items.map(item=>item.symbol)) : null;
       if (!result?.ok || result.symbol !== s.symbol) throw Error();
       state.data = result;
       state.error = false;
@@ -231,8 +246,11 @@ window.portfolioSecurity = (() => {
     };
     if (current?.symbol !== symbol) {
       current?.stopChart?.();
-      current = {panel,symbol,name,language,native,text,amount,open:new Set(),page:"overview",
-        pages:{overview:{}, financials:{mode:"annual",metric:"revenue"}, valuation:{years:5,metric:"pe"}}};
+      const returning = returnToFunds?.symbol === symbol;
+      current = {panel,symbol,name,language,native,text,amount,open:new Set(),page:returning ? "related" : "overview",
+        pages:{overview:{}, financials:{mode:"annual",metric:"revenue"}, valuation:{years:5,metric:"pe"},
+          ownership:{},related:{options:returning ? returnToFunds.options : {sort:"weight",desc:true,q:"",page:0}}}};
+      if (returning) returnToFunds = null;
       dismissActivityNotice();
       load(current, false);
     } else if (language !== current.language || native !== current.native) {

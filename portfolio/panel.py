@@ -133,7 +133,7 @@ workbench_edit_status workbench_draw_many ack_render
 async def action(request):
     body = await request.json()
     name, args = body["action"], body["arguments"]
-    if name in {"company_overview", "company_financials", "company_valuation"}:
+    if name in {"company_overview", "company_financials", "company_valuation", "company_ownership", "company_related"}:
         result = await company.fetch(args.get("symbol"), refresh=args.get("refresh") is True,
                                      page=name.removeprefix("company_"))
         return JSONResponse({"structuredContent": result})
@@ -188,7 +188,7 @@ async def upload(request):
 
 
 def application(host, root):
-    views = "".join((BASE / file).read_text() for file in ("etf.html", "overlap.html", "fundamentals.html", "company.html"))
+    views = "".join((BASE / file).read_text() for file in ("etf.html", "overlap.html", "fundamentals.html", "ownership.html", "company.html"))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text()
     app = Starlette(

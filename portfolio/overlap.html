@@ -187,7 +187,7 @@
       const q = input.value.trim().toUpperCase();
       matches.hidden = !q;
       if (!q) { options = []; return; }
-      const digits = q.match(/^(?:5[1268]|15)\d{4}$/);
+      const digits = q.match(/^(?:5[12368]|15)\d{4}$/);
       const direct = digits ? q + (q.startsWith("5") ? ".XSHG" : ".XSHE") : "";
       const blocked = id => id === symbol || peers.has(id);
       options = (directory || []).filter(p => !blocked(p.symbol) &&

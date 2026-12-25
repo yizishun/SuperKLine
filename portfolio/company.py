@@ -13,6 +13,7 @@ from statistics import median
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+import etf
 from tools.cn_quotes import ZONE
 
 _STOCK = re.compile(r"(?:(?:60|68)[0-9]{4}\.XSHG|(?:00|30)[0-9]{4}\.XSHE)")
@@ -109,10 +110,10 @@ def _caps(doc, code):
     return dict(date=day, total=_number(row.get("TOTAL_MARKET_CAP")), floating=_number(row.get("NOTLIMITED_MARKETCAP_A")))
 
 
-def _query(report, condition, sort, size):
+def _query(report, condition, sort, size, *, columns="ALL"):
     base = ("https://datacenter.eastmoney.com/securities" if report.startswith("RPT_F10_")
             else "https://datacenter-web.eastmoney.com")
-    params = urlencode(dict(reportName=report, columns="ALL", filter=condition, pageNumber=1,
+    params = urlencode(dict(reportName=report, columns=columns, filter=condition, pageNumber=1,
                             pageSize=size, sortColumns=sort, sortTypes=-1, source="WEB", client="WEB"))
     return _read(base + "/api/data/v1/get?" + params, "https://data.eastmoney.com/")
 
@@ -206,10 +207,97 @@ def _dividend_yield(history, events):
     return dict(perShare=cash, percent=100 * cash / close)
 
 
+def _leaders(doc, code, key, day):
+    field = "HOLD_NUM_RATIO" if key == "sdgd" else "FREE_HOLDNUM_RATIO"
+    leaders = []
+    for row in _rows(doc, key, code):
+        if not day or _date(row["END_DATE"]) != day:
+            raise ValueError("Mismatched shareholder period")
+        name = _text(row.get("HOLDER_NAME"))
+        rank = int(row["HOLDER_RANK"])
+        ratio = _number(row.get(field))
+        if not name or not 1 <= rank <= 10 or (ratio is not None and not 0 <= ratio <= 100):
+            raise ValueError("Invalid shareholder")
+        change = row.get("HOLD_NUM_CHANGE")
+        leaders.append(dict(name=name, rank=rank, shares=_number(row.get("HOLD_NUM")), ratio=ratio,
+                            change=change if change in ("不变", "新进") else _number(change)))
+    return sorted(leaders, key=lambda r: r["rank"])
+
+
+def _ownership(doc, code):
+    # Interim announcements can contain only one shareholder. Use regular reports for the ranking.
+    dates = [_date(r["END_DATE"]) for r in _rows(doc, "sdgd_date", code) if str(r.get("IS_REPORTDATE")) == "1"]
+    day = max(dates, default="")
+    top = _rows(doc, "sdgd", code)
+    regular = day and top and _date(top[0]["END_DATE"]) == day
+    free = _rows(doc, "sdltgd", code)
+    free_day = _date(free[0]["END_DATE"]) if free else ""
+    counts = []
+    for row in _rows(doc, "gdrs", code):
+        count = _number(row.get("HOLDER_TOTAL_NUM"))
+        end = _date(row["END_DATE"])
+        if end and count and count > 0:
+            counts.append(dict(date=end, count=count, change=_number(row.get("TOTAL_NUM_RATIO"))))
+    controllers = [_text(r.get("HOLDER_NAME")) for r in _rows(doc, "sjkzr", code)] if doc.get("sjkzr") else []
+    return dict(date=day, top=_leaders(doc, code, "sdgd", day) if regular else [],
+                freeDate=free_day, free=_leaders(doc, code, "sdltgd", free_day),
+                counts=sorted(counts, key=lambda r: r["date"])[-10:],
+                controller="、".join(dict.fromkeys(filter(None, controllers))))
+
+
+def _related(code):
+    condition = f'(SECUCODE="{code}")(ORG_TYPE="01")'
+    report = "RPT_MAIN_ORGHOLDDETAIL"
+    first = _query(report, condition, "REPORT_DATE", 1)
+    if isinstance(first, dict) and first.get("code") == 9201 and first.get("result") is None:
+        return dict(date="", rows=[])
+    day = _date(_rows(first["result"], "data", code)[0]["REPORT_DATE"])
+    if not day:
+        raise ValueError("Missing fund reporting period")
+    # Limit the download to the code range containing listed funds, then check listings locally.
+    filters = condition + f"""(REPORT_DATE='{day}')(HOLDER_CODE>="150000")(HOLDER_CODE<"590000")"""
+    doc = _query(report, filters, "HOLD_VALUE", 5000,
+                 columns="SECUCODE,REPORT_DATE,HOLDER_CODE,HOLDER_NAME,FUND_DERIVECODE,TOTAL_SHARES,HOLD_VALUE,NETVALUE_RATIO")
+    if isinstance(doc, dict) and doc.get("code") == 9201 and doc.get("result") is None:
+        return dict(date=day, rows=[])
+    rows = _rows(doc["result"], "data", code)
+    if len(rows) != doc["result"]["count"]:
+        raise ValueError("Incomplete fund list")
+    funds = {}
+    for row in rows:
+        if _date(row["REPORT_DATE"]) != day:
+            raise ValueError("Unexpected fund reporting period")
+        number, name = _text(row.get("HOLDER_CODE")), _text(row.get("HOLDER_NAME"))
+        if not etf.listed_code(number) or not etf.is_etf_name(name):
+            continue
+        exchange = "SH" if number.startswith("5") else "SZ"
+        if row.get("FUND_DERIVECODE") != number + "." + exchange:
+            continue
+        shares = _number(row.get("TOTAL_SHARES"))
+        if shares is None or shares <= 0:
+            continue
+        symbol = number + (".XSHG" if exchange == "SH" else ".XSHE")
+        weight = _number(row.get("NETVALUE_RATIO"))
+        if symbol in funds or (weight is not None and not 0 <= weight <= 100):
+            raise ValueError("Invalid fund disclosure")
+        funds[symbol] = dict(symbol=symbol, name=name, shares=shares, value=_number(row.get("HOLD_VALUE")), weight=weight)
+    return dict(date=day, rows=list(funds.values()))
+
+
 def _request(section, code, *params):
     number, market = code.split(".")
     issuer = f'(SECUCODE="{code}")'
     security = f'(SECURITY_CODE="{number}")'
+    if section == "related":
+        return _related(code)
+    if section in ("ownership", "top"):
+        url = f"{_F10}/ShareholderResearch"
+        ref = f"{url}/Index?code={market}{number}&type=web"
+        if section == "ownership":
+            return _ownership(_read(f"{url}/PageAjax?code={market}{number}", ref), code)
+        day, = params
+        doc = _read(f"{url}/PageSDGD?code={market}{number}&date={day}", ref)
+        return _leaders(doc, code, "sdgd", day)
     if section == "profile":
         return _profile(_query("RPT_F10_ORG_BASICINFO", issuer, "SECUCODE", 1), code)
     if section == "reports":
@@ -254,7 +342,15 @@ async def fetch(symbol, refresh=False, page="overview"):
         _cache[key] = (now, data)
         result[section] = data
 
-    if page == "financials":
+    if page in ("ownership", "related"):
+        await load(page)
+        result["ok"] = page in result
+        owners = result.get("ownership")
+        if owners and owners["date"] and not owners["top"]:
+            await load("top", owners["date"])
+            if "top" in result:
+                result["ownership"] = dict(owners, top=result.pop("top"))
+    elif page == "financials":
         await load("reports")
         result["ok"] = "reports" in result
     elif page == "valuation":

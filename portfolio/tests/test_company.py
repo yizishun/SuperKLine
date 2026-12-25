@@ -146,3 +146,53 @@ class CompanyTests(unittest.TestCase):
             self.assertTrue(second["ok"])
             self.assertNotIn("peers", second)
             self.assertCountEqual(second["failed"], ["dividends", "peers"])
+
+    def test_interim_holder_updates_do_not_replace_regular_report_or_float(self):
+        code, day = "600000.SH", "2024-09-30"
+        top = dict(SECUCODE=code, END_DATE=day, HOLDER_RANK=1, HOLDER_NAME="示例", HOLD_NUM=200,
+                   HOLD_NUM_RATIO=20, FREE_HOLDNUM_RATIO=30, HOLD_NUM_CHANGE="-12")
+        snapshot = dict(sdgd_date=[dict(SECUCODE=code, END_DATE=day, IS_REPORTDATE="1")],
+                        sdgd=[dict(top, END_DATE="2024-10-20", HOLDER_NAME="临时")], sdltgd=[top],
+                        gdrs=[dict(SECUCODE=code, END_DATE="2024-10-20", HOLDER_TOTAL_NUM=300, TOTAL_NUM_RATIO=0)])
+        with patch.object(company, "_read", side_effect=[snapshot, {"sdgd": [top]}]) as read:
+            owners = asyncio.run(company.fetch("600000.XSHG", page="ownership"))["ownership"]
+            self.assertIn("PageSDGD?code=SH600000&date=2024-09-30", read.call_args.args[0])
+            self.assertEqual(owners["date"], day)
+            self.assertEqual(owners["top"][0]["ratio"], 20)
+            self.assertEqual(owners["free"][0]["ratio"], 30)
+            self.assertEqual(owners["top"][0]["change"], -12)
+            self.assertEqual(owners["counts"][0]["change"], 0)
+        with patch.object(company, "_read", side_effect=[snapshot, TimeoutError]):
+            refreshed = asyncio.run(company.fetch("600000.XSHG", page="ownership", refresh=True))
+            self.assertEqual(refreshed["stale"], ["top"])
+            self.assertEqual(refreshed["ownership"]["top"][0]["name"], "示例")
+        with self.assertRaises(ValueError):
+            company._leaders(snapshot, code, "sdgd", day)
+
+    def test_reverse_lookup_keeps_only_listed_etfs_and_checks_period_and_coverage(self):
+        first = dict(SECUCODE="600000.SH", REPORT_DATE="2024-09-30")
+        def fund(code, name, venue):
+            return dict(first, HOLDER_CODE=code, HOLDER_NAME=name, FUND_DERIVECODE=code+"."+venue,
+                        NETVALUE_RATIO=2.7, TOTAL_SHARES=400, HOLD_VALUE=3900)
+        rows = [fund("530000", "示例ETF", "SH"), fund("159999", "示例ETF", "SZ"),
+                fund("510000", "示例ETF联接", "SH"), fund("159000", "示例ETF", "OF"),
+                fund("510001", "普通基金", "SH"), fund("510002", "示例ETF", "SZ")]
+        rows[1]["NETVALUE_RATIO"] = None
+        def query(*args, **kwargs):
+            if args[2] == "REPORT_DATE":
+                return {"result": dict(data=[first])}
+            self.assertIn("2024-09-30", args[1])
+            return {"result": dict(data=rows, count=6)}
+        with patch.object(company, "_query", side_effect=query):
+            funds = company._related("600000.SH")["rows"]
+            self.assertEqual([v["symbol"] for v in funds], ["530000.XSHG", "159999.XSHE"])
+            self.assertEqual(funds[0]["weight"], 2.7)
+            self.assertIsNone(funds[1]["weight"])
+            rows[0]["REPORT_DATE"] = "2024-06-30"
+            with self.assertRaises(ValueError):
+                company._related("600000.SH")
+            rows.pop(0)
+            with self.assertRaises(ValueError):
+                company._related("600000.SH")
+        with patch.object(company, "_query", return_value={"code": 9201, "result": None}):
+            self.assertEqual(company._related("600000.SH")["rows"], [])

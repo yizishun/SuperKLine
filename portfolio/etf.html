@@ -158,7 +158,7 @@ window.portfolioEtf = (() => {
 
   function sync(panel, symbol, name, tab, language) {
     const en = language === "en";
-    const candidate = /^(5[1268]\d{4}\.XSHG|15\d{4}\.XSHE)$/.test(symbol);
+    const candidate = /^(5[12368]\d{4}\.XSHG|15\d{4}\.XSHE)$/.test(symbol);
     if (!current || symbol !== current.symbol) {
       clearTimeout(current?.timer);
       if (current) current.active = false;
