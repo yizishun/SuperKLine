@@ -1,0 +1,172 @@
+<style>
+  .etf-top, .etf-feed { display:flex; gap:6px 12px; align-items:center; flex-wrap:wrap; }
+  .etf-top { padding:12px 0 8px; }
+  .etf-top strong { font-size:14px; }
+  .etf-top .btn { margin-left:auto; }
+  .etf-top span, .etf-feed, .etf-method, .etf-grid small { color:var(--text-soft); font-size:11px; font-variant-numeric:tabular-nums; }
+  .etf-feed { justify-content:space-between; margin:0 0 10px; }
+  .etf-method { line-height:1.6; margin:10px 0; }
+  .etf-grid button { color:inherit; font:inherit; cursor:pointer; background:none; border:0; padding:0; text-align:inherit; }
+  .etf-grid small { margin-left:8px; }
+  .etf-grid th { position:sticky; top:0; z-index:1; background:var(--bg); }
+  .etf-grid th button { font-size:11px; }
+  .etf-grid th[aria-sort]:not([aria-sort="none"]), .etf-grid button:hover { color:var(--accent); }
+  .etf-grid tr:has([data-stock]) { cursor:pointer; }
+  .etf-grid tbody tr:hover { background:var(--bg-soft); }
+  .etf-grid td { font-variant-numeric:tabular-nums; }
+  .etf-grid td:nth-child(2) { position:relative; }
+  .etf-grid i { display:block; height:2px; margin:3px 0 0 auto; background:var(--text-soft); opacity:.32; }
+  @media (max-width:560px) {
+    .etf-grid small { display:block; margin:2px 0 0; font-size:10px; }
+    .company-data-table.etf-grid :is(th,td) { padding:7px 3px; }
+  }
+</style>
+<script>
+window.portfolioEtf = (() => {
+  let current;
+  const profiles = new Map();
+  const sorts = new Map();
+  const call = (action, symbol) => window.__FT_KLINE_APP__.action(action, {symbol}, 30000);
+  const visible = s => current === s && s.active && !document.hidden;
+  const num = (value, digits, unit = "%") => value == null ? "—" : value.toFixed(digits) + unit;
+  const signed = (v, digits, unit) => v == null ? "—" : (v > 0 ? "+" : "") + num(v, digits, unit);
+  const tone = value => value > 0 ? "up" : value < 0 ? "down" : "";
+
+  function render(s) {
+    const {panel, data, en} = s;
+    const text = (zh, english) => en ? english : zh;
+    const rows = data?.rows || [];
+    const coverage = rows.reduce((n, r) => n + (r.weight ?? 0), 0);
+    const maximum = Math.max(0, ...rows.map(r => r.weight));
+    const title = text("成分股", "Constituents");
+    const refresh = text("刷新", "Refresh");
+    const weighted = rows.filter(r => r.weight != null).length;
+    const count = rows.length ? text(rows.length + " 只 · ", rows.length + " stocks · ") +
+      (data.daily ? text("估算权重合计 ", "Est. weight ") : text("披露权重合计 ", "Reported weight ")) +
+      (maximum ? num(coverage, 2) : "—") + (weighted < rows.length ? text("（" + weighted + " 只有权重）", " (" + weighted + " weighted)") : "") : "";
+    const top = `<div class="etf-top"><strong>${title}</strong><span>${count}</span>
+      <button type="button" class="btn workspace-reload" data-refresh>${reloadIconMarkup()}${refresh}</button></div>`;
+    let body = "";
+    if (s.error) body += `<p role="status" class="etf-method">${text("更新失败，请重试。", "Update failed. Try again.")}</p>`;
+    if (!rows.length && !s.error) {
+      body += insightEmptyMarkup(data ? text("暂无可展示的沪深成分股", "No mainland constituents available")
+        : text("正在加载成分股…", "Loading constituents…"));
+    }
+    if (rows.length) {
+      const daily = data.daily;
+      const basis = daily ? text("申赎清单", "basket") : text("定期报告 · 部分重仓股", "report · top holdings only");
+      const quote = data.as_of ? text("腾讯行情", "Tencent") + " " + escapeHtml(data.as_of) +
+        (en ? " CST" : " · " + escapeHtml(data.status)) : text("无匹配日期的报价", "No matching quotes");
+      const headers = [["weight", daily ? text("估算权重", "Est. weight") : text("披露权重", "Weight")],
+        ["change", text("涨跌幅", "Change")], ["contribution", text("贡献估算 (百分点)", "Est. impact (pp)")]];
+      const sorted = rows.slice().sort((a, b) => {
+        const x = a[s.key], y = b[s.key];
+        if (x == null || y == null) return Number(x == null) - Number(y == null);
+        return s.desc ? y - x : x - y;
+      });
+      const headings = headers.map(([key, label]) => {
+        const order = key !== s.key ? "none" : s.desc ? "descending" : "ascending";
+        return `<th aria-sort="${order}"><button data-sort="${key}">${label} ${key !== s.key ? "↕" : s.desc ? "↓" : "↑"}</button></th>`;
+      }).join("");
+      const lines = sorted.map(r => `<tr data-stock="${escapeHtml(r.symbol)}">
+        <td><button>${escapeHtml(r.name)}<small>${escapeHtml(r.symbol.slice(0,6))}</small></button></td>
+        <td>${num(r.weight, 2)}${r.weight ? `<i style="width:${r.weight * 100 / maximum}%"></i>` : ""}</td>
+        <td class="${tone(r.change)}">${signed(r.change, 2, "%")}</td>
+        <td class="${tone(r.contribution)}">${signed(r.contribution, 3, "")}</td></tr>`).join("");
+      const method = daily
+        ? text("权重按清单股数 × 昨收价 ÷ 申赎单位净值估算，可能与实际持仓有差异。", "Basket shares × prior close / creation unit NAV. Actual holdings may differ.")
+        : text("仅展示定期报告披露的部分沪深重仓股，持仓可能已变化。", "Partial mainland holdings from a periodic report. Positions may have changed.");
+      body += `<div class="etf-feed"><span>${escapeHtml(data.source)} · ${basis} ${escapeHtml(data.date)}</span><span>${quote}</span></div>
+        <table class="company-data-table etf-grid"><thead><tr><th>${text("名称 / 代码", "Stock")}</th>${headings}</tr></thead>
+        <tbody>${lines}</tbody></table><p class="etf-method">${method}${text("贡献估算 = 权重 × 涨跌幅。缺少股数或匹配报价的数值显示为 —。", " Impact = weight × change.")}</p>`;
+    }
+    const focus = panel.contains(document.activeElement) ? document.activeElement : null;
+    const selector = focus?.dataset.sort ? '[data-sort="' + focus.dataset.sort + '"]' :
+      focus?.closest("[data-stock]") ? '[data-stock="' + focus.closest("[data-stock]").dataset.stock + '"] button' : "";
+    panel.innerHTML = top + body;
+    const button = panel.querySelector("[data-refresh]");
+    button.onclick = () => load(s);
+    for (const th of panel.querySelectorAll("[data-sort]")) th.onclick = () => {
+      s.desc = th.dataset.sort === s.key ? !s.desc : true;
+      s.key = th.dataset.sort;
+      sorts.set(s.symbol, {key:s.key, desc:s.desc});
+      render(s);
+    };
+    for (const tr of panel.querySelectorAll("[data-stock]")) tr.onclick = () => {
+      const stock = rows.find(r => r.symbol === tr.dataset.stock);
+      openTickerSymbolChart(stock.symbol, stock.name).then(() => {
+        const origin = workspaceTabForSymbol(s.symbol);
+        if (origin && current !== s) origin.securityTab = "company";
+      }).catch(console.warn);
+    };
+    if (selector) panel.querySelector(selector)?.focus({preventScroll:true});
+    reportSize();
+  }
+
+  async function load(s) {
+    if (!visible(s) || s.busy) return;
+    clearTimeout(s.timer);
+    s.busy = true;
+    s.panel.setAttribute("aria-busy", "true");
+    const button = s.panel.querySelector("[data-refresh]");
+    button.disabled = true;
+    button.classList.add("loading");
+    try {
+      const data = await call("etf_components", s.symbol);
+      if (!data?.ok || !Array.isArray(data.rows)) throw Error();
+      s.data = data;
+      s.error = false;
+    } catch {
+      s.error = true;
+    } finally {
+      s.busy = false;
+      if (current === s) s.panel.setAttribute("aria-busy", "false");
+      if (visible(s)) {
+        render(s);
+        const seconds = s.error ? 30 : s.data.refresh_after;
+        s.timer = setTimeout(() => load(s), seconds * 1000);
+      }
+    }
+  }
+
+  function sync(panel, symbol, name, tab, language) {
+    const en = language === "en";
+    const candidate = /^(5[1268]\d{4}\.XSHG|15\d{4}\.XSHE)$/.test(symbol);
+    if (!current || symbol !== current.symbol) {
+      clearTimeout(current?.timer);
+      current = {panel, symbol, en, key:"weight", desc:true, ...sorts.get(symbol)};
+      if (candidate && !profiles.has(symbol)) {
+        const target = current;
+        call("etf_profile", symbol).then(result => {
+          if (result?.ok) profiles.set(symbol, result.etf);
+          if (current === target && result?.ok) renderSecurityWorkspace();
+        }).catch(() => {});
+      }
+    }
+    const s = current;
+    if (!(profiles.get(symbol) ?? (candidate && /ETF/i.test(name) && !/联接/.test(name)))) {
+      clearTimeout(s.timer);
+      s.active = false;
+      return false;
+    }
+    document.getElementById("securityTabCompany").textContent = en ? "ETF analysis" : "ETF分析";
+    const active = tab === "company";
+    const changed = active !== s.active || en !== s.en;
+    s.en = en;
+    s.active = active;
+    if (!active) clearTimeout(s.timer);
+    else if (changed) {
+      dismissActivityNotice();
+      render(s);
+      load(s);
+    }
+    return true;
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!current?.active) return;
+    if (document.hidden) clearTimeout(current.timer);
+    else load(current);
+  });
+  return {sync, get active() { return current?.active; }, refresh: () => load(current)};
+})();
+</script>

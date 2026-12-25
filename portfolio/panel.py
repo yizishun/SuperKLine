@@ -27,6 +27,7 @@ sys.path.insert(0, str(BASE.parent))
 import codex_server as kline
 from codex_runtime.mcp_app import mcp_app_html
 from tools import cn_quotes
+import etf
 
 opening_broker = ContextVar("opening_broker", default=DEFAULT_BROKER)
 
@@ -131,6 +132,12 @@ workbench_edit_status workbench_draw_many ack_render
 async def action(request):
     body = await request.json()
     name, args = body["action"], body["arguments"]
+    if name in {"etf_profile", "etf_components"}:
+        try:
+            result = await asyncio.to_thread(etf.fetch, args.get("symbol"), profile=name == "etf_profile")
+        except etf.FEED_ERRORS:
+            return JSONResponse({"structuredContent": {"ok": False}})
+        return JSONResponse({"structuredContent": {"ok": True, **result}})
     if name == "portfolio_marks":
         try:
             state = kline.STORE._state(args["context_ref"], app_instance=body["app_instance"])
@@ -173,7 +180,7 @@ async def upload(request):
 
 
 def application(host, root):
-    chart = mcp_app_html()
+    chart = mcp_app_html().replace("</head>", (BASE / "etf.html").read_text() + "</head>", 1)
     page = (BASE / "panel.html").read_text()
     app = Starlette(
         routes=[
