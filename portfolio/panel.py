@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-import secrets
 import socket
 import subprocess
 import sys
@@ -19,7 +18,8 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from holdings import BROKERS, DEFAULT_BROKER, annotations, connect, portfolio
+from endpoint import bind_panel, instance_id
+from holdings import BROKERS, DEFAULT_BROKER, HOME, annotations, connect, portfolio
 
 BASE = Path(__file__).resolve().parent
 os.environ.update(FT_KLINE_CLIENT="desktop", FT_KLINE_CODEX_MEMORY_ONLY="1")
@@ -161,12 +161,13 @@ async def upload(request):
     return Response(run.stdout, media_type="application/json")
 
 
-def application(host):
-    root = "/" + secrets.token_urlsafe(24) + "/"
+def application(host, root):
     chart = mcp_app_html()
     page = (BASE / "panel.html").read_text()
     app = Starlette(
         routes=[
+            # The public shell contains no access path or portfolio data.
+            Route("/", lambda req: HTMLResponse(page)),
             Route(root, lambda req: HTMLResponse(page)),
             Route(root + "chart", lambda req: HTMLResponse(chart)),
             Route(root + "portfolio", lambda req: JSONResponse(snapshot())),
@@ -181,6 +182,11 @@ def application(host):
     async def guard(req: Request, call_next):
         if req.headers.get("host") != host:
             return Response(status_code=403)
+        if req.method == "HEAD" and req.url.path == "/":
+            return Response(
+                status_code=204,
+                headers={"X-Portfolio-Instance": instance_id(root), "Cache-Control": "no-store"},
+            )
         if req.method == "POST":
             if req.headers.get("origin") != "http://" + host:
                 return Response(status_code=403)
@@ -206,19 +212,20 @@ def application(host):
         return response
 
     app.add_middleware(BaseHTTPMiddleware, dispatch=guard)
-    return app, root
+    return app
 
 
 if __name__ == "__main__":
     with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        host = "127.0.0.1:" + str(sock.getsockname()[1])
-        app, path = application(host)
+        host, path, owner = bind_panel(sock, HOME / "panel-address.txt")
         url = "http://" + host + path
-        print("本机持仓面板，按 Ctrl+C 停止\n" + url, flush=True)
-        sock.listen()
+        notice = "本机持仓面板，按 Ctrl+C 停止" if owner else "持仓面板已在运行"
+        print(notice + "\n" + url, flush=True)
         if sys.stdout.isatty():
             webbrowser.open(url)
+        if not owner:
+            raise SystemExit(0)
+        app = application(host, path)
         server = uvicorn.Server(
             uvicorn.Config(app, access_log=False, log_level="warning", proxy_headers=False)
         )

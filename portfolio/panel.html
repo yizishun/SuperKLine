@@ -81,7 +81,7 @@ iframe{width:100%;height:100%;border:0;display:block}
 @media(max-width:565px){.detail{display:none}}
 @media(max-width:430px){.bar{padding:0 4px;gap:3px}#import span{display:none} #broker{max-width:87px} #source{max-width:99px}.btn,select{padding-inline:5px}}
 </style>
-<header>
+<header hidden>
 <div class="bar">
   <select id="broker" aria-label="切换券商"></select>
   <button id="trigger" class="btn" popovertarget="positions" aria-expanded="false">持仓</button>
@@ -109,11 +109,33 @@ iframe{width:100%;height:100%;border:0;display:block}
 <script>
 const $=s=>document.querySelector(s), box=$('#status'), list=$('#positions'), dialog=$('dialog');
 let accounts=[],account,active,frame,initial,seq=0,pending;
+// Only the full, server-validated address can enroll this browser on this port.
+function panelRoot(){
+  const key='superkline.portfolio.path';
+  const valid=path=>/^\/[a-zA-Z0-9_-]{32}\/$/.test(path);
+  const path=location.pathname;
+  if(valid(path)){
+    try{
+      localStorage.setItem(key,path);
+      history.replaceState(null,'','/');
+    }catch{} // Browsers with storage disabled can still use the private URL.
+    return path;
+  }
+  try{
+    const saved=localStorage.getItem(key);
+    if(valid(saved))return saved;
+  }catch{}
+  return null;
+}
+const root=panelRoot();
 async function api(path,body){
+  if(!root)throw Error('请先在本浏览器打开完整的本机持仓地址。');
   if(path.startsWith('initial?')||path==='action'){
     path+=(path.includes('?')?'&':'?')+'source='+encodeURIComponent($('#source').value);
   }
-  const res=await fetch(path,body?{method:'POST',body}:{}), data=await res.json();
+  const res=await fetch(root+path,body?{method:'POST',body}:{});
+  if(res.status===404)throw Error('持仓地址已变更，请重新打开完整的本机持仓地址。');
+  const data=await res.json();
   if(!res.ok)throw Error(data.error||'加载失败，请重试。');
   return data;
 }
@@ -183,7 +205,7 @@ async function select(symbol){
     frame=document.createElement('iframe');
     frame.title='Super K-Line';
     frame.sandbox='allow-scripts';
-    frame.src='chart';
+    frame.src=root+'chart';
     $('main').prepend(frame);
     setTimeout(()=>{if(version===seq && !box.hidden)wait('图表加载超时',()=>select(symbol))},20000);
   }catch(err){if(version===seq)wait(err.message,()=>select(symbol))}
@@ -292,6 +314,10 @@ $('#file').onchange=e=>upload(e.target.files[0]);
 window.ondragover=e=>{e.preventDefault();if(!dialog.open)$('#drop').hidden=false};
 window.ondragleave=e=>{if(!e.relatedTarget)$('#drop').hidden=true};
 window.ondrop=e=>{e.preventDefault();$('#drop').hidden=true;if(!dialog.open&&e.dataTransfer.files.length)chooseFormat(e.dataTransfer.files[0])};
-refresh().catch(e=>wait(e.message,()=>location.reload()));
+if(root){
+  refresh().then(()=>{$('header').hidden=false}).catch(e=>wait(e.message,()=>location.reload()));
+}else{
+  wait('首次使用时，请在此浏览器打开 panel-address.txt 中的完整地址。以后在同一浏览器直接访问当前地址即可。');
+}
 </script>
 </html>
