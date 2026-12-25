@@ -887,6 +887,7 @@ def _bridge() -> str:
     appInfo: { name: 'ft-kline', version: '__FT_KLINE_VERSION__' }, appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] },
   }, 15000).then(async result => {
     hostContext = { ...hostContext, ...(result?.hostContext || {}) };
+    window.__FT_KLINE_APP__.portfolio = result?.hostContext?.portfolio === true;
     const hostVersion = result?.hostInfo?.version;
     if (typeof hostVersion === 'string' && /^\d{1,6}\.\d{1,6}(?:\.\d{1,6})?$/.test(hostVersion)) {
       window.__FT_KLINE_APP__.hostVersion = hostVersion;

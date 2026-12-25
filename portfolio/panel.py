@@ -1,0 +1,225 @@
+"""Run the local Super K-Line renderer on loopback, with a portfolio-scoped store."""
+
+import asyncio
+import os
+import secrets
+import socket
+import subprocess
+import sys
+import time
+import webbrowser
+from contextlib import closing
+from contextvars import ContextVar
+from pathlib import Path
+
+import uvicorn
+from starlette.applications import Starlette
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, Response
+from starlette.routing import Route
+
+from holdings import BROKERS, DEFAULT_BROKER, annotations, connect, portfolio
+
+BASE = Path(__file__).resolve().parent
+os.environ.update(FT_KLINE_CLIENT="desktop", FT_KLINE_CODEX_MEMORY_ONLY="1")
+sys.path.insert(0, str(BASE.parent))
+import codex_server as kline
+from codex_runtime.mcp_app import mcp_app_html
+from tools import cn_quotes
+
+opening_broker = ContextVar("opening_broker", default=DEFAULT_BROKER)
+
+
+class PortfolioStore(kline.CodexChartStore):
+    def create(self, payload, *, inherit_context_ref=None):
+        broker = (
+            self._state(inherit_context_ref).portfolio_broker if inherit_context_ref else opening_broker.get()
+        )
+        with closing(connect()) as db:
+            data = portfolio(db, broker)
+            for item in data["items"]:
+                if item["symbol"] == payload["symbol"]:
+                    payload["name"] = item["name"]
+                    break
+            payload["chartCommands"].extend(annotations(db, payload, broker))
+        state = super().create(payload, inherit_context_ref=inherit_context_ref)
+        state.portfolio_broker = broker
+        if not inherit_context_ref:
+            state.watchlist.update(
+                revision=1,
+                updated_at=int(time.time() * 1000),
+                groups=[dict(id=broker, name=BROKERS[broker].name + "持仓")],
+                activeGroupId=broker,
+                items=[dict(symbol=p["symbol"], name=p["name"], groupId=broker) for p in data["items"][:240]],
+            )
+        return state
+
+
+kline.STORE = PortfolioStore()
+
+
+def snapshot(broker=DEFAULT_BROKER):
+    with closing(connect()) as db:
+        return portfolio(db, broker)
+
+
+def accounts(request):
+    with closing(connect()) as db:
+        return JSONResponse(
+            [
+                dict(
+                    id=key,
+                    name=spec.name,
+                    accept=spec.accept,
+                    description=spec.description,
+                    enabled=bool(spec.parser),
+                    **portfolio(db, key),
+                )
+                for key, spec in BROKERS.items()
+            ]
+        )
+
+
+def error(message, code=400):
+    return JSONResponse({"error": message}, status_code=code)
+
+
+async def initial(request):
+    broker = request.query_params.get("broker", DEFAULT_BROKER)
+    symbol = request.query_params.get("symbol")
+    if broker not in BROKERS or symbol not in {p["symbol"] for p in snapshot(broker)["items"]}:
+        return error("请选择当前持仓。")
+    token = opening_broker.set(broker)
+    try:
+        result = await kline.analyze_kline_tool(
+            symbol=symbol, interval="day", limit=60, adjust="none", ma_periods=[5, 20]
+        )
+    finally:
+        opening_broker.reset(token)
+    if result.isError or not result.structuredContent.get("chart_ready"):
+        reason = (result.structuredContent or {}).get("error")
+        if reason in {"public_source_unavailable", "unsupported_source_request"}:
+            return error(result.structuredContent["message"], 502)
+        return error("行情加载失败，可重试或切换行情源。", 502)
+    return JSONResponse(result.model_dump(mode="json", by_alias=True, exclude_none=True))
+
+
+READ_AND_CHART = set(
+    """
+activate observe close sync_chart_view analyze_kline search_symbols fetch_candles
+data_source_status symbol_directory watchlist_get watchlist_save fetch_market_ticker
+fetch_market_pulse fetch_market_board_detail fetch_security_intelligence fetch_security_workspace
+fetch_comparison_candles market_ticker calculate_chart_indicators calc_range analyze_key_levels
+workbench_run_ta workbench_run_chart_function workbench_prepare_edit workbench_apply_edit
+workbench_edit_status workbench_draw_many ack_render
+""".split()
+)
+
+
+async def action(request):
+    body = await request.json()
+    name, args = body["action"], body["arguments"]
+    if name == "portfolio_marks":
+        try:
+            state = kline.STORE._state(args["context_ref"], app_instance=body["app_instance"])
+        except kline.LineError:
+            return error("图表已过期，请重新打开持仓。", 409)
+        payload = dict(
+            symbol=args["symbol"],
+            interval=args["interval"],
+            adjust=args["adjust"],
+            chartCommands=[dict(type="SET_CANDLES", rows=[{"time": t} for t in args["times"]])],
+        )
+        with closing(connect()) as db:
+            marks = annotations(db, payload, state.portfolio_broker)
+        return JSONResponse({"structuredContent": {"ok": True, "marks": marks}})
+    if name not in READ_AND_CHART:
+        return JSONResponse(
+            {"isError": True, "structuredContent": {"ok": False, "message": "持仓面板未启用该功能。"}}
+        )
+    result = await kline.ft_kline_app_action(name, args, body["app_instance"])
+    return JSONResponse(result.model_dump(mode="json", by_alias=True, exclude_none=True))
+
+
+async def upload(request):
+    # Parse in the project Python. Keep the plugin's isolated environment unchanged.
+    broker = request.query_params.get("broker")
+    if broker not in BROKERS or not BROKERS[broker].parser:
+        return error("请选择已支持的券商格式。")
+    raw = await request.body()
+    run = await asyncio.to_thread(
+        subprocess.run,
+        [sys.argv[1], str(BASE / "holdings.py"), "import", "-", "--broker", broker],
+        input=raw,
+        capture_output=True,
+        timeout=45,
+    )
+    if run.returncode:
+        msg = run.stderr.decode("utf8", errors="replace").strip()
+        return error(msg if run.returncode == 1 and "\n" not in msg else "导入失败，请检查华泰账单。")
+    return Response(run.stdout, media_type="application/json")
+
+
+def application(host):
+    root = "/" + secrets.token_urlsafe(24) + "/"
+    chart = mcp_app_html()
+    page = (BASE / "panel.html").read_text()
+    app = Starlette(
+        routes=[
+            Route(root, lambda req: HTMLResponse(page)),
+            Route(root + "chart", lambda req: HTMLResponse(chart)),
+            Route(root + "portfolio", lambda req: JSONResponse(snapshot())),
+            Route(root + "sources", lambda req: JSONResponse(cn_quotes.SOURCES)),
+            Route(root + "accounts", accounts),
+            Route(root + "initial", initial),
+            Route(root + "action", action, methods=["POST"]),
+            Route(root + "import", upload, methods=["POST"]),
+        ]
+    )
+
+    async def guard(req: Request, call_next):
+        if req.headers.get("host") != host:
+            return Response(status_code=403)
+        if req.method == "POST":
+            if req.headers.get("origin") != "http://" + host:
+                return Response(status_code=403)
+            if not 0 < int(req.headers.get("content-length", "0")) <= 16 * 1024**2:
+                return error("文件过大或为空。", 413)
+        mode = req.query_params.get("source", "auto")
+        if mode not in cn_quotes.SOURCES:
+            return error("不支持的行情源。")
+        token = cn_quotes.policy.set(mode)
+        try:
+            response = await call_next(req)
+        finally:
+            cn_quotes.policy.reset(token)
+        response.headers.update(
+            {
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "X-Frame-Options": "SAMEORIGIN",
+                "Cross-Origin-Resource-Policy": "same-origin",
+                "Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'self'; form-action 'none'; base-uri 'none'",
+            }
+        )
+        return response
+
+    app.add_middleware(BaseHTTPMiddleware, dispatch=guard)
+    return app, root
+
+
+if __name__ == "__main__":
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        host = "127.0.0.1:" + str(sock.getsockname()[1])
+        app, path = application(host)
+        url = "http://" + host + path
+        print("本机持仓面板，按 Ctrl+C 停止\n" + url, flush=True)
+        sock.listen()
+        if sys.stdout.isatty():
+            webbrowser.open(url)
+        server = uvicorn.Server(
+            uvicorn.Config(app, access_log=False, log_level="warning", proxy_headers=False)
+        )
+        server.run(sockets=[sock])

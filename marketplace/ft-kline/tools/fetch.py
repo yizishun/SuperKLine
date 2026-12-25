@@ -3526,11 +3526,18 @@ def fetch_candles(symbol: str, *, interval: str = "day", interval_value: int = 1
     error = explicit_identity_error(str(symbol).strip(), canonical)
     if error:
         return {"ok": False, **error}
-    # A new MCP process may fetch before health/status has loaded the saved key.
-    # Resolve host-owned credentials before choosing FtShare versus free routes.
-    _refresh_persisted_ftshare_key()
-    result = _fetch_candles_provider(canonical, interval=interval, interval_value=interval_value,
-                                    session_count=session_count, limit=limit, adjust=adjust)
+    from tools import cn_quotes
+    result = cn_quotes.fetch(canonical, interval=interval, interval_value=interval_value,
+                             session_count=session_count, limit=limit, adjust=adjust,
+                             mode=cn_quotes.policy.get())
+    if result is None:
+        # Only native requests need credentials. Existing clients default to native.
+        _refresh_persisted_ftshare_key()
+        result = _fetch_candles_provider(canonical, interval=interval, interval_value=interval_value,
+                                         session_count=session_count, limit=limit, adjust=adjust)
+    elif result.get("ok"):
+        result.update(_candle_freshness(canonical, result["rows"]))
+        result["market_status"] = _symbol_market_status(canonical)
     if result.get("ok"):
         actual = _canonical_market_symbol(result.get("symbol") or canonical)
         if "." in canonical and actual != canonical:

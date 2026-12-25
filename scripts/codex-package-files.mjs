@@ -53,7 +53,7 @@ const allowlist = [
   // DSH context, HTTP application, and snapshot modules are intentionally not
   // present in this archive.
   'tools/annotations.py', 'tools/calc.py', 'tools/comparisons.py', 'tools/scan.py', 'tools/drawing_templates.py', 'tools/chart_indicators.py', 'tools/channels.py', 'tools/channel_candidates.py',
-  'tools/baostock_source.py', 'tools/draw.py', 'tools/fetch.py', 'tools/credential_sharing.py', 'tools/fibonacci.py', 'tools/free_sources.py', 'tools/foreign_daily.py', 'tools/lines.py',
+  'tools/baostock_source.py', 'tools/cn_quotes.py', 'tools/draw.py', 'tools/fetch.py', 'tools/credential_sharing.py', 'tools/fibonacci.py', 'tools/free_sources.py', 'tools/foreign_daily.py', 'tools/lines.py',
   'tools/chart_math.py', 'tools/regression_channels.py', 'tools/pivots.py', 'tools/polylines.py', 'tools/price_bands.py', 'tools/price_series.py',
   'tools/price_sticks.py', 'tools/range_candidates.py', 'tools/rectangles.py', 'tools/trend_lines.py',
   'tools/automatic_analysis.py', 'tools/closed_daily.py', 'tools/price_patterns.py', 'tools/nine_count.py', 'tools/recent_drawing_candidates.py', 'tools/pattern_groups.py', 'tools/exchange_time.py', 'tools/context_response.py', 'tools/drawing_requests.py', 'tools/drawing_restore.py',

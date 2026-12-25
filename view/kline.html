@@ -1844,7 +1844,7 @@ async function callTool(name, args, { timeoutMs = 0 } = {}) {
         ...(controller ? { signal: controller.signal } : {}),
       });
       const result = await response.json();
-      if (!response.ok) throw Object.assign(new Error(result?.message || result?.error || `HTTP ${response.status}`), { code: result?.error_code || result?.reason || result?.error || "", status: response.status });
+      if (!response.ok) throw Object.assign(new Error(result?.message || result?.error || `HTTP ${response.status}`), { code: result?.error_code || result?.reason || result?.error || "", status: response.status, ftshare_key_configured: result?.ftshare_key_configured });
       return result;
     })();
     if (!controller) return await request;
@@ -3831,7 +3831,12 @@ function dismissActivityNotice() {
   notice.hidden = true;
   notice.classList.remove("complete", "failed");
 }
-function fmt(n, d = 2) { return Number.isFinite(n) ? n.toFixed(Math.min(2, Math.max(0, Number(d) || 0))) : "--"; }
+function marketDigits(symbol) {
+  return window.__FT_KLINE_APP__?.portfolio && /^(1[568]\d{4}\.XSHE|5[01268]\d{4}\.XSHG)$/.test(symbol) ? 3 : 2;
+}
+function fmt(n, d = 2) {
+  return Number.isFinite(n) ? n.toFixed(d === 2 ? marketDigits(currentSymbol) : Math.min(2, Math.max(0, d))) : "--";
+}
 function volumeUnitDefinition() {
   return volumeUnit === "k"
     ? { key: "k", label: "K", scale: 1000, nextLabel: "万" }
@@ -3939,8 +3944,11 @@ function renderChartMeta(candle = currentCandles.at(-1)) {
     ? ["时间", "开", "高", "低", "收", "成交量"]
     : ["Time", "Open", "High", "Low", "Close", "Volume"];
   const item = (label, value) => `<span class="chart-meta-value"><span class="chart-meta-label">${escapeHtml(label)}</span> ${escapeHtml(String(value))}</span>`;
+  const source = window.__FT_KLINE_APP__?.portfolio && (lastChartPayload?.data_meta?.source || localChartDataMeta?.source);
+  const sourceName = {ftshare:"FtShare",eastmoney_free:"东方财富",tencent_free:"腾讯行情"}[source] || source;
   candleRow.innerHTML = [
     item(labels[0], fmtCandleTimestamp(candle)),
+    ...(sourceName ? [item("来源", sourceName)] : []),
     item(labels[1], fmt(Number(candle.open), 2)),
     item(labels[2], fmt(Number(candle.high), 2)),
     item(labels[3], fmt(Number(candle.low), 2)),
@@ -5581,7 +5589,11 @@ function registerOverlays() {
                    [{x:p.x,y:p.y+6},{x:p.x-6,y:p.y}],[{x:p.x-6,y:p.y},{x:p.x,y:p.y-6}]] : null;
           if (!segments) return [];
           const figures = segments.map(coordinates => ({type:"line",attrs:{coordinates},styles:{color,size:2}}));
-          if (ex.label) figures.push({type:"text",attrs:{x:p.x+9,y:p.y-9,text:ex.label,align:"left",baseline:"middle"},
+          const position = window.__FT_KLINE_APP__?.portfolio && String(overlay.id).startsWith("buy-")
+            ? {x:Math.min(p.x > 85 ? p.x-8 : p.x+8, bounding.width-rightAxisGutterWidth()-6),
+               y:Math.min(p.y+13, bounding.height-9), align:p.x > 85 ? "right" : "left"}
+            : {x:p.x+9, y:p.y-9, align:"left"};
+          if (ex.label) figures.push({type:"text",attrs:{...position,text:ex.label,baseline:"middle"},
             styles:{color:"#ffffff",backgroundColor:color,size:10,paddingLeft:3,paddingRight:3,paddingTop:1,paddingBottom:1,borderRadius:2}});
           return figures;
         }
@@ -8215,7 +8227,8 @@ function fitChartToData() {
     ? Math.max(1, visibleBarCapacity - visibleCount)
     : Math.max(1, rightInfoGutter / barSpace);
   try { kchart.setBarSpace?.(barSpace); } catch {}
-  try { kchart.setOffsetRightDistance?.(Math.round(rightPaddingBars * barSpace)); } catch {}
+  const offset = Math.round(rightPaddingBars * barSpace);
+  try { kchart.setOffsetRightDistance?.(window.__FT_KLINE_APP__?.portfolio ? Math.max(rightInfoGutter + 24, offset) : offset); } catch {}
   // Do not scroll again here: scrollToTimestamp(last) would cancel the
   // calculated right padding and move the newest candle back to the boundary.
   // The final offset above left-aligns sparse ranges and right-aligns dense
@@ -9873,6 +9886,7 @@ async function applyChartCommands(payload) {
     if (cmd.type === "SET_CANDLES" && Array.isArray(cmd.rows)) {
       currentCandles = cmd.rows;
       const kd = toKlineData(cmd.rows);
+      if (window.__FT_KLINE_APP__?.portfolio) kchart.setPriceVolumePrecision(marketDigits(payload.symbol), 0);
       if (kd.length) kchart.applyNewData(kd);
     }
   }
@@ -10037,7 +10051,7 @@ function renderHeader(name, symbol, rows) {
     const el = document.getElementById("qChange");
     const direction = chg >= 0 ? "up" : "down";
     close.className = "close " + direction;
-    el.textContent = (delta >= 0 ? "+" : "") + delta.toFixed(2) + "  " + (chg >= 0 ? "+" : "") + chg.toFixed(2) + "%";
+    el.textContent = (delta >= 0 ? "+" : "") + delta.toFixed(marketDigits(normalizedSymbol)) + "  " + (chg >= 0 ? "+" : "") + chg.toFixed(2) + "%";
     el.className = "change " + (chg >= 0 ? "up" : "down");
     document.getElementById("qMeta").textContent = `${t("volume")} ${fmtVolumeWan(last.volume)}`;
   }
@@ -10637,6 +10651,15 @@ async function renderCurrentViewLocally(options = {}) {
     || identity !== [currentSymbol, currentInterval, currentRangeKey, currentAdjust, indicatorStateVersion].join("|")
     || candleSequenceHash(sourceRowsForCurrentInterval()) !== indicatorResult.source_hash) return false;
   const payload = buildLocalChartPayload(rows, options, indicatorResult);
+  if (window.__FT_KLINE_APP__?.portfolio) {
+    const overlay = await window.__FT_KLINE_APP__.action("portfolio_marks", {
+      symbol: payload.symbol, interval: isIntradayRange() ? "minute" : payload.interval, adjust: payload.adjust,
+      times: payload.chartCommands.find(c => c.type === "SET_CANDLES").rows.map(r => r.time)
+    });
+    if (requestId !== localIndicatorRequestId) return false;
+    payload.chartCommands = payload.chartCommands.filter(c =>
+      c.id !== "portfolio-cost" && !/^buy-\d{4}-/.test(c.id || "")).concat(overlay.marks);
+  }
   await handleToolResult({ structuredContent: payload });
   if (requestId === localIndicatorRequestId) await syncRenderedChartView(payload);
   return true;
@@ -10684,7 +10707,8 @@ function syncTimeControls() {
     button.classList.toggle("data-unavailable", unavailable);
     button.setAttribute("aria-selected", String(active));
     button.setAttribute("aria-disabled", String(unavailable));
-    button.title = unavailable ? t("ftshareIntradayUnavailable") : "";
+    button.title = unavailable ? t("ftshareIntradayUnavailable") :
+      window.__FT_KLINE_APP__?.portfolio ? ({"1d":"1 个交易日 · 1 分钟线", "5d":"5 个交易日 · 5 分钟线"}[button.dataset.range] || "") : "";
   });
   document.querySelectorAll("[data-interval]").forEach((button) => {
     const active = button.dataset.interval === currentInterval;
@@ -10727,13 +10751,14 @@ async function setRange(key) {
   const switchingOutOfIntraday = !isIntradayRange(key) && isIntradayRange(currentRangeKey);
   if (switchingIntoIntraday) applyIntradayPresentationDefaults();
   if (switchingOutOfIntraday) restorePreIntradayIndicators();
+  const priorRange = currentRangeKey;
   currentRangeKey = key;
   document.getElementById("customRangePopover")?.classList.remove("open");
   syncTimeControls();
   saveWorkspacePreferences();
   if (!currentSymbol) return;
   if (isIntradayRange() || sourceCandleInterval === "minute") {
-    await openSymbol(currentSymbol, currentName);
+    await openSymbol(currentSymbol, currentName, { priorRange });
   } else if (hasLocalRowsForRange(key)) {
     await renderLocalChartWithFeedback();
   } else {
@@ -11792,7 +11817,7 @@ function showWelcomeIfFirstRun({ force = false } = {}) {
   hint.hidden = true;
   let seen = false;
   try { seen = window.localStorage?.getItem(WELCOME_STORAGE_KEY) === "1"; } catch {}
-  if (seen && !force) return;
+  if ((seen || window.__FT_KLINE_APP__?.portfolio) && !force) return;
   const dialog = document.getElementById("welcomeDialog");
   if (!dialog) return;
   dialog.hidden = false;
@@ -13306,6 +13331,23 @@ async function openSymbol(symbol, name, options = {}) {
     return true;
   } catch (error) {
     if (window.__DSH_KLINE_DISPOSED__ || requestId !== symbolOpenRequestId) return;
+    if (window.__FT_KLINE_APP__?.portfolio && options.priorRange !== undefined && isIntradayRange() && currentCandles.length) {
+      const minutes = intradayIntervalValue();
+      const denied = ["capability_limited","insufficient_quota","auth_required","invalid_key"].includes(error.code);
+      currentRangeKey = options.priorRange;
+      if (!isIntradayRange()) restorePreIntradayIndicators();
+      syncTimeControls();
+      saveWorkspacePreferences();
+      clearDataFetchError();
+      const detail = denied ? (error.ftshare_key_configured === false
+          ? "当前为匿名访问，需要有分钟行情权限的 FtShare Key"
+          : "请检查 FtShare 的分钟行情权限和剩余额度") : dataFetchFailureDetail(error);
+      const message = minutes+" 分钟线不可用，已保留原图。"+detail;
+      finishChartLoading("", false);
+      finishActivityNotice("", false);
+      parent.postMessage({method:"portfolio/notice",message}, "*");
+      return false;
+    }
     const preserve = Boolean(options.preserveOnFailure) && currentSymbol === requestedSymbol && currentCandles.length;
     const request = { symbol: requestedSymbol, name: name || currentName || requestedSymbol, rangeKey: currentRangeKey, interval: currentInterval };
     showDataFetchError(error, request);
