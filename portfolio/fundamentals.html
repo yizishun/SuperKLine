@@ -1,0 +1,224 @@
+<style>
+  .issuer .fund-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 12px; margin:12px 0 4px; }
+  .issuer .fund-head strong { margin-left:10px; color:var(--accent); font-size:15px; }
+  .issuer .fund-info { min-height:18px; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 14px; color:var(--text-soft); font-size:11px; }
+  .issuer .fund-graph { height:185px; margin:4px 0 10px; position:relative; }
+  .issuer .fund-graph svg { display:block; cursor:crosshair; touch-action:pan-y; }
+  .issuer .fund-graph text { font-size:10px; fill:var(--text-soft); }
+  .issuer .fund-graph small { display:grid; height:100%; place-items:center; }
+  .issuer .fund-scroll { overflow-x:auto; scrollbar-width:thin; scrollbar-color:var(--border) transparent; }
+  .issuer .fund-scroll :is(td,th) { padding:8px 6px; }
+  .issuer .fund-scroll :is(td,th):first-child { position:sticky; left:0; background:var(--bg); padding-left:6px; }
+  .issuer .fund-scroll tr[data-series] { cursor:pointer; }
+  .issuer .fund-scroll tr:is(:hover,.chosen) td { background:var(--bg-soft); }
+  .issuer .fund-scroll tr.chosen td:first-child { box-shadow:inset 2px 0 var(--accent); }
+  .issuer .fund-scroll button { color:inherit; background:none; font:inherit; padding:0; border:0; cursor:pointer; }
+  .issuer .fund-scroll .chosen button { color:var(--accent); font-weight:650; }
+  .issuer .fund-scroll .rank { display:inline-block; height:5px; width:56px; margin-right:8px; vertical-align:2px; background:var(--border); }
+  .issuer .fund-scroll .rank i { display:block; height:100%; background:var(--accent); }
+  .issuer .fund-note { margin:10px 0 0; display:block; }
+  .issuer .fund-dividend { display:flex; gap:6px 14px; flex-wrap:wrap; align-items:baseline; margin-top:14px; }
+  .issuer .fund-dividend strong { font-size:14px; }
+</style>
+<script>
+window.portfolioFundamentals = (root, s, data) => {
+  const {text,amount} = s;
+  const state = s.pages[s.page];
+  const valuation = s.page === "valuation";
+  const host = document.createElement("div");
+  root.append(host);
+  const fixed = (v, unit="") => v == null ? "—" : v.toFixed(2) + unit;
+  const percent = v => fixed(v,"%");
+  const ratios = ["margin","roe","debt"];
+  const labels = {
+    revenue:text("营业总收入","Revenue"),profit:text("归母净利润","Net profit to parent"),
+    adjusted:text("扣非归母净利润","Adjusted net profit"),cash:text("经营现金流净额","Operating cash flow"),
+    margin:text("毛利率","Gross margin"),roe:text("加权 ROE","Weighted ROE"),debt:text("资产负债率","Liabilities / assets"),
+    pe:text("市盈率 PE","P/E")+" (TTM)",pb:text("市净率 PB","P/B")+" (MRQ)",ps:text("市销率 PS","P/S")+" (TTM)"
+  };
+  const modes = {annual:text("年报","Annual"),quarterly:text("单季度","Quarter"),cumulative:text("累计","YTD")};
+  const metricRow = (key,cells) => `<tr data-series="${key}" class="${key===state.metric?"chosen":""}"><td><button aria-pressed="${key===state.metric}">${labels[key]}</button></td>${cells.map(v=>`<td>${v}</td>`).join("")}</tr>`;
+  const table = (heads,rows) => `<div class="fund-scroll"><table class="company-data-table"><thead><tr>${heads.map(v=>`<th>${v}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
+
+  function financials() {
+    const {mode} = state;
+    const all = data.reports[mode];
+    const points = all.slice(mode==="annual" ? -5 : -20);
+    const keys = ["revenue","profit","adjusted","cash",...(mode==="quarterly" ? [] : ["margin","roe"]),"debt"];
+    if (!keys.includes(state.metric)) state.metric = "revenue";
+    const format = (key,v) => ratios.includes(key) ? percent(v) : amount(v);
+    const period = r => {
+      const year = r.date.slice(0,4), month = Number(r.date.slice(5,7));
+      return mode==="annual" ? year : mode==="quarterly" ? year+"Q"+month/3 : year+"-"+r.date.slice(5,7);
+    };
+    const yoy = (key,r) => {
+      const date = (Number(r.date.slice(0,4))-1)+r.date.slice(4);
+      const prev = all.find(x=>x.date===date)?.[key];
+      if (prev == null || r[key] == null) return "—";
+      const ratio = ratios.includes(key);
+      if (!ratio && prev<=0) return "—";
+      const delta = (r[key]-prev) * (ratio ? 1 : 100/prev);
+      const sign = delta>0 ? "+" : "";
+      const color = delta>0 ? "var(--up)" : delta<0 ? "var(--down)" : "inherit";
+      return `<span style="color:${color}">${sign}${fixed(delta,ratio ? text(" 个百分点"," pp") : "%")}</span>`;
+    };
+    const recent = points.slice(-5).reverse();
+    const rows = recent.length ? keys.map(k => metricRow(k, [format(k,recent[0][k]),yoy(k,recent[0]),...recent.slice(1).map(r=>format(k,r[k]))])).join("") : "";
+    const hint = mode==="quarterly" ? text("单季金额按同年相邻累计值相减，一季度直接取报表值。","Quarterly flows use changes in YTD figures. Q1 uses reported values.") :
+      mode==="cumulative" ? text("金额、毛利率和加权 ROE 从年初累计至报告期末。","Flows, gross margin and ROE are year-to-date.") :
+      text("年报仅含完整财年。","Annual figures cover full fiscal years.");
+    return {points,format,period,options:modes,choice:mode,
+      detail:r=>text("同比 ","YoY ")+yoy(state.metric,r),
+      body:(recent.length ? table([text("指标","Metric"),period(recent[0]),text("同比","YoY"),...recent.slice(1).map(period)],rows) : "")+
+        `<small class="fund-note">${hint} ${text("资产负债率取期末值。金额单位为人民币，上年同期金额非正时不列增速。","Leverage is at period end. Amounts in CNY. No growth rate for non-positive bases.")}</small>`,
+      source:recent.length ? text("报告期末 ","Period end ")+recent[0].date : ""};
+  }
+
+  function valuations() {
+    const {history,peers,dividend} = data;
+    const end = new Date(history.date);
+    const month = end.getUTCMonth();
+    end.setUTCFullYear(end.getUTCFullYear() - state.years);
+    if (month!==end.getUTCMonth()) end.setUTCDate(0);
+    const start = end.toISOString().slice(0,10);
+    const points = history.points.filter(r=>r.date>start);
+    const last = points.at(-1);
+    const format = (key,v) => key==="pe" && v<0 ? text("亏损","Loss") : fixed(v,"×");
+    const stats = {};
+    const rows = ["pe","pb","ps"].map(k => {
+      const sample = points.map(r=>r[k]).filter(n=>n>0).sort((a,b)=>a-b);
+      const count = sample.length, mid = Math.floor(count/2);
+      const median = count ? (sample[mid]+sample[count-1-mid])/2 : null;
+      stats[k] = {count, median};
+      const rank = last[k]>0 && count ? 100*sample.filter(n=>n<=last[k]).length/count : null;
+      const bar = rank==null ? "—" : `<span class="rank"><i style="width:${rank}%"></i></span>${percent(rank)}`;
+      const peer = peers?.[k];
+      return metricRow(k,[format(k,last[k]),bar,format(k,median),peer?.count ? format(k,peer.median)+` <small>(${peer.count})</small>` : "—"]);
+    }).join("");
+    const metric = stats[state.metric];
+    const heads = [text("指标","Metric"),text("最新","Latest"),text("历史分位","Percentile"),text("历史中位","Median"),text("同行中位 (家)","Peers (n)")];
+    return {points, format,period:r=>r.date,median:metric.median,
+      detail:()=>text("历史中位 ","Median ")+fixed(metric.median,"×")+" · "+metric.count+text(" 个交易日"," trading days"),
+      options:{1:text("近1年","1Y"),3:text("近3年","3Y"),5:text("近5年","5Y")},choice:state.years,
+      body:table(heads,rows)+
+        `<div class="fund-dividend"><span>${text("近12个月股息率","Dividend yield (12M)")}</span><strong>${percent(dividend?.percent)}</strong>
+        <small>${text("税前每股派息 ","Gross DPS ")}${fixed(dividend?.perShare,text(" 元"," CNY"))} / ${text("收盘价 ","Close ")}${fixed(history.close,text(" 元"," CNY"))}</small></div>
+        <small class="fund-note">${text("历史分位为不高于当前倍数的交易日占比，仅统计正值。同行取同日「","Percentile counts positive multiples at or below the latest. Same-day peers in ")}${escapeHtml(history.industry || text("同板块","the same industry"))}${text("」其他公司的正值。"," exclude this stock and non-positive values.")}</small>`,
+      source:points[0].date+" – "+history.date};
+  }
+
+  function draw(model) {
+    const {points,format,period,detail,median} = model;
+    const key = state.metric;
+    const chart = host.querySelector(".fund-graph");
+    const values = points.map(r=>valuation && !(r[key]>0) ? null : r[key]);
+    const valid = values.filter(v=>v!=null);
+    function readout(r) {
+      host.querySelector(".fund-head strong").textContent = format(key,r[key]);
+      host.querySelector(".fund-info").innerHTML = `<span>${period(r)}</span><span>${detail(r)}</span>`;
+    }
+    if (!valid.length) {
+      if (points.length) readout(points.at(-1));
+      chart.innerHTML = `<small>${text("该指标暂无可绘制的数据","No plottable values for this metric")}</small>`;
+      return;
+    }
+    const width = Math.max(240,chart.clientWidth), left=65, right=width-10;
+    const top=10, bottom=156, n=points.length;
+    let low = Math.min(...valid), high = Math.max(...valid);
+    if (!valuation && !ratios.includes(key)) {
+      low = Math.min(low,0);
+      high = Math.max(high,0);
+    }
+    if (low===high) { low -= 0.5; high += 0.5; }
+    const line = valuation || ratios.includes(key);
+    const step = (right-left)/(line && n>1 ? n-1 : n);
+    const x = i => left+step*(i+(line && n>1 ? 0 : .5));
+    const y = v => top+(bottom-top)*(high-v)/(high-low);
+    const axis = v => {
+      if (valuation || ratios.includes(key)) return fixed(v,valuation ? "×":"%");
+      const factor = s.language==="en" ? 1e6 : 1e8;
+      return (v/factor).toLocaleString("en-US",{maximumFractionDigits:2})+text("亿","M");
+    };
+    let svg = "";
+    for (let i=0;i<=4;i++) {
+      const value = low+(high-low)*i/4;
+      svg += `<path stroke="var(--border)" d="M${left},${y(value)}H${right}"/><text x="${left-7}" y="${y(value)+3}" text-anchor="end">${axis(value)}</text>`;
+    }
+    const ticks = Math.min(n,Math.max(2,Math.floor((right-left)/(valuation ? 105 : 70))));
+    for(let j=0;j<ticks;j++) {
+      const idx = Math.round(j*(n-1)/Math.max(1,ticks-1));
+      const edge = line && n>1;
+      const anchor = edge && j===0 ? "start" : edge && j===ticks-1 ? "end" : "middle";
+      const tickX = line ? x(idx) : Math.min(right-18,Math.max(left+16,x(idx)));
+      const label = valuation ? period(points[idx]).slice(0,7) : period(points[idx]);
+      svg += `<text x="${tickX}" y="176" text-anchor="${anchor}">${label}</text>`;
+    }
+    if (median!=null) svg += `<path d="M${left},${y(median)}H${right}" stroke="var(--text-soft)" stroke-dasharray="4 4"/>`;
+    if (line) {
+      let path = "";
+      values.forEach((v,i)=>{
+        if (v==null) return;
+        path += (values[i-1]==null?"M":"L")+x(i).toFixed(2)+","+y(v).toFixed(2);
+        if (!valuation || (values[i-1]==null && values[i+1]==null))
+          svg += `<circle cx="${x(i)}" cy="${y(v)}" r="2.5" fill="var(--accent)"/>`;
+      });
+      svg += `<path d="${path}" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linejoin="round"/>`;
+    } else {
+      const bar = Math.min(42,step*.52);
+      svg += `<path stroke="var(--text-soft)" d="M${left},${y(0)}H${right}"/>`;
+      values.forEach((v,i)=>{
+        if (v!=null) svg += `<rect x="${x(i)-bar/2}" y="${Math.min(y(v),y(0))}" width="${bar}" height="${Math.abs(y(v)-y(0))}" rx="1" fill="${v<0?"var(--down)":"var(--accent)"}" opacity="${i===n-1?1:.7}"/>`;
+      });
+    }
+    chart.innerHTML = `<svg width="100%" height="185" tabindex="0" role="img" aria-label="${labels[key]}">${svg}<g><path stroke="var(--text-soft)" stroke-dasharray="2 3" d="M0,${top}V${bottom}"/><circle r="4" fill="var(--accent)" stroke="var(--bg)" stroke-width="1.5"/></g></svg>`;
+    const cursor = chart.querySelector("g");
+    let index;
+    function inspect(i) {
+      index = Math.min(n-1,Math.max(0,i));
+      const r = points[index], v=values[index];
+      readout(r);
+      cursor.setAttribute("transform",`translate(${x(index)},0)`);
+      cursor.firstChild.style.display = index===n-1 ? "none" : "";
+      cursor.lastChild.style.display = v==null || !line ? "none" : "";
+      if (v!=null) cursor.lastChild.setAttribute("cy",y(v));
+    }
+    chart.onpointermove = e=>inspect(Math.round((e.clientX-chart.getBoundingClientRect().left-x(0))/step));
+    chart.onpointerleave = chart.onfocusout = ()=>inspect(n-1);
+    chart.onkeydown = e=>{
+      if (e.key!=="ArrowLeft" && e.key!=="ArrowRight") return;
+      e.preventDefault();
+      inspect(index+(e.key==="ArrowLeft"?-1:1));
+    };
+    inspect(n-1);
+  }
+
+  let model;
+  function render() {
+    model = valuation ? valuations() : financials();
+    const options = Object.entries(model.options).map(([k,v])=>{
+      const active = k===String(model.choice);
+      return `<button class="security-nav-tab${active?" active":""}" data-range="${k}" aria-pressed="${active}">${v}</button>`;
+    });
+    host.innerHTML = `<div class="fund-head"><h4>${labels[state.metric]}<strong></strong></h4><div class="segment-switch">${options.join("")}</div></div>
+      <div class="fund-info"></div><div class="fund-graph"></div>${model.body}
+      <div class="issuer-source"><span>${text("来源 · 东方财富","Source · Eastmoney")}</span><span>${model.source}</span></div>`;
+    draw(model);
+    reportSize();
+  }
+  host.onclick = e=>{
+    const tab = e.target.closest("[data-range]");
+    const row = e.target.closest("[data-series]");
+    if (tab) {
+      if (valuation) state.years = Number(tab.dataset.range);
+      else state.mode = tab.dataset.range;
+    } else if (row) state.metric = row.dataset.series;
+    else return;
+    render();
+    host.querySelector(tab ? "[data-range].active" : ".chosen button")?.focus({preventScroll:true});
+  };
+  render();
+  const resize = typeof ResizeObserver==="undefined" ? null : new ResizeObserver(()=>draw(model));
+  resize?.observe(host);
+  return ()=>resize?.disconnect();
+};
+</script>

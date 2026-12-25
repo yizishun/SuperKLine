@@ -1,0 +1,247 @@
+<style>
+  .issuer { font-size:12px; font-variant-numeric:tabular-nums; }
+  .issuer .issuer-title, .issuer .segment-head, .issuer .issuer-source { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+  .issuer .issuer-nav { display:flex; align-items:center; gap:18px; border-bottom:1px solid var(--border); }
+  .issuer .issuer-nav .workspace-reload { margin-left:auto; }
+  @media (max-width:480px) {
+    .issuer .issuer-nav { gap:10px; }
+    .issuer .issuer-nav .workspace-reload span { display:none; }
+  }
+  .issuer .issuer-title { margin:14px 0 10px; }
+  .issuer h3, .issuer h4 { color:var(--text); margin:0; }
+  .issuer h3 { font-size:15px; }
+  .issuer h4 { font-size:13px; font-weight:650; }
+  .issuer small, .issuer .issuer-source, .issuer .issuer-profile { color:var(--text-soft); font-size:11px; line-height:1.6; }
+  .issuer .issuer-profile { margin:4px 0 0; overflow-wrap:anywhere; }
+  .issuer .issuer-products { margin-top:5px; font-size:11px; color:var(--text-soft); overflow-wrap:anywhere; }
+  .issuer .issuer-facts { display:grid; grid-template-columns:1.3fr 1fr 1fr 1fr; border-block:1px solid var(--border); margin:0; }
+  .issuer .issuer-facts div { padding:10px 6px 10px 0; }
+  .issuer dt { font-size:11px; color:var(--text-soft); margin-bottom:5px; }
+  .issuer dd { margin:0; font-weight:600; overflow-wrap:anywhere; }
+  .issuer .issuer-text { padding-top:16px; }
+  .issuer .issuer-text p { margin:7px 0 0; line-height:1.75; overflow-wrap:anywhere; }
+  .issuer .issuer-text p.clamped { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .issuer .issuer-text button { border:0; background:none; padding:2px 0; font:inherit; font-size:11px; cursor:pointer; color:var(--accent); }
+  .issuer .segment-head { padding:16px 0 8px; }
+  .issuer .segment-head h4 small { margin-left:10px; font-weight:400; white-space:nowrap; }
+  .issuer .segment-switch { display:flex; gap:14px; }
+  .issuer .segment-switch button { height:27px; font-size:12px; }
+  .issuer .segment-main { display:flex; gap:22px; align-items:center; padding:8px 0; }
+  .issuer .segment-ring { flex:none; display:grid; place-items:center; width:140px; aspect-ratio:1; border-radius:50%; }
+  .issuer .segment-ring div { width:74%; aspect-ratio:1; border-radius:50%; background:var(--bg); display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  .issuer .segment-ring strong { font-size:17px; font-weight:650; }
+  .issuer .segment-ring small { max-width:85%; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+  .issuer .segment-main table { flex:1; min-width:0; table-layout:fixed; }
+  .issuer .segment-main th:first-child { width:36%; }
+  .issuer .segment-main :is(th,td) { padding:9px 4px; white-space:normal; overflow-wrap:anywhere; }
+  .issuer .segment-main td:first-child { padding-left:17px; text-indent:-13px; }
+  .issuer .segment-main i { display:inline-block; width:7px; height:7px; border-radius:2px; margin-right:6px; vertical-align:1px; }
+  .issuer .segment-main tr:is(:hover,:focus-visible) td { background:var(--bg-soft); }
+  .issuer .issuer-source { margin-top:14px; border-top:1px solid var(--border); padding-top:10px; }
+  .issuer .issuer-notice { color:var(--warn); font-size:11px; margin:6px 0; }
+  @media (max-width:630px) {
+    .issuer .issuer-facts { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .issuer .segment-main { flex-direction:column; gap:12px; }
+    .issuer .segment-main table { flex:auto; }
+    .issuer .segment-main :is(th,td) { padding-inline:2px; }
+  }
+</style>
+<script>
+window.portfolioSecurity = (() => {
+  let current;
+  const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+    if (current) for (const b of current.panel.querySelectorAll("[data-more]")) {
+      const p = b.previousElementSibling;
+      if (p.classList.contains("clamped")) b.hidden = p.scrollHeight <= p.clientHeight + 1;
+    }
+  });
+  const palette = ["#f27c28","#508ac8","#49ab99","#9482ce","#dbab49","#6ba8bc","#c98098","#8892a4"];
+  const pct = ratio => ratio == null ? "—" : (100 * ratio).toFixed(2) + "%";
+  const safe = value => escapeHtml(value || "—");
+
+  function breakdown(s) {
+    const {text} = s;
+    const data = s.pages.overview.data;
+    const groups = data.business?.groups || {};
+    const keys = Object.keys(groups);
+    if (!keys.length) return `<div class="issuer-text"><h4>${text("收入构成","Revenue mix")}</h4><p>${text("暂无分项收入数据","No segment data available")}</p></div>`;
+    const labels = {product:text("按产品","Product"), region:text("按地区","Region"), industry:text("按行业","Industry")};
+    const key = groups[s.kind] ? s.kind : keys[0];
+    const {date, rows} = groups[key];
+    const switches = keys.map(k => `<button class="security-nav-tab${k===key ? " active" : ""}" data-kind="${k}" aria-pressed="${k===key}">${labels[k]}</button>`).join("");
+    const total = rows.reduce((sum,r) => sum + r.share, 0);
+    const canChart = total > 0 && total <= 1.001 && rows.every(r => r.share != null && r.share >= 0);
+    let offset = 0;
+    const stops = rows.map((r,i) => {
+      const start = offset;
+      offset += 100 * r.share;
+      return `${palette[i % palette.length]} ${start}% ${offset}%`;
+    });
+    const ring = canChart ? `<div aria-hidden="true" class="segment-ring" style="background:conic-gradient(${stops.join(",")},var(--border) ${offset}% 100%)"><div><strong>${pct(rows[0].share)}</strong><small>${safe(rows[0].name)}</small></div></div>` : "";
+    const amounts = rows.map((r,i) => `<tr data-segment="${i}" ${canChart ? 'tabindex="0"' : ""}>
+      <td><i style="background:${palette[i % palette.length]}"></i>${safe(r.name)}</td>
+      <td>${s.amount(r.amount)}</td><td>${pct(r.share)}</td><td>${pct(r.margin)}</td></tr>`).join("");
+    return `<div class="segment-head"><h4>${text("收入构成","Revenue mix")}<small>${safe(date)}</small></h4>
+      <div class="segment-switch">${switches}</div></div>
+      <div class="segment-main">${ring}<table class="company-data-table">
+      <thead><tr><th>${text("分类","Segment")}</th><th>${text("收入","Revenue")}</th><th>${text("占比","Share")}</th><th>${text("毛利率","Gross margin")}</th></tr></thead>
+      <tbody>${amounts}</tbody></table></div>`;
+  }
+
+  function overview(s, data) {
+    const {text} = s;
+    const p = data?.profile || {};
+    const caps = data?.caps || {};
+    const facts = [
+      [text("所属行业","Industry"), safe(p.industry)],
+      [text("上市日期","Listed"), safe(p.listed)],
+      [text("总市值","Market cap"), s.amount(caps.total)],
+      [text("流通市值 (A股)","Tradable A shares"), s.amount(caps.floating)],
+    ];
+    const details = [p.market, p.founded && text("成立于 ","Founded ") + p.founded,
+      p.employees && text("员工 ","Staff ") + p.employees.toLocaleString(), p.website].filter(Boolean).map(safe);
+    function paragraph(key, heading, content) {
+      if (!content) return "";
+      return `<div class="issuer-text"><h4>${heading}</h4><p class="${s.open.has(key) ? "" : "clamped"}">${safe(content)}</p>
+        <button hidden data-more="${key}"></button></div>`;
+    }
+    const top = `<div class="issuer-title"><div><h3>${safe(p.name || s.name)}</h3>
+      ${details.length ? `<div class="issuer-profile">${details.join(" · ")}</div>` : ""}</div></div>`;
+    let body = "";
+    if (data) {
+      const scope = p.business || data.business?.scope;
+      body = `<dl class="issuer-facts">${facts.map(([label,value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("")}</dl>` +
+        paragraph("scope",p.business ? text("主营业务","Main business") : text("经营范围","Business scope"),scope) +
+        (p.products && p.products !== scope ? `<div class="issuer-products">${text("主要产品","Products")} · ${safe(p.products)}</div>` : "") +
+        breakdown(s) +
+        paragraph("intro",text("公司简介","Company profile"),p.description !== scope && p.description) +
+        `<div class="issuer-source"><span>${text("来源 · 东方财富","Source · Eastmoney")}</span>
+        <span>${caps.date ? text("市值截至 ","Market cap as of ") + safe(caps.date) : ""}</span></div>`;
+    }
+    return top + body;
+  }
+
+  function render(s) {
+    const {panel, text, native, page} = s;
+    const {data, busy, error} = s.pages[page];
+    const pages = {overview:text("公司概况","Profile"), financials:text("财务分析","Financials"), valuation:text("估值分析","Valuation")};
+    const labels = {profile:text("基本资料","Profile"), business:text("收入构成","Revenue mix"), caps:text("市值","Market cap"),
+      reports:pages.financials, history:pages.valuation, dividends:text("分红","Dividends"), peers:text("同行","Peers")};
+    const tabs = Object.keys(pages).map(k => `<button class="security-nav-tab${k===page ? " active" : ""}" data-issuer-page="${k}" aria-pressed="${k===page}">${pages[k]}</button>`).join("");
+    const nav = `<div class="issuer-nav">${tabs}<button class="btn workspace-reload${busy ? " loading" : ""}" aria-label="${text("刷新","Refresh")}" data-issuer-refresh ${busy ? "disabled" : ""}>${reloadIconMarkup()}<span>${text("刷新","Refresh")}</span></button></div>`;
+    const notice = (keys, message) => keys?.length ? `<div class="issuer-notice" role="status">${keys.map(k => labels[k]).join(" / ")}${message}</div>` : "";
+    const status = busy && !data ? insightEmptyMarkup(text("正在加载…","Loading…")) :
+      error ? notice([page],text("更新失败，请稍后刷新。"," update failed. Try refreshing later.")) :
+      notice(data?.failed,text("暂时不可用"," unavailable")) + notice(data?.stale,text("更新失败，保留上次数据"," could not update. Last available data shown."));
+    const isOverview = page === "overview";
+    const other = native ? [
+      isOverview && !data?.profile && companySectionHasContent(native,"overview") && companyOverviewMarkup(native),
+      page === "financials" && !data && error && companySectionHasContent(native,"financials") && companyModuleMarkup(native,"financials",t("financialSnapshot"),companyFinancialsMarkup),
+      isOverview && companySectionHasContent(native,"holders") && companyModuleMarkup(native,"holders",t("ownershipSnapshot"),companyHoldersMarkup)
+    ].filter(Boolean).join("") : "";
+    observer?.disconnect();
+    s.stopChart?.();
+    const body = isOverview ? overview(s,data) : "";
+    panel.innerHTML = `<section class="issuer">${nav}${status}${body}</section>` + (other ? other + workspaceSourceFooter(native) : "");
+    panel.setAttribute("aria-busy",String(Boolean(busy)));
+    panel.querySelector("[data-issuer-refresh]").onclick = () => load(s, true);
+    for (const tab of panel.querySelectorAll("[data-issuer-page]")) tab.onclick = () => {
+      s.page = tab.dataset.issuerPage;
+      load(s, false);
+      panel.querySelector('[data-issuer-page="' + s.page + '"]').focus({preventScroll:true});
+    };
+    if (!isOverview && data) {
+      s.stopChart = window.portfolioFundamentals(panel.querySelector(".issuer"), s, data);
+    }
+    for (const b of panel.querySelectorAll("[data-more]")) {
+      const key = b.dataset.more, p = b.previousElementSibling;
+      const update = () => {
+        const expanded = s.open.has(key);
+        p.classList.toggle("clamped", !expanded);
+        b.hidden = !expanded && p.scrollHeight <= p.clientHeight + 1;
+        b.setAttribute("aria-expanded", String(expanded));
+        b.textContent = expanded ? text("收起","Less") : text("展开","More");
+      };
+      b.onclick = () => {
+        if (s.open.has(key)) s.open.delete(key);
+        else s.open.add(key);
+        update();
+        reportSize();
+      };
+      update();
+      observer?.observe(p);
+    }
+    for (const tab of panel.querySelectorAll("[data-kind]")) tab.onclick = () => {
+      s.kind = tab.dataset.kind;
+      render(s);
+      panel.querySelector('[data-kind="' + s.kind + '"]').focus({preventScroll:true});
+    };
+    const ring = panel.querySelector(".segment-ring");
+    if (ring) {
+      const highlight = tr => {
+        ring.querySelector("strong").textContent = tr.cells[2].textContent;
+        ring.querySelector("small").textContent = tr.cells[0].textContent;
+      };
+      for (const tr of panel.querySelectorAll("[data-segment]")) {
+        tr.onmouseenter = tr.onfocus = () => highlight(tr);
+        tr.onmouseleave = tr.onblur = () => highlight(tr.parentElement.firstElementChild);
+      }
+    }
+    reportSize();
+  }
+
+  async function load(s, refresh) {
+    const page = s.page;
+    const state = s.pages[page];
+    if (state.busy || (state.data && !refresh)) {
+      render(s);
+      return;
+    }
+    state.busy = true;
+    render(s);
+    try {
+      const result = await window.__FT_KLINE_APP__.action("company_" + page, {symbol:s.symbol, refresh}, 16000);
+      if (!result?.ok || result.symbol !== s.symbol) throw Error();
+      state.data = result;
+      state.error = false;
+    } catch {
+      state.error = true;
+    } finally {
+      state.busy = false;
+      if (s === current && s.page === page) render(s);
+    }
+  }
+
+  // Only the local portfolio host mounts this view. Other markets keep the native company page.
+  function sync(panel,symbol,name,tab,language,workspace) {
+    const etf = window.portfolioEtf.sync(panel,symbol,name,tab,language);
+    if (tab !== "company" || !/^((60|68)\d{4}\.XSHG|(00|30)\d{4}\.XSHE)$/.test(symbol)) {
+      observer?.disconnect();
+      current?.stopChart?.();
+      current = null;
+      return etf;
+    }
+    const native = workspace?.symbol === symbol ? workspace : null;
+    const text = (zh,en) => language === "en" ? en : zh;
+    const amount = n => {
+      if (n == null) return "—";
+      const scale = language === "en" ? (Math.abs(n) >= 1e9 ? [1e9,"B"] : [1e6,"M"]) :
+        (Math.abs(n) >= 1e8 ? [1e8,"亿"] : [1e4,"万"]);
+      return (n / scale[0]).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2}) + scale[1];
+    };
+    if (current?.symbol !== symbol) {
+      current?.stopChart?.();
+      current = {panel,symbol,name,language,native,text,amount,open:new Set(),page:"overview",
+        pages:{overview:{}, financials:{mode:"annual",metric:"revenue"}, valuation:{years:5,metric:"pe"}}};
+      dismissActivityNotice();
+      load(current, false);
+    } else if (language !== current.language || native !== current.native) {
+      Object.assign(current,{language,native,text,amount});
+      render(current);
+    }
+    return true;
+  }
+  return {sync, get active() { return Boolean(current) || window.portfolioEtf.active; },
+    refresh: () => current ? load(current, true) : window.portfolioEtf.refresh()};
+})();
+</script>

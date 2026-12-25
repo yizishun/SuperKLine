@@ -27,6 +27,7 @@ sys.path.insert(0, str(BASE.parent))
 import codex_server as kline
 from codex_runtime.mcp_app import mcp_app_html
 from tools import cn_quotes
+import company
 import etf
 
 opening_broker = ContextVar("opening_broker", default=DEFAULT_BROKER)
@@ -132,6 +133,10 @@ workbench_edit_status workbench_draw_many ack_render
 async def action(request):
     body = await request.json()
     name, args = body["action"], body["arguments"]
+    if name in {"company_overview", "company_financials", "company_valuation"}:
+        result = await company.fetch(args.get("symbol"), refresh=args.get("refresh") is True,
+                                     page=name.removeprefix("company_"))
+        return JSONResponse({"structuredContent": result})
     if name in {"etf_profile", "etf_components", "etf_directory"}:
         try:
             if name == "etf_directory":
@@ -183,7 +188,7 @@ async def upload(request):
 
 
 def application(host, root):
-    views = (BASE / "etf.html").read_text() + (BASE / "overlap.html").read_text()
+    views = "".join((BASE / file).read_text() for file in ("etf.html", "overlap.html", "fundamentals.html", "company.html"))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text()
     app = Starlette(
