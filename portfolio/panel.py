@@ -39,6 +39,7 @@ import foreign_sector
 import company
 import etf
 import exposure
+import industry_chain
 import market
 import market_breadth
 import market_indices
@@ -276,6 +277,12 @@ async def action(request):
         except etf.FEED_ERRORS:
             result = {"ok": False}
         return JSONResponse({"structuredContent": result})
+    if name in {"sector_chain", "sector_products"}:
+        if name == "sector_chain":
+            result = await industry_chain.fetch(args.get("symbol"), refresh=args.get("refresh") is True)
+        else:
+            result = await industry_chain.related(args.get("symbol"), args.get("product"))
+        return JSONResponse({"structuredContent": result})
     if name in {"sector_overview", "sector_peers", "sector_trend", "sector_tags"}:
         symbol = args.get("symbol")
         refresh = args.get("refresh") is True
@@ -354,7 +361,7 @@ async def upload(request):
 def application(host, root):
     views = "".join((BASE / file).read_text() for file in (
         "etf.html", "overlap.html", "fundamentals.html", "ownership.html", "company.html", "market.html",
-        "sector.html", "foreign_sector.html",
+        "industry_chain.html", "sector.html", "foreign_sector.html",
     ))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text().replace("<!-- portfolio-analysis -->", (BASE / "analysis.html").read_text(), 1)

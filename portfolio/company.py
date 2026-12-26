@@ -70,7 +70,8 @@ def _profile(doc, code):
     if not _text(info.get("ORG_NAME")):
         raise ValueError("Missing company name")
     products = _text(info.get("PRODUCT_NAME")).split("、")
-    return dict(name=_text(info["ORG_NAME"]), market=_text(info.get("TRADE_MARKET")),
+    return dict(name=_text(info["ORG_NAME"]), shortName=_text(info.get("SECURITY_NAME_ABBR")),
+                market=_text(info.get("TRADE_MARKET")),
                 industry=_text(info.get("EM2016")) or _text(info.get("CSRC_INDUSTRY_NAME")),
                 founded=_date(info.get("FOUND_DATE")), listed=_date(info.get("LISTING_DATE")),
                 employees=_number(info.get("TOTAL_NUM")), website=_text(info.get("ORG_WEB")),
@@ -353,6 +354,9 @@ async def fetch(symbol, refresh=False, page="overview"):
     elif page == "financials":
         await load("reports")
         result["ok"] = "reports" in result
+    elif page == "chain":
+        await asyncio.gather(load("profile"), load("business"))
+        result["ok"] = "profile" in result or "business" in result
     elif page == "valuation":
         await asyncio.gather(load("history"), load("dividends"))
         result["ok"] = "history" in result

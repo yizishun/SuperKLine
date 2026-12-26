@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
 
-const html=readFileSync(new URL('../portfolio/sector.html',import.meta.url),'utf8')
+const html=['industry_chain','sector'].map(name=>readFileSync(new URL('../portfolio/'+name+'.html',import.meta.url),'utf8')).join('')
 const a='600000.XSHG', b='000001.XSHE', c='600001.XSHG'
 const overview={ok:true,symbol:a,date:'2026-05-06',industry:'行业<img>',board:'016074',source:'东方财富',
   valuationDate:'2026-05-06',summary:{count:3,up:0,flat:0,down:3,missing:0,change:-5,cap:6e8,rank:2,rankCount:8,peCount:2,pbCount:3},
@@ -26,7 +26,7 @@ function fixture(t) {
     dismissActivityNotice(){},reportSize(){},reloadIconMarkup:()=>'',
     escapeHtml:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),
   })
-  w.eval(w.document.querySelector('script').textContent)
+  for(const script of w.document.querySelectorAll('script')) w.eval(script.textContent)
   const sync=(symbol=a,tab='sector',lang='zh')=>w.portfolioSector.sync(panel,symbol,symbol,tab,lang)
   const find=q=>panel.querySelector(q)
   const resolve=async(key,data)=>{
@@ -136,4 +136,137 @@ test('a failed refresh keeps the last dated result without mixing a wrong symbol
   assert.match(panel.textContent,/示例甲/)
   assert.equal(find('[data-s-refresh]').disabled,false)
   assert.equal(find('.s-plot polyline')!==null,true)
+})
+
+const alias={name:'A',anonymous:true,amount:5e7,share:12}
+const chain={
+  ok:true,symbol:a,name:'示例甲',offerings:['材料<img>'],productDate:'2026-06-30',
+  parties:{ok:true,date:'2025-12-31',url:'https://example.org',
+    suppliers:{rows:[alias],complete:true,share:12,amount:5e7},
+    customers:{rows:[{...alias,share:29,amount:1.2e8}],complete:true,share:29,amount:1.2e8}},
+  products:{date:'2026-06-30',up:[{name:'原料',evidence:'采购原料<img>'}],down:[{name:'应用',evidence:'用于应用'}]},
+}
+async function showChain(t,result=chain) {
+  const ctx=fixture(t)
+  ctx.sync()
+  ctx.find('[data-sector-page=chain]').click()
+  await ctx.resolve('chain',result)
+  return ctx
+}
+
+test('company disclosures keep identical aliases independent, with distinct totals, details and no links',async t=>{
+  const {panel,find,w,requests}=await showChain(t)
+  assert.equal(panel.getAttribute('aria-busy'),'false')
+  assert.equal(requests.at(-1).name,'sector_chain')
+  assert.equal(panel.querySelectorAll('.ic-node').length,3)
+  assert.equal(panel.querySelectorAll('[data-branch],img').length,0)
+  assert.match(find('.ic-info').textContent,/其余 88.00%/)
+  assert.match(find('.ic-info').textContent,/其余 71.00%/)
+  find('.ic-up button').click()
+  assert.match(find('.ic-info').textContent,/供应商（匿名）.*\s*采购金额 5000.00 万 · 占采购 12.00%/)
+  assert.equal(find('[data-chart]'),null)
+  find('.ic-down button').click()
+  assert.match(find('.ic-info').textContent,/销售金额 1.20 亿 · 占销售 29.00%/)
+  assert.equal(find('[data-center]'),null)
+  find('[data-disclosure]').click()
+  assert.equal(panel.querySelectorAll('.ic-pair table').length,2)
+  const input=find('[data-find]')
+  input.value='A'
+  input.dispatchEvent(new w.Event('input'))
+  assert.equal(panel.querySelectorAll('[data-jump]').length,2)
+  assert.match(find('[data-jump]').textContent,/供应商/)
+  assert.match(find('[data-jump="2"]').textContent,/客户/)
+  find('[data-jump]').click()
+  assert.match(find('.ic-info').textContent,/供应商/)
+  find('[data-full]').click()
+  assert.ok(w.document.querySelector('.ic-full'))
+  w.document.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape'}))
+  assert.ok(find('.chain-view:not(.ic-full)'))
+  const before=find('.ic-scene').style.transform
+  find('[data-zoom=in]').click()
+  assert.notEqual(find('.ic-scene').style.transform,before)
+  find('[data-fit]').click()
+  assert.equal(find('.ic-scene').style.transform,before)
+})
+
+test('product evidence and candidate A shares have no counterparty edges and survive chart navigation',async t=>{
+  const {panel,find,requests,opened,sync,resolve}=await showChain(t)
+  find('[data-mode=products]').click()
+  assert.match(find('.ic-title').textContent,/2026-06-30/)
+  assert.equal(find('[data-disclosure]').hidden,true)
+  assert.equal(find('[data-branch]'),null)
+  find('.ic-down button').click()
+  assert.equal(find('[data-related]'),null)
+  find('.ic-up button').click()
+  assert.equal(find('.ic-quote').textContent,'采购原料<img>')
+  assert.equal(find('img'),null)
+  assert.equal(requests.at(-1).name,'sector_chain')
+  find('[data-related]').click()
+  assert.equal(requests.at(-1).args.product,'原料')
+  await resolve('products',{ok:false,symbol:a,product:'原料',reason:'unavailable'})
+  assert.match(find('.ic-info').textContent,/暂时不可用/)
+  assert.doesNotMatch(find('.ic-info').textContent,/暂无可核对/)
+  find('[data-related]').click()
+  const match={symbol:c,name:'示例丙',product:'原料'}
+  await resolve('products',{ok:true,symbol:a,product:'原料',matches:[match]})
+  assert.match(find('.ic-info').textContent,/未证实/)
+  assert.equal(panel.querySelectorAll('.ic-node').length,3)
+  find('[data-candidate]').click()
+  await setImmediate()
+  assert.deepEqual(opened,[[c,match.name]])
+  sync()
+  assert.equal(find('[data-mode=products]').getAttribute('aria-pressed'),'true')
+  assert.match(find('[data-candidate]').textContent,/示例丙/)
+  assert.equal(requests.filter(r=>r.name==='sector_chain').length,1)
+})
+
+test('verified listings expand on the same side, preserve each reporting issuer and stop cycles',async t=>{
+  const linked=(symbol,name,listing,date)=>({...chain,symbol,name,parties:{ok:true,date,historical:symbol===b,
+    suppliers:{complete:false,rows:[{...alias,anonymous:false,name:listing.name,listing}]}}})
+  const second={symbol:b,name:'示例乙'}
+  const {panel,find,resolve,requests}=await showChain(t,linked(a,chain.name,second,'2025-12-31'))
+  assert.match(find('.ic-info').textContent,/合计未核实/)
+  assert.doesNotMatch(find('.ic-info').textContent,/其余/)
+  find('[data-branch]').click()
+  assert.equal(requests.at(-1).args.symbol,b)
+  await resolve('chain',linked(b,second.name,chain,'2024-12-31'))
+  assert.equal(panel.querySelectorAll('.ic-node').length,3)
+  assert.equal(panel.querySelectorAll('[data-branch]').length,1)
+  find('[data-item="2"]').click()
+  assert.match(find('.ic-info').textContent,/示例乙 · 供应商/)
+  assert.match(find('.ic-info').textContent,/2024-12-31/)
+  assert.match(find('.ic-info').textContent,/历史披露/)
+  assert.match(find('[data-item="2"]').textContent,/历史 2024-12-31/)
+  assert.equal(find('[data-chart]'),null)
+  find('[data-branch]').click()
+  assert.equal(panel.querySelectorAll('.ic-node').length,2)
+  find('[data-center]').click()
+  await setImmediate()
+  assert.match(find('.ic-title').textContent,/示例乙/)
+  find('[data-reset]').click()
+  assert.match(find('.ic-title').textContent,/示例甲/)
+})
+
+test('empty or wrong disclosures never create links, stale responses do not replace another stock',async t=>{
+  const {panel,find,w,resolve,sync}=await showChain(t,{...chain,parties:{ok:false,reason:'empty'},products:{}})
+  assert.equal(find('.ic-node'),null)
+  assert.match(find('.ic-explain').textContent,/暂无/)
+  const refresh=w.portfolioSector.refresh()
+  await resolve('chain',{...chain,symbol:b})
+  await refresh
+  assert.match(find('.ic-warnings').textContent,/缓存/)
+  assert.equal(find('.ic-node'),null)
+  w.portfolioSector.refresh()
+  sync(c)
+  await resolve('chain',chain)
+  assert.equal(find('.chain-view'),null)
+  assert.doesNotMatch(panel.textContent,/示例甲/)
+})
+
+test('material-only results open the supported view and keep unavailable counterparties blank',async t=>{
+  const {find}=await showChain(t,{...chain,parties:{ok:false,reason:'unavailable'}})
+  assert.equal(find('[data-mode=products]').getAttribute('aria-pressed'),'true')
+  find('[data-mode=parties]').click()
+  assert.equal(find('.ic-canvas').hidden,true)
+  assert.match(find('.ic-explain').textContent,/未能核对/)
 })

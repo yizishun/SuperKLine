@@ -1,0 +1,716 @@
+<style>
+  .chain-view { font-size:12px; font-variant-numeric:tabular-nums; color:var(--text); background:var(--bg);
+    --ic-in:#397fca; --ic-out:#168c80; container-type:inline-size; }
+  html[data-theme=dark] .chain-view { --ic-in:#75aff7; --ic-out:#55c6ad; }
+  .chain-view * { box-sizing:border-box; }
+  .chain-view :is(h3,h4,p) { margin:0; }
+  .chain-view button { font:inherit; color:inherit; border:0; background:none; cursor:pointer; padding:0; }
+  .chain-view button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .chain-view button:hover { color:var(--accent); }
+  .chain-view .ic-row { display:flex; flex-wrap:wrap; gap:6px 12px; align-items:center; }
+  .chain-view .ic-end { margin-left:auto; }
+  .chain-view .ic-dim { font-size:11px; line-height:1.6; color:var(--text-soft); }
+  .chain-view .ic-alert { color:var(--warn); font-size:11px; line-height:1.6; }
+  .chain-view .ic-heading { min-height:48px; padding:8px 0; }
+  .chain-view .ic-heading strong { font-size:14px; }
+  .chain-view .ic-button, .chain-view input { border:1px solid var(--border); border-radius:5px; background:var(--bg-soft); min-height:28px; padding:4px 8px; }
+  .chain-view .ic-button { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
+  .chain-view .ic-button svg { width:14px; height:14px; }
+  .chain-view .ic-search { position:relative; z-index:3; }
+  .chain-view input { font:inherit; color:inherit; background:var(--bg); width:132px; }
+  .chain-view .ic-results { position:absolute; top:100%; margin-top:3px; right:0; width:250px; max-width:80cqw; max-height:min(280px,45vh);
+    overflow:auto; background:var(--bg); border:1px solid var(--border); border-radius:5px; box-shadow:0 4px 16px #0001; scrollbar-width:thin; }
+  .chain-view .ic-results>* { display:block; text-align:left; padding:8px 12px; width:100%; }
+  .chain-view .ic-results button:hover { background:var(--bg-soft); }
+  .chain-view .ic-subhead { min-height:39px; justify-content:space-between; font-size:11px; }
+  .chain-view .ic-key { display:inline-flex; gap:6px; align-items:center; }
+  .chain-view .ic-key::before { content:""; width:7px; height:7px; background:currentColor; border-radius:50%; }
+  .chain-view .ic-left { color:var(--ic-in); }
+  .chain-view .ic-right { color:var(--ic-out); }
+  .chain-view .ic-canvas { position:relative; height:clamp(408px,51vh,540px); overflow:hidden; border-block:1px solid var(--border);
+    background:radial-gradient(circle, color-mix(in srgb,var(--text-soft) 20%,transparent) .7px,transparent 1px) 0 0/17px 17px,
+      color-mix(in srgb,var(--bg-soft) 50%,var(--bg)); }
+  .chain-view .ic-surface { position:absolute; inset:0; overflow:hidden; cursor:grab; touch-action:none; user-select:none; }
+  .chain-view .ic-surface:active { cursor:grabbing; }
+  .chain-view .ic-scene { position:absolute; transform-origin:0 0; top:0; left:0; }
+  .chain-view .ic-lines { overflow:visible; position:absolute; pointer-events:none; top:0; left:0; }
+  .chain-view .ic-item { position:absolute; color:var(--text); --line:var(--accent); }
+  .chain-view .ic-up { --line:var(--ic-in); }
+  .chain-view .ic-down { --line:var(--ic-out); }
+  .chain-view .ic-node { display:flex; align-items:center; flex-direction:column; justify-content:center; gap:4px;
+    width:100%; height:100%; background:var(--bg); border-radius:6px; padding:4px 14px; line-height:1.3;
+    border:1px solid color-mix(in srgb,var(--line) 46%,var(--border)); }
+  .chain-view .ic-node b { font-size:13px; font-weight:600; text-wrap:balance; overflow-wrap:anywhere; display:-webkit-box; overflow:hidden; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+  .chain-view .ic-node small { font-size:11px; line-height:1.2; color:var(--line); }
+  .chain-view .ic-node[aria-pressed=true],.chain-view .ic-node:hover { border-color:var(--line); color:inherit;
+    box-shadow:0 0 0 1px var(--line); background:color-mix(in srgb,var(--line) 5%,var(--bg)); }
+  .chain-view .ic-root .ic-node { background:color-mix(in srgb,var(--accent) 8%,var(--bg)); }
+  .chain-view .ic-root .ic-node b { font-size:14px; }
+  .chain-view .ic-root small { display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .chain-view .ic-branch { position:absolute; display:grid; place-items:center; top:50%; left:100%; translate:-50% -50%; border-radius:50%;
+    width:23px; height:23px; font-size:17px; line-height:1; background:var(--bg); color:var(--line); border:1px solid color-mix(in srgb,var(--line) 68%,var(--border)); }
+  .chain-view .ic-branch::after { content:""; position:absolute; inset:-5px; }
+  .chain-view .ic-up .ic-branch { left:0; }
+
+  .chain-view .ic-branch:hover,.chain-view .ic-branch[aria-expanded=true] { background:var(--line); color:var(--bg); }
+  .chain-view .ic-tools { position:absolute; right:8px; bottom:7px; border:1px solid var(--border); border-radius:5px;
+    display:flex; gap:1px; align-items:center; background:var(--bg); overflow:hidden; }
+  .chain-view .ic-tools button { min-width:28px; height:27px; padding:0 6px; font-size:11px; }
+  .chain-view .ic-tools [data-zoom] { font-size:17px; }
+  .chain-view .ic-tools button:hover { background:var(--bg-soft); }
+  .chain-view .ic-tools output { min-width:37px; color:var(--text-soft); font-size:11px; text-align:center; }
+  .chain-view .ic-explain { margin:7px 0 9px; }
+  .chain-view .ic-info { border-top:1px solid var(--border); padding:11px 0; }
+  .chain-view .ic-info h4 { font-size:14px; font-weight:600; }
+  .chain-view .ic-info p { line-height:1.7; margin-top:6px; overflow-wrap:anywhere; }
+  .chain-view .ic-detail { min-width:0; }
+  .chain-view .ic-focus { color:var(--accent); font-size:11px; }
+  .chain-view .ic-examples { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr)); gap:6px 16px; margin-top:6px; }
+  .chain-view .ic-stock { text-align:left; border-bottom:1px solid var(--border); padding:5px 0 7px; }
+  .chain-view .ic-stock strong { font-weight:550; }
+  .chain-view .ic-stock small { display:block; color:var(--text-soft); margin-top:3px; font-size:10px; }
+  .chain-view .ic-toggle { display:flex; align-items:center; width:100%; gap:6px; text-align:left; padding:11px 0; font-weight:600; border-top:1px solid var(--border); }
+  .chain-view .ic-toggle span { font-weight:400; }
+  .chain-view .ic-pair { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .chain-view table { width:100%; border-spacing:0; font-size:11px; text-align:right; }
+  .chain-view :is(td,th) { padding:6px; border-bottom:1px solid var(--border); font-weight:400; }
+  .chain-view th { color:var(--text-soft); background:var(--bg-soft); }
+  .chain-view tr>:first-child { text-align:left; overflow-wrap:anywhere; }
+  .chain-view tr>:not(:first-child) { white-space:nowrap; }
+  .chain-view .ic-note { padding:7px 0; }
+  .chain-view.ic-full { position:fixed; inset:0; width:100%; height:100dvh; padding:0 16px 12px; z-index:9999;
+    display:flex; flex-direction:column; overflow:auto; overscroll-behavior:contain; }
+  .chain-view.ic-full .ic-heading { flex-shrink:0; border-bottom:1px solid var(--border); }
+  .chain-view.ic-full .ic-layout { flex:1; display:grid; grid-template-columns:minmax(0,1fr) 304px; min-height:0; gap:14px; }
+  .chain-view.ic-full .ic-chart { min-height:0; display:flex; flex-direction:column; }
+  .chain-view.ic-full .ic-canvas { flex:1; min-height:240px; }
+  .chain-view.ic-full .ic-detail { padding:0 5px 10px 14px; overflow:auto; border-left:1px solid var(--border); scrollbar-width:thin; }
+  .chain-view.ic-full .ic-info { border:0; }
+  .chain-view.ic-full .ic-pair { grid-template-columns:1fr; }
+  .chain-view .ic-actions { display:flex; gap:6px 14px; flex-wrap:wrap; align-items:center; padding-block:5px; }
+  .chain-view .ic-mode { display:inline-flex; background:var(--bg-soft); border:1px solid var(--border); padding:2px; border-radius:6px; }
+  .chain-view .ic-mode button { font-size:12px; padding:5px 9px; color:var(--text-soft); white-space:nowrap; }
+  .chain-view .ic-mode [aria-pressed=true] { color:var(--text); font-weight:600; background:var(--bg); border-radius:4px; box-shadow:0 1px 3px #0002; }
+  .chain-view .ic-link { font-size:11px; color:var(--ic-in); }
+  .chain-view .ic-quote { border-left:2px solid var(--border); margin:9px 0; padding:3px 10px; font-size:12px; line-height:1.7; overflow-wrap:anywhere; }
+  .chain-view .ic-detail .ic-row { overflow-wrap:anywhere; }
+  .chain-view .ic-source { padding-top:7px; border-top:1px solid var(--border); }
+  .chain-view .ic-figure { margin-top:8px; font-size:13px; line-height:1.5; }
+  .chain-view [hidden] { display:none; }
+  .chain-view .ic-compact .ic-node { padding-inline:6px; }
+  .chain-view .ic-compact .ic-node b { font-size:12px; }
+  .chain-view .ic-compact .ic-node small { font-size:11px; }
+  .chain-view .ic-compact .ic-branch { width:20px; height:20px; }
+  .chain-view .ic-compact .ic-up .ic-node { padding-left:11px; }
+  .chain-view .ic-compact .ic-down .ic-node { padding-right:11px; }
+  .chain-view .ic-compact .ic-root .ic-node b { font-size:13px; }
+  .chain-view .ic-compact .ic-root .ic-node small { font-size:10px; }
+  .chain-view .ic-compact .ic-item .ic-node small { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .chain-view .ic-key b { color:var(--text); font-weight:550; }
+  @container (max-width:900px) {
+    .chain-view.ic-full .ic-layout { display:block; }
+    .chain-view.ic-full .ic-detail { padding:0; border:none; }
+    .chain-view.ic-full .ic-canvas { flex:auto; height:55dvh; }
+  }
+  @container (max-width:580px) {
+    .chain-view .ic-pair { grid-template-columns:1fr; }
+    .chain-view .ic-heading { gap:6px; }
+    .chain-view .ic-heading .ic-title { width:100%; }
+    .chain-view .ic-mode { margin-right:auto; }
+    .chain-view .ic-search { display:none; }
+    .chain-view .ic-key b { display:none; }
+    .chain-view .ic-key { flex:1; }
+    .chain-view .ic-right { justify-content:flex-end; }
+    .chain-view .ic-subhead { gap:3px 6px; }
+    .chain-view .ic-help { display:none; }
+    .chain-view .ic-canvas { height:clamp(367px,50dvh,460px); }
+    .chain-view .ic-examples { grid-template-columns:1fr 1fr; }
+    .chain-view .ic-button { padding-inline:6px; }
+  }
+</style>
+<script>
+window.portfolioChain = (() => {
+  const escape = value=>escapeHtml(String(value??""));
+  const pct = n=>!Number.isFinite(n)?"—": n>0 && n<.01?"＜0.01%":n.toFixed(2)+"%";
+  const expandIcon=`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M1 6V1h5m4 0h5v5m0 4v5h-5m-4 0H1v-5"/></svg>`;
+  const exitIcon=`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M5 1v4H1m10-4v4h4m0 6h-4v4m-6 0v-4H1"/></svg>`;
+  const side=dir=>dir==="up"?"suppliers":"customers";
+  function entries(data,dir,mode) {
+    return mode==="products"?data.products?.[dir]||[]:data.parties?.[side(dir)]?.rows||[];
+  }
+  // A label like "A" belongs to exactly one issuer, reporting period and
+  // side. It is never an identity, and it can never be used for expansion.
+  function layout(s,compact) {
+    const w=compact?110:190,h=compact?60:64;
+    const gap=compact?72:81, step=compact?144:s.expanded.size?252:287;
+    const root={key:"root",x:0,y:0,dir:"root",source:s.data};
+    const items=[root];
+    function branch(parent,data,dir,path) {
+      const period=data[s.mode]?.date || "";
+      return entries(data,dir,s.mode).map((row,i)=>{
+        const listing=s.mode==="parties" && !row.anonymous?row.listing:null;
+        const key=parent.key+"/"+data.symbol+":"+period+":"+dir+":"+i;
+        const item={row,source:data,parent,key,dir,listing};
+        item.expandable=listing && !path.includes(listing.symbol);
+        const next=item.expandable && s.companies.get(listing.symbol);
+        item.expanded=!!(next && s.expanded.has(key));
+        item.children=item.expanded?branch(item,next,dir,[...path,listing.symbol]):[];
+        item.size=item.children.reduce((n,c)=>n+c.size,0)||1;
+        return item;
+      });
+    }
+    function place(group,mid) {
+      let pos=mid-group.reduce((n,c)=>n+c.size,0)*gap/2;
+      for (const item of group) {
+        item.y=pos+item.size*gap/2;
+        item.x=item.parent.x+(item.dir==="up"?-step:step);
+        items.push(item);
+        place(item.children,item.y);
+        pos+=item.size*gap;
+      }
+    }
+    for (const dir of ["up","down"]) place(branch(root,s.data,dir,[s.data.symbol]),0);
+    return {items,w,h};
+  }
+
+  function mount(host,s,{symbol,name,language,update,open}) {
+    let disposed=false, full=false, native=false, geometry, selected, observer;
+    let tx=0,ty=0,scale=1, drag;
+    const pointers=new Map(), pending=new Map();
+    const tr=(zh,en)=>language==="en"?en:zh;
+    const el=document.createElement("div");
+    el.className="chain-view";
+    host.append(el);
+    const q=selector=>el.querySelector(selector);
+    const fullLabel=()=>full?exitIcon+tr("退出全屏","Exit"):expandIcon+tr("全屏","Full screen");
+    const alert=msg=>`<div class="ic-alert">${msg}</div>`;
+    const title=d=>escape(d.name || (d.symbol===symbol && name) || d.fullName || d.symbol.slice(0,6));
+    const money=n=>!Number.isFinite(n)?"—":language==="en"?(n/1e6).toFixed(2)+"M":
+      n>=1e8?(n/1e8).toFixed(2)+" 亿":n>=1e4?(n/1e4).toFixed(2)+" 万":n.toFixed(2)+" 元";
+    const label=dir=>dir==="up"?tr("供应商","Supplier"):tr("客户","Customer");
+    const basis=dir=>dir==="up"?tr("占采购","Purchases"):tr("占销售","Sales");
+    const evidence=()=>s.mode==="products";
+    const hasRows=(d,mode)=>["up","down"].some(dir=>entries(d,dir,mode).length);
+    const current=()=>s.data?.[s.mode]||{};
+    const named=v=>v.parent?escape(v.row.name):title(s.data);
+    const time=r=>escape(r?.date || tr("暂无报告期","No reporting date"));
+    const history=r=>r?.historical?tr("历史披露，距今已超过 18 个月。","Historical disclosures over 18 months old."):"";
+    const sourceLink=(url,caption)=>url?`<button class="ic-link" data-reference="${escape(url)}">${caption} ↗</button>`:"";
+    const sources=(r)=>`<div class="ic-actions ic-dim">${time(r)}
+      ${sourceLink(r?.reportUrl,tr("报告原文","Filing"))}${sourceLink(r?.url,tr("同花顺 F10","10jqka F10"))}</div>`;
+    s.companies??=new Map();
+    s.expanded??=new Set();
+    s.lookups??=new Map();
+    function focus(data,mode) {
+      if (s.data!==data) {
+        s.lookups.clear();
+        s.error=false;
+      }
+      s.data=data;
+      s.active="root";
+      s.expanded.clear();
+      s.mode=mode || (!hasRows(data,"parties") && hasRows(data,"products")?"products":"parties");
+      s.showRows=false;
+      s.notice="";
+    }
+    function summary(dir) {
+      const count=entries(s.data,dir,s.mode).length;
+      if (evidence() && !count) return dir==="up"?tr("上游 · 未提取到原料","No verified materials"):tr("下游 · 未提取到用途","No verified uses");
+      if (evidence()) return dir==="up"?tr("上游 · 生产投入","Upstream · Materials"):tr("下游 · 应用与客群","Downstream · Uses");
+      const group=current()[side(dir)];
+      const caption=label(dir);
+      if (!group) return caption+" · "+tr("暂无明细","No details");
+      const amount=group.complete?pct(group.share):tr("部分披露","Partial");
+      return `${caption} · ${count} ${tr("家","listed")} <b>${group.complete?basis(dir):""} ${amount}</b>`;
+    }
+    function shell() {
+      observer?.disconnect();
+      const d=s.data;
+      if (!d) {
+        el.innerHTML=`<div class="s-empty" role="status">${s.busy?tr("正在读取公司披露…","Loading company disclosures…"):
+          tr("暂时无法获取公司披露，请稍后刷新。","Disclosures unavailable. Try refreshing later.")}</div>`;
+        return;
+      }
+      const records=current();
+      const modes=[["parties",tr("供销关系","Counterparties")],["products",tr("原料与应用","Inputs & uses")]];
+      el.innerHTML=`<div class="ic-heading ic-row">
+          <div class="ic-title ic-row"><strong>${title(d)}</strong><span class="ic-dim">${time(records)}</span></div>
+          <div class="ic-mode" role="group">${modes.map(([key,text])=>`<button data-mode="${key}" aria-pressed="${key===s.mode}">${text}</button>`).join("")}</div>
+          <div class="ic-search ic-end"><input type="search" data-find placeholder="${tr("查找图中节点","Find a node")}" autocomplete="off" aria-label="${tr("查找图中节点","Search graph")}">
+            <div class="ic-results" hidden></div></div>
+          <button class="ic-button" data-reset>${d.symbol===symbol?tr("重置","Reset"):tr("回到本股","Return")}</button>
+          <button class="ic-button" data-full>${fullLabel()}</button>
+        </div>
+        <div class="ic-warnings" role="status"></div>
+        <div class="ic-layout">
+          <div class="ic-chart">
+            <div class="ic-subhead ic-row">
+              <span class="ic-key ic-left">${summary("up")}</span>
+              <span class="ic-dim ic-help">${evidence()?tr("点节点看披露依据","Select a node for evidence"):tr("点节点看金额与来源","Select to inspect amounts and sources")}</span>
+              <span class="ic-key ic-right">${summary("down")}</span>
+            </div>
+            <div class="ic-canvas">
+              <div class="ic-surface" tabindex="0" role="group" aria-label="${tr("公司产业链，方向键移动，正负号缩放","Company supply chain. Arrows pan, plus and minus zoom.")}">
+                <div class="ic-scene"></div>
+              </div>
+              <div class="ic-tools">
+                <button data-zoom="out" aria-label="${tr("缩小","Zoom out")}">−</button><output></output>
+                <button data-zoom="in" aria-label="${tr("放大","Zoom in")}">+</button>
+                <button data-fit>${tr("适应画布","Fit")}</button>
+              </div>
+            </div>
+            <div class="ic-dim ic-explain"></div>
+          </div>
+          <aside class="ic-detail">
+            <div class="ic-info"></div>
+            <button class="ic-toggle" data-disclosure>${title(d)} · ${tr("采购与销售明细","Purchase and sales details")}<span class="ic-dim ic-end"></span></button>
+            <div class="ic-records"></div>
+            <div class="ic-source"></div>
+          </aside>
+        </div>`;
+      q(".ic-warnings").innerHTML=(s.error || records.stale || d.stale?alert(tr("部分信息沿用缓存，请留意报告期。","Some data is cached. Check the date.")):"")+
+        (records.historical?alert(history(records)):"");
+      q(".ic-explain").textContent=evidence()?tr("按公司经营讨论摘取。材料和应用未绑定具体客户或供应商，未披露的比例留空。","From management discussion. Inputs and uses are not assigned to individual counterparties."):
+        tr("左侧占采购总额，右侧占销售总额。供应商和客户分别编号，同一代号在不同公司或年份可能指向不同对象。","Shares refer to the reporting issuer’s purchases or sales. Aliases are specific to this issuer, period and side.");
+      q(".ic-source").innerHTML=sources(records);
+      connectSurface();
+      search();
+      renderRows();
+      draw();
+      observer?.observe(q(".ic-surface"));
+      reportSize();
+    }
+    function search() {
+      const input=q("[data-find]"), result=q(".ic-results");
+      input.onfocus=input.oninput=()=>{
+        const key=input.value.trim().toLowerCase();
+        result.hidden=false;
+        result.innerHTML=geometry.items.map((v,i)=>{
+          const sideName=v.parent && !evidence()?label(v.dir):"";
+          const text=[v.row?.name,v.source.name,v.source.symbol,sideName].join(" ");
+          if (!text.toLowerCase().includes(key)) return "";
+          return `<button data-jump="${i}">${named(v)}${v.parent?` <span class="ic-dim">· ${title(v.source)} ${sideName}</span>`:""}</button>`;
+        }).join("")||`<span class="ic-dim">${tr("无匹配节点","No matching nodes")}</span>`;
+        result.scrollTop=0;
+      };
+      input.onkeydown=e=>{
+        if (e.key==="Enter" && !e.isComposing) result.querySelector("button")?.click();
+        if (e.key==="ArrowDown") { e.preventDefault(); result.querySelector("button")?.focus(); }
+      };
+      q(".ic-search").onfocusout=e=>{
+        if (!q(".ic-search").contains(e.relatedTarget)) result.hidden=true;
+      };
+    }
+    function draw(fit=true) {
+      if (disposed || !s.data) return;
+      const area=q(".ic-surface"), scene=q(".ic-scene");
+      const compact=(area.clientWidth||900)<575;
+      geometry=layout(s,compact);
+      const {items,w,h}=geometry;
+      selected=items.find(v=>v.key===s.active)||items[0];
+      s.active=selected.key;
+      const blank=items.length===1;
+      q(".ic-canvas").hidden=blank;
+      q(".ic-subhead").hidden=blank;
+      q(".ic-search").hidden=blank;
+      if (blank) {
+        q(".ic-explain").textContent=evidence()?
+          (current().date?tr("本期未提取到明确的公司原料或应用描述。","No verified material or application descriptions."):
+            tr("暂未获取到该公司的经营评述。","Operating review unavailable.")):
+          current().reason==="empty"?tr("公开来源暂无该公司的供应商及客户明细。","No public counterparty details available."):
+          tr("本次未能核对供销数据，请稍后刷新。","Could not verify disclosures. Try refreshing later.");
+        detail();
+        return;
+      }
+      const paths=[], boxes=[];
+      for (const [i,v] of items.entries()) {
+        const {x,y,dir,parent}=v;
+        const titleText=named(v);
+        const nested=parent && v.source!==s.data;
+        const disclosure=v.source.parties;
+        const stamp=nested?(disclosure.historical?tr("历史 ","Past "):"")+time(disclosure)+" · ":"";
+        const sub=!parent?escape(s.data.symbol.slice(0,6)):evidence()?tr("公司披露","Disclosed"):
+          (v.row.anonymous && !nested?tr("匿名 · ","Anon · "):"")+
+          (compact || nested?"":basis(dir)+" ")+pct(v.row.share);
+        if (parent) {
+          const [a,b]=dir==="up"?[v,parent]:[parent,v];
+          const mid=(a.x+b.x)/2, line=dir==="up"?"var(--ic-in)":"var(--ic-out)";
+          const path=`M${a.x+w/2} ${a.y}C${mid} ${a.y} ${mid} ${b.y} ${b.x-w/2-2} ${b.y}`;
+          paths.push(`<path d="${path}" fill="none" stroke="${line}" stroke-opacity=".63" stroke-width="1.5" marker-end="url(#ic-${dir})"/>`);
+        }
+        const action=v.expanded?tr("收起","Collapse"):tr("展开","Expand");
+        const branchLabel=action+" "+titleText+" "+label(dir);
+        boxes.push(`<div class="ic-item ic-${dir}" style="left:${x-w/2}px;top:${y-h/2}px;width:${w}px;height:${h}px">
+          <button class="ic-node" data-item="${i}" title="${titleText}" aria-pressed="${v===selected}"><b>${titleText}</b><small>${nested && compact?escape(disclosure.date.slice(0,4))+" · ":stamp}${sub}</small></button>
+          ${v.expandable?`<button class="ic-branch" data-branch="${i}" aria-label="${branchLabel}" title="${branchLabel}" aria-expanded="${!!v.expanded}">${v.expanded?"−":"+"}</button>`:""}
+        </div>`);
+      }
+      const markers=["up","down"].map(dir=>`<marker id="ic-${dir}" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
+        <path fill="var(--ic-${dir==="up"?"in":"out"})" d="M0 0 6 3 0 6Z"/></marker>`).join("");
+      scene.classList.toggle("ic-compact",compact);
+      scene.innerHTML=`<svg class="ic-lines" width="1" height="1" aria-hidden="true"><defs>${markers}</defs>${paths.join("")}</svg>`+boxes.join("");
+      if (fit) fitView();
+      detail();
+    }
+
+    function coverage(dir) {
+      const group=current()[side(dir)];
+      const key=dir==="up"?tr("采购","purchases"):tr("销售","sales");
+      if (!group) return tr(label(dir)+"暂无可核对明细","No "+key+" details");
+      if (!group.complete) return tr(label(dir)+"仅有部分明细，合计未核实",key+" only partly disclosed");
+      return tr(`${key} · 前 ${group.rows.length} 家 ${pct(group.share)}，其余 ${pct(100-group.share)}`,
+        `${key} · Top ${group.rows.length}: ${pct(group.share)} · Other ${pct(100-group.share)}`);
+    }
+    function companyDetail() {
+      const d=s.data;
+      const heading=`<div class="ic-row"><h4>${title(d)}</h4>
+        ${d.symbol!==symbol?`<button class="ic-focus" data-chart>${tr("查看 K 线","Chart")} ↗</button>`:""}</div>`;
+      const totals=["up","down"].map(dir=>`<div class="ic-figure">${coverage(dir)}</div>`).join("");
+      const products=d.offerings?.length?`<p class="ic-dim">${tr("主营产品","Products")}${d.productDate?" · "+escape(d.productDate):""}
+        ${sourceLink(d.businessUrl,tr("东方财富","Eastmoney"))}</p><p>${d.offerings.map(escape).join(" / ")}</p>`:"";
+      return heading+(!evidence() && current().ok?totals:"")+products;
+    }
+    function detail() {
+      const v=selected;
+      let body;
+      if (!v.parent) {
+        body=companyDetail();
+      } else if (evidence()) {
+        const candidates=s.lookups.get(v.row.name);
+        body=`<div class="ic-row"><h4>${named(v)}</h4><span class="ic-dim">${v.dir==="up"?tr("原料与投入","Inputs"):tr("应用或客户类型","Use or customer type")}</span></div>
+          <blockquote class="ic-quote">${escape(v.row.evidence)}</blockquote>`;
+        if (v.dir==="up") {
+          body+=`<button class="ic-focus" data-related>${tr("按主营产品查找相关 A 股","Find A shares by product")} →</button>`;
+          if (candidates) {
+            body+=`<p class="ic-dim">${tr("按东方财富主营产品检索，未证实与本公司有交易。","Eastmoney product matches. No trading relationship is established.")}</p>`;
+            body+=candidates.length?`<div class="ic-examples">${candidates.map((r,i)=>`<button class="ic-stock" data-candidate="${i}">
+              <strong>${escape(r.name)}</strong><small>${escape(r.symbol.slice(0,6))} · ${escape(r.product)}</small></button>`).join("")}</div>`:
+              `<p class="ic-dim">${tr("暂无可核对的产品匹配。","No verified product matches available.")}</p>`;
+          }
+        }
+      } else {
+        const issuer=v.source, r=v.row;
+        body=`<div class="ic-row"><h4>${named(v)}</h4><span class="ic-dim">${title(issuer)} · ${label(v.dir)}${r.anonymous?tr("（匿名）"," (anonymous)"):""}</span></div>
+          <p class="ic-figure">${v.dir==="up"?tr("采购金额","Purchases"):tr("销售金额","Sales")} <b>${money(r.amount)}</b> · ${basis(v.dir)} <b>${pct(r.share)}</b></p>`;
+        if (r.anonymous) body+=`<p class="ic-dim">${tr("保留原披露代号，不推断身份、交易产品或跨期对应关系。","Original alias. Identity, products and continuity across periods are unknown.")}</p>`;
+        if (v.listing) body+=`<div class="ic-actions">
+          ${v.listing.symbol!==symbol?`<button class="ic-focus" data-chart>${escape(v.listing.name)} · ${tr("查看 K 线","Chart")} ↗</button>`:""}
+          <button class="ic-focus" data-center>${tr("以此为中心","Center here")} →</button></div>`;
+        if (issuer!==s.data) body+=`<div class="ic-dim">${title(issuer)} · ${tr("该层披露","Source of this link")}</div>`+
+          (issuer.parties.historical?alert(history(issuer.parties)):"")+
+          (issuer.parties.stale?alert(tr("该层沿用缓存。","Cached disclosure.")):"")+sources(issuer.parties);
+      }
+      q(".ic-info").innerHTML=body+(s.notice?alert(s.notice):"");
+    }
+    function renderRows() {
+      const r=s.data.parties, button=q("[data-disclosure]"), block=q(".ic-records");
+      button.hidden=evidence() || !r?.ok;
+      button.setAttribute("aria-expanded",String(s.showRows));
+      button.querySelector("span").textContent=s.showRows?tr("收起 −","Hide −"):tr("查看 +","View +");
+      block.hidden=button.hidden || !s.showRows;
+      if (block.hidden) return;
+      function group(dir) {
+        const g=r[side(dir)];
+        if (!g) return `<div class="ic-dim">${label(dir)} · ${tr("暂无明细","Unavailable")}</div>`;
+        const rows=g.rows.map(row=>`<tr><td>${escape(row.name)}${row.anonymous?` <span class="ic-dim">${tr("匿名","Anon.")}</span>`:""}</td>
+          <td>${money(row.amount)}</td><td>${pct(row.share)}</td></tr>`).join("");
+        return `<div><table><thead><tr><th>${label(dir)}</th><th>${tr("金额","CNY")}</th><th>${basis(dir)}</th></tr></thead><tbody>${rows}
+          ${g.complete?`<tr><td>${tr("合计","Total")}</td><td>${money(g.amount)}</td><td>${pct(g.share)}</td></tr>`:""}</tbody></table>
+          ${g.complete?"":`<p class="ic-dim">${tr("仅列可核对的明细，未计算合计。","Only available rows are shown. No verified total.")}</p>`}</div>`;
+      }
+      block.innerHTML=`<div class="ic-dim ic-note">${title(s.data)} · ${time(r)}</div>
+        <div class="ic-pair">${group("up")}${group("down")}</div>`;
+    }
+    function apply() {
+      const scene=q(".ic-scene");
+      scene.style.transform=`translate(${tx}px,${ty}px) scale(${scale})`;
+      q("output").textContent=Math.round(scale*100)+"%";
+    }
+    function fitView(all=false) {
+      if (!geometry || !s.data) return;
+      const {items,w,h}=geometry, box=q(".ic-surface");
+      const xs=items.map(v=>v.x), ys=items.map(v=>v.y);
+      const x0=Math.min(...xs)-w/2-20,x1=Math.max(...xs)+w/2+20;
+      const y0=Math.min(...ys)-h/2-17,y1=Math.max(...ys)+h/2+17;
+      const width=box.clientWidth||900,height=(box.clientHeight||410)-36;
+      const fit=Math.min(width/(x1-x0),height/(y1-y0),full?1.28:1.12);
+      scale=all?fit:Math.max(.61,fit);
+      tx=width/2-scale*(x0+x1)/2;
+      ty=height/2-scale*(y0+y1)/2;
+      if (scale>fit) {
+        // Preserve legibility when a deep branch no longer fits in the viewport.
+        const sx=selected.x*scale+tx,sy=selected.y*scale+ty;
+        tx+=Math.max(0,width*.25-sx)+Math.min(0,width*.75-sx);
+        ty+=Math.max(0,height*.3-sy)+Math.min(0,height*.7-sy);
+      }
+      apply();
+    }
+    function zoom(factor,x,y) {
+      const box=q(".ic-surface"), next=Math.max(.15,Math.min(2.8,scale*factor));
+      x??=box.clientWidth/2;
+      y??=box.clientHeight/2;
+      tx=x-(x-tx)*next/scale;
+      ty=y-(y-ty)*next/scale;
+      scale=next;
+      apply();
+    }
+    function connectSurface() {
+      const area=q(".ic-surface");
+      area.onwheel=e=>{
+        if (!full && !e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        const rect=area.getBoundingClientRect();
+        zoom(Math.exp(-Math.max(-150,Math.min(150,e.deltaY))*.0025),e.clientX-rect.left,e.clientY-rect.top);
+      };
+      function gesture() {
+        const [a,b]=pointers.values();
+        const rect=area.getBoundingClientRect();
+        if (!a) return null;
+        return {x:(b?(a.x+b.x)/2:a.x)-rect.left,y:(b?(a.y+b.y)/2:a.y)-rect.top,
+          dist:b?Math.hypot(a.x-b.x,a.y-b.y):0};
+      }
+      area.onpointerdown=e=>{
+        if (e.button!==0 || e.target.closest("button")) return;
+        area.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+        drag=gesture();
+      };
+      area.onpointermove=e=>{
+        if (!pointers.has(e.pointerId)) return;
+        pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+        const next=gesture();
+        tx+=next.x-drag.x;
+        ty+=next.y-drag.y;
+        if (drag.dist && next.dist) zoom(next.dist/drag.dist,next.x,next.y);
+        else apply();
+        drag=next;
+      };
+      area.onlostpointercapture=area.onpointerup=area.onpointercancel=e=>{
+        pointers.delete(e.pointerId);
+        drag=gesture();
+      };
+      area.onkeydown=e=>{
+        const delta={ArrowLeft:[40,0],ArrowRight:[-40,0],ArrowUp:[0,40],ArrowDown:[0,-40]}[e.key];
+        if (delta) { tx+=delta[0]; ty+=delta[1]; apply(); }
+        else if (e.key==="+" || e.key==="=") zoom(1.2);
+        else if (e.key==="-") zoom(1/1.2);
+        else if (e.key==="Home") fitView(true);
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+      };
+    }
+
+    function windowMode(enabled) {
+      window.parent.postMessage({method:"portfolio/chain-mode",params:{expanded:enabled}},"*");
+    }
+    function leaveFull() {
+      if (!full) return;
+      full=false;
+      if (document.fullscreenElement===el) document.exitFullscreen().catch(()=>{});
+      if (!native) {
+        windowMode(false);
+        host.append(el);
+      }
+      native=false;
+      el.classList.remove("ic-full");
+      if (disposed) return;
+      q("[data-full]").innerHTML=fullLabel();
+      q("[data-full]").focus({preventScroll:true});
+      draw();
+    }
+    async function toggleFull() {
+      if (full) return leaveFull();
+      full=true;
+      el.classList.add("ic-full");
+      q("[data-full]").innerHTML=fullLabel();
+      // Browsers embedded in a desktop app may disable the Fullscreen API.
+      // In that case resize the same sandboxed frame, retaining graph state.
+      try {
+        if (!document.fullscreenEnabled) throw Error();
+        await el.requestFullscreen();
+        native=document.fullscreenElement===el;
+      } catch { native=false; }
+      if (!full || disposed) return;
+      if (!native) {
+        document.body.append(el);
+        windowMode(true);
+      }
+      q("[data-full]").focus({preventScroll:true});
+      draw();
+    }
+    function fullscreenChange() {
+      if (native && document.fullscreenElement!==el) leaveFull();
+    }
+    function keydown(event) {
+      if (event.key==="Escape") {
+        const menu=q(".ic-results");
+        if (menu && !menu.hidden) {
+          menu.hidden=true;
+          event.preventDefault();
+          event.stopPropagation();
+        } else if (full) {
+          event.preventDefault();
+          event.stopPropagation();
+          leaveFull();
+        }
+      } else if (full && event.key==="Tab") {
+        const controls=[...el.querySelectorAll("button, input, [tabindex='0']")].filter(b=>b.getClientRects().length);
+        if (document.activeElement===controls[event.shiftKey?0:controls.length-1]) {
+          event.preventDefault();
+          controls[event.shiftKey?controls.length-1:0]?.focus();
+        }
+      }
+    }
+
+    async function getCompany(ticker,refresh=false) {
+      if (!refresh && s.companies.has(ticker)) return s.companies.get(ticker);
+      if (pending.has(ticker)) return pending.get(ticker);
+      const request=window.__FT_KLINE_APP__.action("sector_chain",{symbol:ticker,refresh},30000)
+        .then(r=>r?.ok && r.symbol===ticker && r.parties && r.products?r:null)
+        .catch(()=>null).finally(()=>pending.delete(ticker));
+      pending.set(ticker,request);
+      return request;
+    }
+    async function load(refresh=false) {
+      if (s.data && !refresh) return shell();
+      s.busy=true;
+      update();
+      if (!s.data) shell();
+      const data=await getCompany(s.data?.symbol || symbol,refresh);
+      if (disposed) return;
+      s.busy=false;
+      s.error=!data;
+      if (data) {
+        if (refresh) {
+          const origin=s.companies.get(symbol);
+          s.companies.clear();
+          if (origin) s.companies.set(symbol,origin);
+          s.lookups.clear();
+        }
+        s.companies.set(data.symbol,data);
+        focus(data,s.mode);
+      }
+      update();
+      shell();
+    }
+    function select(v) {
+      selected=v;
+      s.active=v.key;
+      s.notice="";
+      q(".ic-detail").scrollTop=0;
+      for (const node of el.querySelectorAll("[data-item]")) {
+        node.setAttribute("aria-pressed",String(geometry.items[node.dataset.item]===v));
+      }
+      detail();
+    }
+    async function branch(v,center) {
+      if (s.busy || !v?.listing || v.row.anonymous || evidence()) return;
+      select(v);
+      if (!center && v.expanded) {
+        for (const k of s.expanded) if (k===v.key || k.startsWith(v.key+"/")) s.expanded.delete(k);
+        return draw();
+      }
+      if (!center && !v.expandable) return;
+      const origin=s.data;
+      s.notice=tr("正在读取公司披露…","Loading disclosures…");
+      detail();
+      const next=await getCompany(v.listing.symbol);
+      if (disposed || s.busy || origin!==s.data || evidence() || v.key!==s.active) return;
+      s.notice="";
+      if (next) s.companies.set(next.symbol,next);
+      if (!next) {
+        s.notice=tr("未能读取该公司披露，请稍后再试。","Disclosures unavailable. Try again later.");
+        return detail();
+      }
+      if (center) {
+        focus(next);
+        return shell();
+      }
+      if (!entries(next,v.dir,"parties").length) {
+        s.notice=tr("该公司暂无可展开的"+label(v.dir)+"明细。","No further disclosures on this side.");
+        return detail();
+      }
+      s.expanded.add(v.key);
+      draw();
+    }
+    async function related(v,button) {
+      if (!evidence() || v.dir!=="up" || s.busy) return;
+      const origin=s.data, product=v.row.name;
+      button.disabled=true;
+      button.textContent=tr("正在查找…","Searching…");
+      const r=await window.__FT_KLINE_APP__.action("sector_products",{symbol:origin.symbol,product},30000).catch(()=>null);
+      if (disposed || s.busy || origin!==s.data || !evidence()) return;
+      const valid=r?.ok && r.symbol===origin.symbol && r.product===product && Array.isArray(r.matches);
+      if (valid) s.lookups.set(product,r.matches);
+      else s.lookups.delete(product);
+      if (v.key!==s.active) return;
+      s.notice=valid?"":tr("产品检索暂时不可用，请稍后重试。","Product lookup unavailable. Try again later.");
+      detail();
+    }
+    function click(event) {
+      const button=event.target.closest("button");
+      if (!button || !s.data) return;
+      const d=button.dataset;
+      if (d.reference) {
+        window.parent.postMessage({method:"portfolio/chain-reference",params:{url:d.reference}},"*");
+      } else if (d.mode && d.mode!==s.mode) {
+        focus(s.data,d.mode);
+        shell();
+      } else if (d.item || d.jump) {
+        const v=geometry.items[d.item??d.jump];
+        if (!v) return;
+        select(v);
+        if (d.jump) {
+          q(".ic-results").hidden=true;
+          const area=q(".ic-surface");
+          tx=area.clientWidth/2-v.x*scale;
+          ty=area.clientHeight/2-v.y*scale;
+          apply();
+          area.focus({preventScroll:true});
+        }
+      } else if (d.branch) return branch(geometry.items[d.branch],false);
+      else if ("center" in d) return branch(selected,true);
+      else if ("related" in d) return related(selected,button);
+      else if ("chart" in d || d.candidate) {
+        const peer=d.candidate?s.lookups.get(selected.row.name)?.[d.candidate]:selected.parent?selected.listing:s.data;
+        if (peer && peer.symbol!==symbol) {
+          leaveFull();
+          open({symbol:peer.symbol,name:peer.name});
+        }
+      } else if ("disclosure" in d) {
+        s.showRows=!s.showRows;
+        renderRows();
+      } else if ("reset" in d && !s.busy) {
+        focus(s.companies.get(symbol),s.mode);
+        shell();
+      } else if ("full" in d) return toggleFull();
+      else if (d.zoom) zoom(d.zoom==="in"?1.2:1/1.2);
+      else if ("fit" in d) fitView(true);
+      reportSize();
+    }
+    el.onclick=click;
+    document.addEventListener("fullscreenchange",fullscreenChange);
+    document.addEventListener("keydown",keydown,true);
+    if (typeof ResizeObserver!=="undefined") {
+      observer=new ResizeObserver(()=>{
+        if (!disposed && s.data && q(".ic-surface")?.clientWidth) draw();
+      });
+    }
+    load();
+    return {
+      refresh:()=>!s.busy && load(true),
+      close() {
+        disposed=true;
+        observer?.disconnect();
+        leaveFull();
+        document.removeEventListener("fullscreenchange",fullscreenChange);
+        document.removeEventListener("keydown",keydown,true);
+        s.busy=false;
+        el.remove();
+      },
+    };
+  }
+  return {mount};
+})();
+</script>

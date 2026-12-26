@@ -122,6 +122,7 @@ main{position:relative;flex:1;min-width:0;min-height:0}
 }
 
 iframe{width:100%;height:100%;border:0;display:block}
+iframe.chain-expanded{position:fixed;inset:0;z-index:10;width:100vw;height:100dvh;background:#fff}
 #status,#drop{position:absolute;inset:0;background:white;display:grid;align-content:center;justify-items:center;text-align:center;gap:16px;padding:24px;color:var(--text-soft)}
 #drop{position:fixed;z-index:3;background:#fff9f2f5;font-size:15px;outline:dashed 1px var(--accent);outline-offset:-10px}
 
@@ -437,6 +438,7 @@ async function select(symbol){
     frame=document.createElement('iframe');
     frame.title='Super K-Line';
     frame.sandbox='allow-scripts';
+    frame.allowFullscreen=true;
     frame.src=root+'chart';
     $('main').prepend(frame);
     setTimeout(()=>{if(version===seq && !box.hidden)wait('图表加载超时',()=>select(symbol))},20000);
@@ -485,6 +487,21 @@ function compareClose(day,view){
 window.addEventListener('message',async e=>{
   if(!frame||e.source!==frame.contentWindow||!e.data?.method)return;
   const {id,method,params}=e.data, caller=frame.contentWindow;
+  if(method==='portfolio/chain-mode'){
+    frame.classList.toggle('chain-expanded',params?.expanded===true);
+    return;
+  }
+  if(method==='portfolio/chain-reference'){
+    // Keep the chart sandboxed. Only a user gesture can open a public filing or F10 source.
+    const url=params?.url;
+    if(typeof url==='string' && navigator.userActivation?.isActive &&
+       (/^https:\/\/static\.cninfo\.com\.cn\/finalpage\/\d{4}-\d{2}-\d{2}\/\d+\.pdf$/i.test(url) ||
+        /^https:\/\/basic\.10jqka\.com\.cn\/\d{6}\/operate\.html#(?:provider|observe)$/.test(url) ||
+        /^https:\/\/emweb\.eastmoney\.com\/PC_HSF10\/BusinessAnalysis\/Index\?code=(?:SH|SZ)\d{6}&type=web$/.test(url))){
+      window.open(url,'_blank','noopener,noreferrer');
+    }
+    return;
+  }
   if(method==='ui/notifications/initialized'){box.hidden=true;sendQuote(latestQuote);return}
   if(method==='portfolio/notice'){report(e.data.message,true,!$('#connectFutu').hidden);return}
   if(id==null)return;

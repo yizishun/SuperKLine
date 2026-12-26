@@ -289,6 +289,7 @@ window.portfolioSector = (() => {
     panel.setAttribute("aria-busy",String(busy));
     button.classList.toggle("loading",busy);
     button.disabled=busy;
+    if (page==="chain") return;
     const failures={valuation:tr("估值","Valuation"),financials:tr("财务","Financials"),year:tr("近一年涨跌","1Y change")};
     const missing=d?.failed?.map(key=>failures[key]).filter(Boolean);
     get(".s-status").innerHTML=(entry.error?warn(tr("更新失败，请稍后刷新。","Update failed. Try refreshing later.")):"")+
@@ -301,18 +302,24 @@ window.portfolioSector = (() => {
     const {panel,page,query}=current;
     const d=data();
     observer?.disconnect();
-    const tabs=[["overview",tr("行业概览","Industry")],["peers",tr("同行对比","Peers")]];
+    current.chainView?.close();
+    current.chainView=null;
+    const tabs=[["overview",tr("行业概览","Industry")],["peers",tr("同行对比","Peers")],["chain",tr("产业链图谱","Supply chain")]];
     const refresh=tr("刷新","Refresh");
     panel.innerHTML=`<section class="issuer sector-local">
       <div class="issuer-nav">${tabs.map(([id,label])=>
         `<button class="security-nav-tab${id===page?" active":""}" data-sector-page="${id}" aria-pressed="${id===page}">${label}</button>`).join("")}
         <button class="btn workspace-reload" data-s-refresh aria-label="${refresh}">${reloadIconMarkup()}<span>${refresh}</span></button></div>
       <div class="s-status"></div>
-      ${d ? (page==="overview"?overview(d):peers(d)) : empty(current.pages[page].busy ?
+      ${page==="chain"?'<div data-chain-host></div>':d ? (page==="overview"?overview(d):peers(d)) : empty(current.pages[page].busy ?
         tr("正在加载行业行情…","Loading industry data…") : tr("暂无可用的行业数据","Industry unavailable"))}
       <div class="s-notes"></div></section>`;
     get(".sector-local").onclick=click;
-    if (d && page==="peers") {
+    if (page==="chain") {
+      current.chainView=window.portfolioChain.mount(get("[data-chain-host]"),current.pages.chain,{
+        symbol:current.symbol, name:current.name, language:current.language, update:status, open:openCompany,
+      });
+    } else if (d && page==="peers") {
       const input=get(".s-filter");
       input.value=query;
       input.oninput=()=>{current.query=input.value;table();};
@@ -361,6 +368,10 @@ window.portfolioSector = (() => {
   }
   async function load(s,refresh=false) {
     const {page}=s, entry=s.pages[page];
+    if (page==="chain") {
+      if (refresh && s.chainView) return s.chainView.refresh();
+      return render();
+    }
     if (refresh) {
       // Keep the last successful view visible during a refresh, but never
       // reuse a report for an older market session on the other tab.
@@ -382,6 +393,16 @@ window.portfolioSector = (() => {
     }
     if (page==="overview" && !entry.busy) await Promise.all([tags,loadChart(s,refresh)]);
   }
+  function openCompany(peer) {
+    const s=current;
+    const saved={symbol:s.symbol,page:s.page,query:s.query,sort:s.sort,desc:s.desc};
+    if (s.page==="chain") saved.graphState=s.pages.chain;
+    returning=saved;
+    return openTickerSymbolChart(peer.symbol,peer.name).then(()=>{
+      const origin=workspaceTabForSymbol(s.symbol);
+      if (origin && peer.symbol!==s.symbol && current!==s) origin.securityTab="sector";
+    }).catch(console.warn);
+  }
   function click(event) {
     const button=event.target.closest("button");
     const d=button?.dataset || {};
@@ -389,12 +410,7 @@ window.portfolioSector = (() => {
     if (row) {
       const peer=data().rows.find(r=>r.symbol===row.dataset.peer);
       if (!peer) return;
-      const s=current;
-      returning={symbol:s.symbol,query:s.query,sort:s.sort,desc:s.desc};
-      return openTickerSymbolChart(peer.symbol,peer.name).then(()=>{
-        const origin=workspaceTabForSymbol(s.symbol);
-        if (origin && peer.symbol!==s.symbol && current!==s) origin.securityTab="sector";
-      }).catch(console.warn);
+      return openCompany(peer);
     }
     if (d.sectorPage && d.sectorPage!==current.page) {
       current.page=d.sectorPage;
@@ -421,6 +437,7 @@ window.portfolioSector = (() => {
   function sync(panel,symbol,name,tab,language) {
     if (tab!=="sector" || !supports(symbol)) {
       if (current) {
+        current.chainView?.close();
         observer?.disconnect();
         current.panel.removeAttribute("aria-busy");
         current=null;
@@ -428,10 +445,11 @@ window.portfolioSector = (() => {
       return false;
     }
     if (current?.symbol!==symbol || current.panel!==panel) {
+      current?.chainView?.close();
       const saved=returning?.symbol===symbol ? returning : null;
       if (saved) returning=null;
-      current={symbol,name,panel,language,page:saved?"peers":"overview",period:"3m",concept:-1,
-        pages:{overview:{},peers:{}},series:{},tags:{},query:"",sort:"cap",desc:true,...saved};
+      current={symbol,name,panel,language,page:"overview",period:"3m",concept:-1,
+        pages:{overview:{},peers:{},chain:saved?.graphState || {}},series:{},tags:{},query:"",sort:"cap",desc:true,...saved};
       dismissActivityNotice();
       load(current);
     } else if (current.language!==language) {
