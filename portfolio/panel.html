@@ -73,6 +73,8 @@ legend{float:left;font-size:12px;color:var(--text-soft);padding:0}
 .primary,.primary:hover{background:var(--accent);color:white;border-color:var(--accent)}
 #message{padding:6px 12px;display:flex;gap:10px;align-items:center;justify-content:space-between;background:var(--bg-soft);font-size:12px}
 #message.bad{background:#fff7ee;color:#934100}
+#connectFutu{color:#a04400;margin-left:auto;white-space:nowrap;text-decoration:underline}
+#futuSource{text-decoration:none;color:var(--text)}
 .workspace{position:relative;flex:1;min-height:0;display:flex}
 main{position:relative;flex:1;min-width:0;min-height:0}
 #bookToggle{display:inline-flex;align-items:center;gap:5px}
@@ -84,6 +86,9 @@ main{position:relative;flex:1;min-width:0;min-height:0}
 .bookHead button{display:grid;place-items:center;width:24px;height:24px;color:var(--text-soft);border-radius:4px}
 .bookHead button:hover{background:var(--bg-soft);color:var(--text)}
 .bookHead button:disabled{opacity:.4;cursor:wait}
+.bookHead #depthToggle{width:auto;padding:0 5px;font-size:11px;border:1px solid var(--border)}
+#book.deep td,#book.deep tbody th{height:clamp(21px,calc((100dvh - 292px) / 20),30px)}
+#bookTime.foreign{white-space:pre-line}
 #bookQuote{padding:11px 12px 9px;display:grid;gap:4px}
 #bookName{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #bookName small{color:var(--text-soft);font-size:11px;font-weight:400;margin-left:6px}
@@ -99,6 +104,10 @@ main{position:relative;flex:1;min-width:0;min-height:0}
 #book td:last-child{font-weight:400;background:linear-gradient(to left,var(--tint) var(--size),transparent var(--size)) right 9px center / calc(100% - 14px) 70% no-repeat}
 #asks{--tint:rgba(0,181,120,.13)}
 #bids{--tint:rgba(240,68,98,.13)}
+#book.foreign .up{color:#009d69}
+#book.foreign .down{color:#f04462}
+#book.foreign #asks{--tint:rgba(240,68,98,.13)}
+#book.foreign #bids{--tint:rgba(0,181,120,.13)}
 #book tbody tr:hover{background:var(--bg-soft)}
 #book .spread td{font-size:11px;height:27px;color:var(--text-soft);background:var(--bg-soft);
   border-block:1px solid var(--border);padding-left:12px;text-align:left}
@@ -119,10 +128,11 @@ iframe{width:100%;height:100%;border:0;display:block}
 #analysisToggle { display:flex; align-items:center; gap:5px }
 #analysisToggle b{font-weight:inherit}
 #analysisToggle[aria-expanded=true] { color:#c65200; background:#fff8f2; border-color:#ffbc90 }
-body.analyzing :is(.workspace,.detail,#bookToggle,#source) {display:none}
+body.analyzing :is(.workspace,.detail,#bookToggle,#source,#futuSource) {display:none}
 body.analyzing #import {margin-left:auto}
 @media(max-width:1050px){.detail{gap:6px;margin-left:0;padding-left:6px}}
-@media(max-width:950px){.date{display:none}#source{margin-left:auto}}
+@media(max-width:950px){.date{display:none}#source,#futuSource{margin-left:auto}}
+@media(max-width:560px){#futuSource span{display:none}}
 @media(max-width:735px){.detail{display:none}}
 @media(max-width:660px){#analysisToggle svg,#bookToggle svg,#import span{display:none}}
 @media(max-width:560px){.bar{padding-inline:4px;gap:3px}#broker{max-width:87px}#source{max-width:91px} .btn,select{padding-inline:5px}#import{margin-left:0}}
@@ -137,6 +147,7 @@ body.analyzing #import {margin-left:auto}
   <div class="detail" hidden><span>持有<b id="qty"></b></span><span>成本<b id="cost"></b></span></div>
   <span class="date"></span>
   <select id="source" title="K 线行情源，切换后重新加载日线" aria-label="K 线行情源"></select>
+  <a class="btn" id="futuSource" title="港美股使用富途行情，点击重新授权" target="_blank" rel="noopener noreferrer" href="/futu/connect" hidden><span>行情 · </span>富途</a>
   <button id="bookToggle" class="btn" aria-controls="book" aria-expanded="false" title="显示或收起五档盘口" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M13 4v16m3-12h2m-2 4h2m-2 4h2"/></svg>盘口</button>
   <button id="import" aria-label="导入对账单" class="btn" aria-haspopup="dialog"><svg viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 14v6h16v-6"/></svg><span>导入对账单</span></button>
 </div>
@@ -145,13 +156,14 @@ body.analyzing #import {margin-left:auto}
   <div class="row cols"><span>名称 / 代码</span><span>持有数量</span><span>成本价</span></div>
   <nav id="rows" aria-label="持仓列表"></nav>
 </div>
-<div id="message" role="status" hidden><span></span><button class="close" aria-label="关闭提示">×</button></div>
+<div id="message" role="status" hidden><span></span><a id="connectFutu" href="/futu/connect" target="_blank" rel="noopener noreferrer" hidden>连接富途</a><button class="close" aria-label="关闭提示">×</button></div>
 </header>
 <div class="workspace">
 <main><div id="status">正在读取持仓…</div></main>
 <aside id="book" aria-label="五档盘口" hidden>
   <div class="bookHead">
     <strong>五档盘口</strong>
+    <button id="depthToggle" hidden>十档</button>
     <button id="reloadBook" title="刷新盘口" aria-label="刷新盘口"><svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg></button>
     <button id="closeBook" title="收起盘口" aria-label="收起盘口"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
   </div>
@@ -210,7 +222,8 @@ async function api(path,body,signal){
   return data;
 }
 function el(tag,text){const node=document.createElement(tag);node.textContent=text;return node}
-function report(msg='',bad=false){
+function report(msg='',bad=false,login=false){
+  $('#connectFutu').hidden=!login;
   $('#message span').textContent=msg;
   $('#message').hidden=!msg;
   $('#message').classList.toggle('bad',bad);
@@ -218,7 +231,27 @@ function report(msg='',bad=false){
 $('#message button').onclick=()=>report();
 function costText(p){return (p.currency==='CNY'?'':p.currency+' ')+p.cost}
 const book=$('#book'), toggle=$('#bookToggle'), wide=matchMedia('(min-width:800px)');
-let bookTimer, bookRequest, shownBook, bookOpen=wide.matches;
+let bookTimer, bookRequest, shownBook, latestQuote, bookOpen=wide.matches;
+let maxDepth=10;
+const isForeign=symbol=>/\.(HK|US)$/.test(symbol||'');
+function sendQuote(q){
+  if(q && q.symbol===active && isForeign(active)){
+    frame?.contentWindow.postMessage({method:'portfolio/foreign-quote',params:q},'*');
+  }
+}
+function labelBook(depth,unit='手'){
+  const title=depth?'一二三四五六七八九十'[depth-1]+'档盘口':'盘口';
+  $('.bookHead strong').textContent=title;
+  book.setAttribute('aria-label',title);
+  $('#book table').setAttribute('aria-label',title);
+  $('#book thead th:last-child').textContent='挂单量（'+unit+'）';
+  book.classList.toggle('deep',depth>5);
+  toggle.title='显示或收起'+title;
+}
+$('#depthToggle').onclick=()=>{
+  maxDepth=maxDepth===5?10:5;
+  if(shownBook)drawBook(shownBook);
+};
 function bookNotice(text,bad=false){
   const note=$('#bookNotice');
   note.textContent=text;
@@ -228,7 +261,12 @@ function bookNotice(text,bad=false){
 function drawBook(q){
   const price=p=>p==null?'—':p.toFixed(q.digits);
   const color=p=>!p||!q.previous||p===q.previous?'':p>q.previous?'up':'down';
-  $('#bookName').replaceChildren(q.name,el('small',q.symbol.split('.')[0]));
+  const foreign=isForeign(q.symbol), depth=foreign?Math.min(maxDepth,q.depth):5;
+  labelBook(depth,q.unit);
+  $('#depthToggle').hidden=!foreign||q.depth<=5;
+  $('#depthToggle').textContent=maxDepth===5?'十档':'五档';
+  const code=q.symbol.slice(0,q.symbol.lastIndexOf('.'));
+  $('#bookName').replaceChildren(q.name,el('small',foreign?code+' · '+q.currency:code));
   const last=$('#lastQuote');
   last.className=color(q.last);
   last.replaceChildren(el('b',price(q.last)));
@@ -236,11 +274,11 @@ function drawBook(q){
     const change=(q.last/q.previous-1)*100;
     last.append(el('span',(change>0?'+':'')+change.toFixed(2)+'%'));
   }
-  const largest=Math.max(1,...[...q.asks,...q.bids].map(v=>v?.lots||0));
+  const largest=Math.max(1,...[...q.asks.slice(0,depth),...q.bids.slice(0,depth)].map(v=>v?.lots||0));
   function side(id,levels,label,indices){
     $(id).replaceChildren(...indices.map(i=>{
       const level=levels[i], row=el('tr','');
-      const header=el('th',label+'一二三四五'[i]);
+      const header=el('th',label+'一二三四五六七八九十'[i]);
       header.scope='row';
       const value=el('td',price(level?.price));
       value.className=color(level?.price);
@@ -250,15 +288,24 @@ function drawBook(q){
       return row;
     }));
   }
-  side('#asks',q.asks,'卖',[4,3,2,1,0]);
-  side('#bids',q.bids,'买',[0,1,2,3,4]);
+  const indices=Array.from({length:depth},(_,i)=>i);
+  side('#asks',q.asks,'卖',indices.slice().reverse());
+  side('#bids',q.bids,'买',indices);
+  $('#book table').hidden=!depth;
   const ask=q.asks[0]?.price, bid=q.bids[0]?.price;
   $('#spread').textContent=ask&&bid&&ask>=bid?price(ask-bid):'—';
   $('#bookSource').textContent=q.source;
   $('#bookStatus').textContent=q.status;
-  $('#bookTime').textContent=q.as_of;
+  const clock=$('#bookTime');
+  clock.classList.toggle('foreign',foreign);
+  clock.title='行情源时间（'+(q.zone_label||'北京时间')+'）';
+  clock.textContent=foreign?q.zone_label+' · '+q.as_of:q.as_of;
+  if(foreign&&q.book_as_of&&q.book_as_of!==q.as_of){
+    clock.textContent=q.zone_label+'\n报价 '+q.as_of+'\n盘口 '+q.book_as_of;
+  }
   $('#bookData').hidden=false;
-  bookNotice(!q.asks[0]&&!q.bids[0]?'暂无挂单':'');
+  const hasOrders=foreign ? q.asks.some(Boolean)||q.bids.some(Boolean) : q.asks[0]||q.bids[0];
+  bookNotice(q.notice||(hasOrders?'':'暂无挂单'));
 }
 function pauseBook(){
   clearTimeout(bookTimer);
@@ -268,24 +315,34 @@ function pauseBook(){
 }
 async function loadBook(){
   pauseBook();
-  if(book.hidden||!active||document.hidden||document.body.classList.contains("analyzing"))return;
+  if(!active||book.hidden&&!isForeign(active)||document.hidden||document.body.classList.contains("analyzing"))return;
   const symbol=active, request=new AbortController();
   bookRequest=request;
   $('#reloadBook').disabled=true;
   if(!shownBook)bookNotice('正在读取盘口…');
   try{
-    const q=await api('book?'+new URLSearchParams({symbol}),null,request.signal);
+    const query=new URLSearchParams({symbol});
+    if(book.hidden)query.set('quote_only','1');
+    const q=await api('book?'+query,null,request.signal);
     if(request!==bookRequest||active!==symbol)return;
     if(q.symbol!==symbol||shownBook&&q.as_of<shownBook.as_of)throw Error();
-    drawBook(q);
-    shownBook=q;
+    if(isForeign(symbol)){
+      latestQuote=q;
+      sendQuote(q);
+    }
+    if(!book.hidden){
+      drawBook(q);
+      shownBook=q;
+    }
     bookTimer=setTimeout(loadBook,q.refresh_after*1000);
   }catch(err){
     if(request!==bookRequest)return;
-    const unsupported=err.status===400;
+    const unsupported=err.status===400, login=err.status===401;
+    if(login)report(err.message,true,true);
+    sendQuote({symbol,error:'报价暂不可用'});
     if(shownBook)$('#bookStatus').textContent='上次快照';
-    bookNotice(unsupported?err.message:'盘口更新失败，请稍后重试。',true);
-    if(!unsupported)bookTimer=setTimeout(loadBook,30000);
+    bookNotice(unsupported||login||isForeign(symbol)&&err.status?err.message:'盘口更新失败，请稍后重试。',true);
+    if(!unsupported&&!login)bookTimer=setTimeout(loadBook,30000);
   }finally{
     if(request===bookRequest){
       bookRequest=null;
@@ -313,6 +370,12 @@ document.addEventListener('keydown',e=>{
 function highlight(symbol){
   if(symbol!==active){
     active=symbol;
+    latestQuote=null;
+    $('#source').hidden=isForeign(symbol);
+    $('#futuSource').hidden=!isForeign(symbol);
+    book.classList.toggle('foreign',isForeign(symbol));
+    labelBook(isForeign(symbol)?0:5);
+    $('#depthToggle').hidden=true;
     shownBook=null;
     $('#bookData').hidden=true;
     bookNotice('');
@@ -422,8 +485,8 @@ function compareClose(day,view){
 window.addEventListener('message',async e=>{
   if(!frame||e.source!==frame.contentWindow||!e.data?.method)return;
   const {id,method,params}=e.data, caller=frame.contentWindow;
-  if(method==='ui/notifications/initialized'){box.hidden=true;return}
-  if(method==='portfolio/notice'){report(e.data.message,true);return}
+  if(method==='ui/notifications/initialized'){box.hidden=true;sendQuote(latestQuote);return}
+  if(method==='portfolio/notice'){report(e.data.message,true,!$('#connectFutu').hidden);return}
   if(id==null)return;
   const answer=v=>{if(caller===frame?.contentWindow)caller.postMessage({jsonrpc:'2.0',id,...v},'*')};
   try{
@@ -445,10 +508,14 @@ window.addEventListener('message',async e=>{
         return answer({result:{structuredContent:{ok:true,items}}});
       }
       result=await api('action',JSON.stringify(params.arguments));
+      if(caller===frame?.contentWindow && result.structuredContent?.error==='futu_login'){
+        report(result.structuredContent.message,true,true);
+      }
       if(caller===frame?.contentWindow && params.arguments.action==='sync_chart_view' && result.structuredContent?.ok){
         highlight(result.structuredContent.symbol);
+        if(isForeign(active))sendQuote(latestQuote);
         if($('#message').classList.contains('bad'))report();
-        compareClose(initial.structuredContent,params.arguments.arguments.payload);
+        if(!isForeign(active))compareClose(initial.structuredContent,params.arguments.arguments.payload);
       }
     }else if(method==='ui/request-display-mode')result={mode:'fullscreen'};
     else throw Error();
@@ -495,6 +562,14 @@ $('#file').onchange=e=>upload(e.target.files[0]);
 window.ondragover=e=>{e.preventDefault();if(!dialog.open)$('#drop').hidden=false};
 window.ondragleave=e=>{if(!e.relatedTarget)$('#drop').hidden=true};
 window.ondrop=e=>{e.preventDefault();$('#drop').hidden=true;if(!dialog.open&&e.dataTransfer.files.length)chooseFormat(e.dataTransfer.files[0])};
+if(root && 'BroadcastChannel' in window){
+  const connection=new BroadcastChannel('superkline-futu');
+  connection.onmessage=event=>{
+    if(event.data!=='connected')return;
+    report('富途行情已连接。');
+    if(isForeign(active))loadBook();
+  };
+}
 if(root){
   refresh().then(()=>{$('header').hidden=false}).catch(e=>wait(e.message,()=>location.reload()));
 }else{

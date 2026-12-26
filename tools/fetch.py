@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 import zipfile
+from contextvars import ContextVar
 from copy import deepcopy
 from datetime import datetime, time as clock_time, timedelta, timezone
 from importlib.metadata import PackageNotFoundError, version as distribution_version
@@ -37,6 +38,10 @@ from core.referral import ftshare_referral_url
 from tools import credential_sharing
 from tools.foreign_daily import fetch_foreign_daily, foreign_market, SOURCE_URL as FOREIGN_SOURCE_URL
 from tools.baostock_source import SOURCE as BAOSTOCK_SOURCE, SOURCE_URL as BAOSTOCK_SOURCE_URL, eligible_stock_code, fetch_stock_daily
+
+# A host can supply an HK/US provider for one request. The standalone plugin
+# does not import or access credentials from the local portfolio panel.
+foreign_provider = ContextVar("foreign_provider", default=None)
 
 try:  # Built-in free fallback source; never required for the FtShare path.
     from tools.free_sources import (
@@ -3527,9 +3532,14 @@ def fetch_candles(symbol: str, *, interval: str = "day", interval_value: int = 1
     if error:
         return {"ok": False, **error}
     from tools import cn_quotes
-    result = cn_quotes.fetch(canonical, interval=interval, interval_value=interval_value,
-                             session_count=session_count, limit=limit, adjust=adjust,
-                             mode=cn_quotes.policy.get())
+    provider = foreign_provider.get()
+    if provider is not None and foreign_market(canonical):
+        result = provider(canonical, interval=interval, interval_value=interval_value,
+                          session_count=session_count, limit=limit, adjust=adjust)
+    else:
+        result = cn_quotes.fetch(canonical, interval=interval, interval_value=interval_value,
+                                 session_count=session_count, limit=limit, adjust=adjust,
+                                 mode=cn_quotes.policy.get())
     if result is None:
         # Only native requests need credentials. Existing clients default to native.
         _refresh_persisted_ftshare_key()

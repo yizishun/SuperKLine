@@ -14,6 +14,7 @@ function app(t) {
   Object.assign(w, {
     __FT_KLINE_APP__: {action: (action, args) => new Promise(resolve => requests.push({action, args, resolve}))},
     portfolioEtf: {sync: (_, symbol) => symbol === '510300.XSHG'},
+    portfolioForeign: symbol => /\.(US|HK)$/.test(symbol),
     dismissActivityNotice(){}, reportSize(){}, insightEmptyMarkup:s=>s, reloadIconMarkup:()=>'',
     escapeHtml:s=>String(s).replaceAll('<','&lt;'),
   })
@@ -172,4 +173,81 @@ test('related funds search, page, sort and match held codes locally without send
   find('[data-group=all]').click()
   assert.equal(find('[data-related]').dataset.related,rows[0].symbol)
   assert.equal(requests.length,3)
+})
+
+test('HK and US companies have three pages, separated listing and reporting currencies and no mainland fallback',async t=>{
+  const {requests,find,panel,sync} = app(t)
+  assert.equal(sync('09888.HK','chart'),false)
+  assert.equal(requests.length,0)
+  const symbol = '09888.HK'
+  sync(symbol)
+  assert.equal(requests[0].action,'foreign_company')
+  assert.equal(requests[0].args.page,'overview')
+  assert.equal(panel.querySelectorAll('[data-issuer-page]').length,3)
+  assert.equal(find('[data-issuer-page=ownership]'),null)
+  const data = sample(symbol)
+  data.caps.currency = 'HKD'
+  data.profile.employees = 900
+  Object.assign(data.business.groups.product,{currency:'CNY',period:'2024财年年报'})
+  requests[0].resolve({...data,page:'overview'})
+  await setImmediate()
+  assert.match(find('.issuer-facts').textContent,/10.00亿 HKD/)
+  assert.match(find('.segment-head').textContent,/2024财年年报 · 2024-12-31 · CNY/)
+  assert.doesNotMatch(panel.textContent,/A股|十大股东|关联 ETF|员工/)
+  assert.equal(find('img'),null)
+  find('[data-issuer-page=financials]').click()
+  sync('DEMO.US')
+  requests[1].resolve({ok:true,symbol,page:'financials',currency:'CNY',reports:{annual:[{date:'2024-12-31',revenue:80}]}})
+  requests[2].resolve({ok:true,symbol:'DEMO.US',page:'overview',nonEquity:true})
+  await setImmediate()
+  assert.equal(find('[data-issuer-page]'),null)
+  assert.match(panel.textContent,/没有适用的上市公司财报/)
+  sync('600000.XSHG')
+  assert.equal(requests[3].action,'company_overview')
+  assert.equal(panel.querySelectorAll('[data-issuer-page]').length,5)
+})
+
+test('foreign financials compare fiscal periods, keep rates in points, and omit missing quarters',async t=>{
+  const {requests,find,panel,sync} = app(t)
+  const symbol = 'DEMO.US'
+  sync(symbol)
+  find('[data-issuer-page=financials]').click()
+  const annual = [{date:'2024-09-28',label:'2024FY',revenue:100,netMargin:10},
+    {date:'2025-09-27',label:'2025FY',previousDate:'2024-09-28',revenue:110,netMargin:11}]
+  requests[1].resolve({ok:true,symbol,page:'financials',currency:'USD',reports:{annual,cumulative:annual}})
+  await setImmediate()
+  assert.match(find('.fund-info').textContent,/2025财年.*\+10.00%.*2025-09-27.*USD/)
+  assert.equal(find('[data-range=quarterly]'),null)
+  assert.equal(find('[data-series=cash]'),null)
+  find('[data-series=netMargin] button').click()
+  assert.match(find('.fund-info').textContent,/\+1.00 个百分点/)
+  assert.doesNotMatch(panel.textContent,/人民币/)
+  assert.ok(find('.fund-graph svg'))
+  find('[data-issuer-refresh]').click()
+  assert.equal(requests[2].args.refresh,true)
+  requests[2].resolve({ok:false,symbol,page:'financials'})
+  await setImmediate()
+  assert.match(panel.textContent,/更新失败/)
+  assert.match(find('.fund-info').textContent,/USD/)
+})
+
+test('valuation uses Futu industry averages, available multiples and per-share trading currency',async t=>{
+  const {requests,find,sync,panel} = app(t)
+  const symbol='DEMO.US'
+  sync(symbol)
+  find('[data-issuer-page=valuation]').click()
+  const points=[{date:'2023-02-01',pb:-2},{date:'2024-01-10',pb:4},{date:'2025-01-10',pb:2,platePb:3}]
+  requests[1].resolve({ok:true,symbol,page:'valuation',failed:['pe'],caps:{date:'2025-01-10',currency:'USD',yieldPct:1.2,dividend:2},
+    history:{date:'2025-01-10',plateName:'<img>',points,failed:['pe']}})
+  await setImmediate()
+  assert.equal(find('img'),null)
+  assert.equal(find('[data-series=pe]'),null)
+  assert.match(find('.issuer-notice').textContent,/PE暂时不可用/)
+  assert.match(find('[data-series=pb]').textContent,/50.00%.*3.00×/)
+  assert.match(find('.fund-dividend').textContent,/1\.20%.*2\.00 USD/s)
+  assert.match(panel.textContent,/行业均值/)
+  assert.match(panel.textContent,/曲线断开/)
+  assert.doesNotMatch(panel.textContent,/同行中位|MRQ|TTM|东方财富/)
+  find('[data-range="1"]').click()
+  assert.match(find('[data-series=pb]').textContent,/100.00%/)
 })

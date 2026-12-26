@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>港美股行情 · Super K-Line</title>
+<style>
+  body{font:14px/1.7 -apple-system,system-ui,sans-serif;color:#20242b;margin:0}
+  main{max-width:420px;margin:clamp(24px,16vh,180px) auto;padding:24px}
+  h1{font-size:18px;margin:0}
+  p{color:#626b77}
+  a,button{display:inline-block;font:inherit;cursor:pointer;color:white;background:#bd5000;
+    border:0;border-radius:4px;text-decoration:none;padding:5px 16px}
+  button:disabled{opacity:.55}
+  [hidden]{display:none}
+</style>
+<main>
+  <h1>港美股行情 · 富途</h1>
+  <p id="status" role="status">在富途授权页面只勾选行情读取。无需勾选自选、账户或交易权限。授权后，持仓面板将通过本机钥匙串保存行情连接。</p>
+  <button hidden>前往富途授权</button>
+  <a href="/" hidden>返回持仓面板</a>
+</main>
+<script>
+const statusText=document.querySelector('#status'), button=document.querySelector('button');
+const result=/* login-result */ null;
+if(result) {
+  history.replaceState(null,'','/futu/connect');
+  statusText.textContent=result.message;
+  if(result.ok){
+    document.querySelector('a').hidden=false;
+    if('BroadcastChannel' in window){
+      const channel=new BroadcastChannel('superkline-futu');
+      channel.postMessage('connected');
+      channel.close();
+    }
+  }
+}
+if(!result?.ok){
+  button.hidden=false;
+  button.onclick=async()=>{
+    button.disabled=true;
+    try{
+      const root=localStorage.getItem('superkline.portfolio.path');
+      if(!/^\/[a-zA-Z0-9_-]{32}\/$/.test(root||'')){
+        statusText.textContent='请先在此浏览器打开持仓面板的完整本机地址，再连接富途。';
+        return;
+      }
+      const response=await fetch(root+'futu/start',{method:'POST',body:'{}'});
+      const data=await response.json();
+      if(!response.ok){statusText.textContent=data.error;return}
+      location.replace(data.url);
+    }catch{statusText.textContent='暂时无法连接富途，请稍后重试。'}
+    finally{button.disabled=false}
+  };
+}
+</script>
+</html>

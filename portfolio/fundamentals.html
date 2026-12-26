@@ -37,6 +37,17 @@ window.portfolioFundamentals = (root, s, data) => {
     pe:text("市盈率 PE","P/E")+" (TTM)",pb:text("市净率 PB","P/B")+" (MRQ)",ps:text("市销率 PS","P/S")+" (TTM)"
   };
   const modes = {annual:text("年报","Annual"),quarterly:text("单季度","Quarter"),cumulative:text("累计","YTD")};
+  if (s.foreign) {
+    ratios.push("netMargin");
+    Object.assign(labels, {
+      revenue:text("营业收入","Revenue"), netMargin:text("净利率","Net margin"), roe:"ROE",
+      pe:text("市盈率 PE","P/E"), pb:text("市净率 PB","P/B"), ps:text("市销率 PS","P/S")
+    });
+    if (!valuation) {
+      for (const key of Object.keys(modes)) if (!data.reports[key]?.length) delete modes[key];
+      if (!modes[state.mode]) state.mode = Object.keys(modes)[0];
+    }
+  }
   const metricRow = (key,cells) => `<tr data-series="${key}" class="${key===state.metric?"chosen":""}"><td><button aria-pressed="${key===state.metric}">${labels[key]}</button></td>${cells.map(v=>`<td>${v}</td>`).join("")}</tr>`;
   const table = (heads,rows) => `<div class="fund-scroll"><table class="company-data-table"><thead><tr>${heads.map(v=>`<th>${v}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
 
@@ -44,15 +55,20 @@ window.portfolioFundamentals = (root, s, data) => {
     const {mode} = state;
     const all = data.reports[mode];
     const points = all.slice(mode==="annual" ? -5 : -20);
-    const keys = ["revenue","profit","adjusted","cash",...(mode==="quarterly" ? [] : ["margin","roe"]),"debt"];
-    if (!keys.includes(state.metric)) state.metric = "revenue";
+    const keys = s.foreign ? ["revenue","profit","cash","margin","netMargin","roe","debt"].filter(k=>points.some(r=>r[k]!=null)) :
+      ["revenue","profit","adjusted","cash",...(mode==="quarterly" ? [] : ["margin","roe"]),"debt"];
+    if (!keys.includes(state.metric)) state.metric = keys[0];
     const format = (key,v) => ratios.includes(key) ? percent(v) : amount(v);
     const period = r => {
+      if (s.foreign) {
+        const label = escapeHtml(r.label || r.date);
+        return text(label.replace(/FY$/, "财年").replace(/H1$/, "中报").replace(/M9$/, "前三季"), label);
+      }
       const year = r.date.slice(0,4), month = Number(r.date.slice(5,7));
       return mode==="annual" ? year : mode==="quarterly" ? year+"Q"+month/3 : year+"-"+r.date.slice(5,7);
     };
     const yoy = (key,r) => {
-      const date = (Number(r.date.slice(0,4))-1)+r.date.slice(4);
+      const date = s.foreign ? r.previousDate : (Number(r.date.slice(0,4))-1)+r.date.slice(4);
       const prev = all.find(x=>x.date===date)?.[key];
       if (prev == null || r[key] == null) return "—";
       const ratio = ratios.includes(key);
@@ -67,10 +83,20 @@ window.portfolioFundamentals = (root, s, data) => {
     const hint = mode==="quarterly" ? text("单季金额按同年相邻累计值相减，一季度直接取报表值。","Quarterly flows use changes in YTD figures. Q1 uses reported values.") :
       mode==="cumulative" ? text("金额、毛利率和加权 ROE 从年初累计至报告期末。","Flows, gross margin and ROE are year-to-date.") :
       text("年报仅含完整财年。","Annual figures cover full fiscal years.");
+    const reportHint = s.foreign ? {
+      annual:text("年报取完整财年。","Annual figures cover full fiscal years."),
+      quarterly:s.symbol.endsWith(".HK") ?
+        text("港股单季金额由同一财年相邻累计值相减，首季取原值。","Quarter amounts use consecutive fiscal YTD figures. Q1 is as reported.") :
+        text("按公司财年显示单季数据。","Quarterly results follow the issuer’s fiscal year."),
+      cumulative:text("金额从财年开始累计至各报告期末。","Year-to-date from fiscal year start. H1 is six months, M9 nine months, FY a full year.")
+    }[mode] : hint;
+    const note = s.foreign ?
+      text("净利率按合并净利润计算。金额上年同期非正或不可比时不列增速。","Net margin uses consolidated net income. Growth is omitted for non-positive or incomparable bases.") :
+      text("资产负债率取期末值。金额单位为人民币，上年同期金额非正时不列增速。","Leverage is at period end. Amounts in CNY. No growth rate for non-positive bases.");
     return {points,format,period,options:modes,choice:mode,
-      detail:r=>text("同比 ","YoY ")+yoy(state.metric,r),
+      detail:r=>text("同比 ","YoY ")+yoy(state.metric,r)+(s.foreign ? " · "+escapeHtml(r.date)+" · "+escapeHtml(data.currency) : ""),
       body:(recent.length ? table([text("指标","Metric"),period(recent[0]),text("同比","YoY"),...recent.slice(1).map(period)],rows) : "")+
-        `<small class="fund-note">${hint} ${text("资产负债率取期末值。金额单位为人民币，上年同期金额非正时不列增速。","Leverage is at period end. Amounts in CNY. No growth rate for non-positive bases.")}</small>`,
+        `<small class="fund-note">${reportHint} ${note}</small>`,
       source:recent.length ? text("报告期末 ","Period end ")+recent[0].date : ""};
   }
 
@@ -83,9 +109,11 @@ window.portfolioFundamentals = (root, s, data) => {
     const start = end.toISOString().slice(0,10);
     const points = history.points.filter(r=>r.date>start);
     const last = points.at(-1);
+    const metrics = ["pe","pb","ps"].filter(k=>!s.foreign || !history.failed.includes(k));
+    if (!metrics.includes(state.metric)) state.metric = metrics[0];
     const format = (key,v) => key==="pe" && v<0 ? text("亏损","Loss") : fixed(v,"×");
     const stats = {};
-    const rows = ["pe","pb","ps"].map(k => {
+    const rows = metrics.map(k => {
       const sample = points.map(r=>r[k]).filter(n=>n>0).sort((a,b)=>a-b);
       const count = sample.length, mid = Math.floor(count/2);
       const median = count ? (sample[mid]+sample[count-1-mid])/2 : null;
@@ -93,17 +121,25 @@ window.portfolioFundamentals = (root, s, data) => {
       const rank = last[k]>0 && count ? 100*sample.filter(n=>n<=last[k]).length/count : null;
       const bar = rank==null ? "—" : `<span class="rank"><i style="width:${rank}%"></i></span>${percent(rank)}`;
       const peer = peers?.[k];
-      return metricRow(k,[format(k,last[k]),bar,format(k,median),peer?.count ? format(k,peer.median)+` <small>(${peer.count})</small>` : "—"]);
+      const industry = s.foreign ? format(k,last["plate"+k[0].toUpperCase()+k[1]]) :
+        peer?.count ? format(k,peer.median)+` <small>(${peer.count})</small>` : "—";
+      return metricRow(k,[format(k,last[k]),bar,format(k,median),industry]);
     }).join("");
     const metric = stats[state.metric];
-    const heads = [text("指标","Metric"),text("最新","Latest"),text("历史分位","Percentile"),text("历史中位","Median"),text("同行中位 (家)","Peers (n)")];
+    const heads = [text("指标","Metric"),text("最新","Latest"),text("历史分位","Percentile"),text("历史中位","Median"),
+      s.foreign ? text("行业均值","Industry avg.") : text("同行中位 (家)","Peers (n)")];
+    const caps = data.caps;
+    const footer = s.foreign ?
+        (caps && (caps.dividend!=null || caps.yieldPct!=null) ? `<div class="fund-dividend"><span>${text("近12个月股息率","Dividend yield (12M)")}</span><strong>${percent(caps.yieldPct)}</strong>
+        <small>${text("每股股息 ","Dividend per share ")}${fixed(caps.dividend," "+escapeHtml(caps.currency))} · ${escapeHtml(caps.date)}</small></div>` : "") +
+        `<small class="fund-note">${history.plateName ? text("富途行业 · ","Futu industry · ")+escapeHtml(history.plateName)+"　" : ""}${text("历史分位表示有多少比例的交易日估值不高于最新值。只统计正值，估值为零、负数或缺失时曲线断开。","Percentile shows the share of trading days at or below the latest multiple. Only positive values count. Non-positive or missing values appear as gaps.")}</small>` :
+        `<div class="fund-dividend"><span>${text("近12个月股息率","Dividend yield (12M)")}</span><strong>${percent(dividend?.percent)}</strong>
+        <small>${text("税前每股派息 ","Gross DPS ")}${fixed(dividend?.perShare,text(" 元"," CNY"))} / ${text("收盘价 ","Close ")}${fixed(history.close,text(" 元"," CNY"))}</small></div>
+        <small class="fund-note">${text("历史分位为不高于当前倍数的交易日占比，仅统计正值。同行取同日「","Percentile counts positive multiples at or below the latest. Same-day peers in ")}${escapeHtml(history.industry || text("同板块","the same industry"))}${text("」其他公司的正值。"," exclude this stock and non-positive values.")}</small>`;
     return {points, format,period:r=>r.date,median:metric.median,
       detail:()=>text("历史中位 ","Median ")+fixed(metric.median,"×")+" · "+metric.count+text(" 个交易日"," trading days"),
       options:{1:text("近1年","1Y"),3:text("近3年","3Y"),5:text("近5年","5Y")},choice:state.years,
-      body:table(heads,rows)+
-        `<div class="fund-dividend"><span>${text("近12个月股息率","Dividend yield (12M)")}</span><strong>${percent(dividend?.percent)}</strong>
-        <small>${text("税前每股派息 ","Gross DPS ")}${fixed(dividend?.perShare,text(" 元"," CNY"))} / ${text("收盘价 ","Close ")}${fixed(history.close,text(" 元"," CNY"))}</small></div>
-        <small class="fund-note">${text("历史分位为不高于当前倍数的交易日占比，仅统计正值。同行取同日「","Percentile counts positive multiples at or below the latest. Same-day peers in ")}${escapeHtml(history.industry || text("同板块","the same industry"))}${text("」其他公司的正值。"," exclude this stock and non-positive values.")}</small>`,
+      body:table(heads,rows)+footer,
       source:points[0].date+" – "+history.date};
   }
 
@@ -201,7 +237,7 @@ window.portfolioFundamentals = (root, s, data) => {
     });
     host.innerHTML = `<div class="fund-head"><h4>${labels[state.metric]}<strong></strong></h4><div class="segment-switch">${options.join("")}</div></div>
       <div class="fund-info"></div><div class="fund-graph"></div>${model.body}
-      <div class="issuer-source"><span>${text("来源 · 东方财富","Source · Eastmoney")}</span><span>${model.source}</span></div>`;
+      <div class="issuer-source"><span>${s.foreign && valuation ? text("来源 · 富途","Source · Futu") : text("来源 · 东方财富","Source · Eastmoney")}</span><span>${model.source}</span></div>`;
     draw(model);
     reportSize();
   }

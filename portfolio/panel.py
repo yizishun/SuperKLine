@@ -1,7 +1,10 @@
 """Run the local Super K-Line renderer on loopback, with a portfolio-scoped store."""
 
 import asyncio
+import json
 import os
+import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -27,6 +30,11 @@ sys.path.insert(0, str(BASE.parent))
 import codex_server as kline
 from codex_runtime.mcp_app import mcp_app_html
 from tools import cn_quotes
+from tools.fetch import foreign_market, foreign_provider
+from futu_client import CALLBACK, FutuError, login
+import foreign_bars
+import foreign_book
+import foreign_company
 import company
 import etf
 import exposure
@@ -44,6 +52,14 @@ opening_broker = ContextVar("opening_broker", default=DEFAULT_BROKER)
 
 class PortfolioStore(kline.CodexChartStore):
     def create(self, payload, *, inherit_context_ref=None):
+        # Initial charts and restored tabs read their zone from data_meta.
+        # A US 16:00 close falls on the following calendar day in Shanghai.
+        if payload.get("data_meta", {}).get("source") == "futu":
+            market = foreign_market(payload["symbol"])
+            if market:
+                payload["data_meta"]["exchange_timezone"] = (
+                    "America/New_York" if market == "US" else "Asia/Hong_Kong"
+                )
         broker = (
             self._state(inherit_context_ref).portfolio_broker if inherit_context_ref else opening_broker.get()
         )
@@ -140,8 +156,60 @@ async def analysis(request):
     return error("不支持的分析请求。")
 
 
+def foreign_candles(symbol, **options):
+    try:
+        result = foreign_bars.fetch(symbol, **options)
+    except FutuError as exc:
+        return dict(ok=False, error="futu_login" if exc.status == 401 else "futu_unavailable",
+                    message=str(exc))
+    if not result.get("ok"):
+        result["error"] = "futu_unavailable"
+    return result
+
+
+async def start_futu(request):
+    browser = secrets.token_urlsafe(32)
+    try:
+        url = await asyncio.to_thread(login.start, request.headers["host"], browser)
+    except FutuError as exc:
+        return error(str(exc), exc.status)
+    response = JSONResponse({"url": url})
+    response.set_cookie("futu_login", browser, max_age=900, httponly=True, samesite="lax", path=CALLBACK)
+    return response
+
+
+async def connect_futu(request):
+    page = (BASE / "futu_login.html").read_text()
+    if request.url.path != CALLBACK:
+        return HTMLResponse(page)
+    try:
+        persisted = await asyncio.to_thread(
+            login.finish, request.query_params.get("state", ""), request.query_params.get("code", ""),
+            request.cookies.get("futu_login", ""),
+        )
+        result = dict(ok=True, message="已连接富途行情。可以关闭此页，回到持仓面板。" if persisted else
+                      "已连接富途行情。钥匙串不可用，本次仅在内存中保存，重启面板后需重新连接。")
+    except FutuError as exc:
+        result = dict(ok=False, message=str(exc))
+    # No token, private panel path or callback parameters in the response.
+    page = page.replace("/* login-result */ null", json.dumps(result).replace("<", "\\u003c"))
+    response = HTMLResponse(page)
+    if result["ok"]:
+        response.delete_cookie("futu_login", path=CALLBACK)
+    return response
+
+
 async def order_book(request):
     symbol = request.query_params.get("symbol", "")
+    if foreign_market(symbol):
+        try:
+            data = await asyncio.to_thread(foreign_book.fetch_book, symbol,
+                                           quote_only=request.query_params.get("quote_only") == "1")
+        except FutuError as exc:
+            return error(str(exc), 422 if exc.status == 404 else exc.status)
+        except (ValueError, OSError, OverflowError, TypeError):
+            return error("富途报价暂不可用，请稍后重试。", 502)
+        return JSONResponse(data)
     if not cn_quotes.supports_symbol(symbol):
         return error("五档盘口仅支持沪深股票和常见场内基金。", 400)
     try:
@@ -165,7 +233,7 @@ async def initial(request):
         opening_broker.reset(token)
     if result.isError or not result.structuredContent.get("chart_ready"):
         reason = (result.structuredContent or {}).get("error")
-        if reason in {"public_source_unavailable", "unsupported_source_request"}:
+        if reason in {"public_source_unavailable", "unsupported_source_request", "futu_login", "futu_unavailable"}:
             return error(result.structuredContent["message"], 502)
         return error("行情加载失败，可重试或切换行情源。", 502)
     return JSONResponse(result.model_dump(mode="json", by_alias=True, exclude_none=True))
@@ -186,6 +254,12 @@ workbench_edit_status workbench_draw_many ack_render
 async def action(request):
     body = await request.json()
     name, args = body["action"], body["arguments"]
+    if name == "search_symbols" and isinstance(args.get("query"), str):
+        value = args["query"].strip().upper()
+        if re.fullmatch(r"HK\.[0-9]{1,5}", value):
+            args["query"] = value[3:].zfill(5) + ".HK"
+        elif value.startswith("US.") and foreign_market(value[3:] + ".US"):
+            args["query"] = value[3:] + ".US"
     if name in {"market_map", "market_breadth", "market_indices"}:
         refresh = args.get("refresh") is True
         try:
@@ -213,6 +287,10 @@ async def action(request):
                 result = await sector.fetch(symbol, refresh=refresh, page=name.removeprefix("sector_"))
         except etf.FEED_ERRORS:
             result = {"ok": False}
+        return JSONResponse({"structuredContent": result})
+    if name == "foreign_company":
+        result = await foreign_company.fetch(args.get("symbol"), page=args.get("page"),
+                                             refresh=args.get("refresh") is True)
         return JSONResponse({"structuredContent": result})
     if name in {"company_overview", "company_financials", "company_valuation", "company_ownership", "company_related"}:
         result = await company.fetch(args.get("symbol"), refresh=args.get("refresh") is True,
@@ -278,6 +356,9 @@ def application(host, root):
         routes=[
             # The public shell contains no access path or portfolio data.
             Route("/", lambda req: HTMLResponse(page)),
+            Route("/futu/connect", connect_futu),
+            Route(CALLBACK, connect_futu),
+            Route(root + "futu/start", start_futu, methods=["POST"]),
             Route(root, lambda req: HTMLResponse(page)),
             Route(root + "chart", lambda req: HTMLResponse(chart)),
             Route(root + "portfolio", lambda req: JSONResponse(snapshot())),
@@ -308,10 +389,12 @@ def application(host, root):
         if mode not in cn_quotes.SOURCES:
             return error("不支持的行情源。")
         token = cn_quotes.policy.set(mode)
+        foreign = foreign_provider.set(foreign_candles)
         try:
             response = await call_next(req)
         finally:
             cn_quotes.policy.reset(token)
+            foreign_provider.reset(foreign)
         response.headers.update(
             {
                 "Cache-Control": "no-store",

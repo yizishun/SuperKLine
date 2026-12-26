@@ -71,3 +71,70 @@ test('portfolio book ignores old replies, retains only same-symbol snapshots and
   $('#closeBook').click()
   assert.equal(requests[4].signal.aborted, true)
 })
+
+test('foreign quotes follow chart selection, preserve mainland source, and use actual depth and units', async t => {
+  const dom = new JSDOM(html, {
+    url: 'https://example.invalid/' + 'b'.repeat(32) + '/',
+    pretendToBeVisual: true, runScripts: 'outside-only',
+  })
+  const w = dom.window
+  t.after(() => w.close())
+  w.matchMedia = () => ({ matches: true })
+  const requests = []
+  const response = data => ({ ok: true, json: async () => data })
+  const $ = selector => w.document.querySelector(selector)
+  w.fetch = async url => {
+    if (url.endsWith('/sources')) return response({ auto: '自动', tencent: '腾讯行情' })
+    if (url.endsWith('/accounts')) return response([{ id: 'demo', name: '测试', enabled: true, items: [] }])
+    requests.push(url)
+    const symbol = new URL(url, w.location.href).searchParams.get('symbol')
+    if (symbol === 'TEST.US') return {ok: false, status: 401, json: async () => ({error: '连接富途'})}
+    const value = quote(symbol)
+    if (symbol.endsWith('.XSHE')) return response(value)
+    const hk = symbol.endsWith('.HK')
+    value.depth = hk ? 10 : 1
+    value.unit = '股'
+    value.book_as_of = '2025-01-10 10:01:00'
+    value.zone_label = hk ? '香港时间' : '美东时间'
+    value.currency = hk ? 'HKD' : 'USD'
+    value.asks = Array.from({ length: value.depth }, (_, i) => ({ price: 11 + i / 100, lots: i + 1 }))
+    value.bids = value.asks.map(v => ({...v, price: 20 - v.price}))
+    if (hk) value.bids[2] = null
+    return response(value)
+  }
+  w.eval($('script').textContent)
+  await setImmediate()
+  $('#source').value = 'tencent'
+  w.highlight('09888.HK')
+  await setImmediate()
+  assert.equal($('#source').hidden, true)
+  assert.equal($('#futuSource').hidden, false)
+  assert.equal($('#asks tr:first-child th').textContent, '卖十')
+  assert.equal($('#bids tr:last-child th').textContent, '买十')
+  assert.equal($('#bids tr:nth-child(3)').textContent, '买三——')
+  assert.equal($('#bids tr:nth-child(4) th').textContent, '买四')
+  assert.equal($('#bids tr:nth-child(4) td:last-child').textContent, '4')
+  assert.match($('#bookTime').textContent, /香港时间.*报价.*盘口/s)
+  assert.match($('#book thead').textContent, /挂单量（股）/)
+  $('#depthToggle').click()
+  assert.equal($('#asks tr:first-child th').textContent, '卖五')
+  w.highlight('BIDU.US')
+  await setImmediate()
+  assert.equal($('#depthToggle').hidden, true)
+  assert.equal(w.document.querySelectorAll('#bids tr').length, 1)
+  assert.match($('#bookTime').textContent, /美东时间/)
+  $('#closeBook').click()
+  await setImmediate()
+  assert.match(requests.at(-1), /quote_only=1/)
+  w.highlight('TEST.US')
+  await setImmediate()
+  assert.equal($('#connectFutu').hidden, false)
+  w.highlight('000001.XSHE')
+  $('#bookToggle').click()
+  await setImmediate()
+  assert.equal($('#futuSource').hidden, true)
+  assert.equal($('#source').hidden, false)
+  assert.equal($('#source').value, 'tencent')
+  assert.match($('#book thead').textContent, /挂单量（手）/)
+  assert.equal($('#asks tr:first-child th').textContent, '卖五')
+})

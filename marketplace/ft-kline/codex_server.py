@@ -43,7 +43,7 @@ from tools.fetch import (clear_provider_caches, data_source_capability_contract,
                          fetch_comparison_candles, fetch_market_board_detail, fetch_market_pulse,
                          fetch_market_ticker, fetch_security_intelligence, fetch_security_workspace,
                          ftshare_index_kline_available, ftshare_status, symbol_directory, test_ftshare_connection)
-from tools.fetch import _read_ftshare_key_file, _valid_ftshare_key
+from tools.fetch import _read_ftshare_key_file, _valid_ftshare_key, foreign_provider, foreign_market
 from tools.drawing_templates import template_drawings
 from tools.lines import LineError
 from tools.scan import ScanRequest, scan_symbols
@@ -895,7 +895,12 @@ if not IS_CLI:
                 _app_context(arguments, app_instance, consume=True); data = search_symbols(**arguments)
             elif action == "fetch_candles":
                 context_ref = _app_context(arguments, app_instance, consume=True)
-                with _session_credential(context_ref): data = fetch_candles(**arguments)
+                if foreign_provider.get() and foreign_market(str(arguments.get("symbol", ""))):
+                    # This provider has its own auth. Never hold a process-wide
+                    # FtShare credential override across an await.
+                    data = await asyncio.to_thread(fetch_candles, **arguments)
+                else:
+                    with _session_credential(context_ref): data = fetch_candles(**arguments)
             elif action == "check_release":
                 _app_context(arguments, app_instance)
                 from codex_runtime import managed_update, release_checks
