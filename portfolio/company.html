@@ -50,6 +50,26 @@
 window.portfolioSecurity = (() => {
   let current;
   let returnToFunds;
+  let classification;
+  function fundLabel(symbol, language, tab) {
+    const button = document.getElementById("securityTabCompany");
+    if (!button) return;
+    if (classification?.symbol !== symbol) classification = {symbol};
+    const check = classification;
+    check.language = language;
+    const update = () => {
+      if (classification === check && check.fund) button.textContent = check.language==="en" ? "ETF analysis" : "ETF分析";
+    };
+    update();
+    if (tab!=="chart" || check.requested || check.fund!=null) return;
+    check.requested = true;
+    window.__FT_KLINE_APP__.action("foreign_company", {symbol,page:"classify"}, 12000).then(result=>{
+      if (result?.ok && result.symbol===symbol && result.page==="classify") {
+        check.fund = result.isFund;
+        update();
+      }
+    }).catch(()=>{});
+  }
   const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
     if (current) for (const b of current.panel.querySelectorAll("[data-more]")) {
       const p = b.previousElementSibling;
@@ -130,12 +150,18 @@ window.portfolioSecurity = (() => {
 
   function render(s) {
     const {panel, text, native, page} = s;
-    const {data, busy, error, needsLogin} = s.pages[page];
+    const {data, busy, error, needsLogin, quoteError} = s.pages[page];
     const pages = {overview:text("公司概况","Profile"), financials:text("财务分析","Financials"), valuation:text("估值分析","Valuation"),
-      ...(!s.foreign && {ownership:text("股东结构","Shareholders"), related:text("关联 ETF","Related ETFs")})};
+      ownership:text("股东结构","Shareholders"), related:text("关联 ETF","Related ETFs")};
     if (s.foreign && data?.nonEquity) {
       observer?.disconnect();
       s.stopChart?.();
+      if (data.isFund) {
+        if (classification?.symbol===s.symbol) classification.fund=true;
+        fundLabel(s.symbol,s.language,"company");
+        window.portfolioForeignFund(s, data, ()=>load(s,true));
+        return;
+      }
       panel.setAttribute("aria-busy","false");
       panel.innerHTML = insightEmptyMarkup(text("该标的没有适用的上市公司财报。","Corporate reports do not apply to this security."));
       reportSize();
@@ -150,6 +176,8 @@ window.portfolioSecurity = (() => {
     const notice = (keys, message) => keys?.length ? `<div class="issuer-notice" role="status">${keys.map(k => labels[k]).join(" / ")}${message}</div>` : "";
     const status = busy && !data ? insightEmptyMarkup(text("正在加载…","Loading…")) :
       needsLogin ? notice([page==="overview" ? "caps" : page],text("需要富途行情授权，请点击顶部「行情 · 富途」后刷新。"," requires a Futu connection. Reconnect above, then refresh.")) :
+      quoteError==="denied" ? notice([page],text("不在当前富途行情权限内。"," is outside current quote permissions.")) :
+      quoteError==="rate" ? notice([page],text("请求较多，请稍后刷新。"," rate limited. Try later.")) :
       error && s.foreign && !data ? notice([page],text("暂无可用数据，请稍后刷新。"," unavailable. Try refreshing later.")) :
       error ? notice([page],text("更新失败，请稍后刷新。"," update failed. Try refreshing later.")) :
       notice(data?.failed,text("暂时不可用"," unavailable")) + notice(data?.stale,text("更新失败，保留上次数据"," could not update. Last available data shown."));
@@ -230,7 +258,7 @@ window.portfolioSecurity = (() => {
     try {
       const app = window.__FT_KLINE_APP__;
       const [result, local] = await Promise.all([
-        s.foreign ? app.action("foreign_company", {symbol:s.symbol, page, refresh}, 24000) :
+        s.foreign ? app.action("foreign_company", {symbol:s.symbol, page, refresh}, 32000) :
           app.action("company_" + page, {symbol:s.symbol, refresh}, 16000),
         page === "related" ? app.action("etf_peers", {}, 3000).catch(()=>null) : null,
       ]);
@@ -238,6 +266,7 @@ window.portfolioSecurity = (() => {
       if (s.foreign) {
         if (result?.symbol !== s.symbol || result.page !== page) throw Error();
         state.needsLogin = result.needsLogin;
+        state.quoteError = result.quoteError;
       }
       if (!result?.ok || result.symbol !== s.symbol) throw Error();
       state.data = result;
@@ -254,6 +283,8 @@ window.portfolioSecurity = (() => {
   function sync(panel,symbol,name,tab,language,workspace) {
     const etf = window.portfolioEtf.sync(panel,symbol,name,tab,language);
     const foreign = typeof portfolioForeign === "function" && portfolioForeign(symbol);
+    if (foreign) fundLabel(symbol, language, tab);
+    else classification = null;
     if (tab !== "company" || (!foreign && !/^((60|68)\d{4}\.XSHG|(00|30)\d{4}\.XSHE)$/.test(symbol))) {
       observer?.disconnect();
       current?.stopChart?.();

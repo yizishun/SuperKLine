@@ -1,0 +1,247 @@
+<style>
+  .world-fund .etf-top { padding-top:0; border-bottom:1px solid var(--border); padding-bottom:0; }
+  .world-fund .etf-top .security-nav-tab { height:36px; }
+  .world-fund .etf-top .security-nav-tab.active::after { bottom:0; }
+  .world-fund .etf-grid td:first-child { white-space:normal; overflow-wrap:anywhere; min-width:104px; }
+  .world-fund .etf-grid small { white-space:nowrap; }
+  .world-fund .fund-filter { display:flex; gap:7px; flex-wrap:wrap; margin:12px 0; }
+  .world-fund .fund-filter input { width:min(270px,69%); border:1px solid var(--border); border-radius:4px; background:var(--bg); color:var(--text); padding:6px 8px; font:inherit; }
+  .world-fund .fund-filter input:focus { outline:1px solid var(--accent); }
+  .world-fund .fund-results { max-height:210px; overflow-y:auto; scrollbar-width:thin; }
+  .world-fund .fund-results button { display:flex; width:100%; text-align:left; gap:12px; color:inherit; padding:7px 4px; border:0; border-bottom:1px solid var(--border); background:none; font:inherit; cursor:pointer; }
+  .world-fund .fund-results button:hover { background:var(--bg-soft); color:var(--accent); }
+  .world-fund .fund-results b { min-width:82px; font-weight:500; }
+  .world-fund .fund-bars { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); gap:8px 28px; margin-top:6px; }
+  .world-fund .fund-bars div { display:grid; grid-template-columns:1fr 1.4fr 64px; align-items:center; gap:8px; text-align:right; }
+  .world-fund .fund-bars span { overflow-wrap:anywhere; text-align:left; }
+  .world-fund .fund-bars i { background:var(--border); height:5px; }
+  .world-fund .fund-bars b { display:block; height:100%; background:var(--accent); }
+  .world-fund .issuer-facts { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .world-fund dd { font-size:15px; }
+  .world-fund .etf-grid .fund-code { color:var(--text-soft); font-size:11px; }
+  .world-fund .owner-title h4 { overflow-wrap:anywhere; }
+</style>
+<script>
+window.portfolioForeignFund = (s,data,refresh)=>{
+  const {panel,text,symbol} = s;
+  const state = s.pages[s.page];
+  const view = s.fundView ||= {page:"stocks",sort:"weight",desc:true,query:"",section:"sectors"};
+  const fund = data.fund;
+  const safe = value=>escapeHtml(String(value||"—"));
+  const label = row=>safe(s.language==="en" ? row.name : row.nameZh || row.name);
+  const pct = (value,n=2,unit="%",sign=false)=>Number.isFinite(value) ? (sign && value>0?"+":"")+value.toFixed(n)+unit : "—";
+  const tone = n=>n>0?"up":n<0?"down":"";
+  const note = t=>`<p class="etf-method" role="status">${t}</p>`;
+  const button = (key,title,on,attr="data-etf-tab")=>`<button class="security-nav-tab${on?" active":""}" ${attr}="${key}" aria-pressed="${on}">${title}</button>`;
+  const source = () => `<div class="issuer-source"><span>${text("来源 · 富途 · 仅前十大持仓","Source · Futu · Top 10 holdings only")}</span>
+    <span>${symbol}${fund?.date?" · "+text("披露更新 ","Updated ")+safe(fund.date):""}</span></div>`;
+  const opposite = view.page==="overlap";
+  const reload = text("刷新","Refresh");
+  const root = document.createElement("section");
+  root.className="issuer world-fund";
+  panel.replaceChildren(root);
+  const mounted = ()=>panel.contains(root);
+  const find = selector=>root.querySelector(selector);
+  panel.setAttribute("aria-busy",String(!!state.busy));
+  root.innerHTML = `<div class="etf-top">
+    ${button("stocks",text("成分股","Constituents"),!opposite)}
+    ${button("overlap",text("持仓重叠","Overlap"),opposite)}
+    <button class="btn workspace-reload" data-fund-refresh ${state.busy?"disabled":""} aria-label="${reload}">${reloadIconMarkup()} ${reload}</button>
+    </div>`;
+  find("[data-fund-refresh]").onclick = refresh;
+  for(const tab of root.querySelectorAll("[data-etf-tab]")) tab.onclick=()=>{
+    view.page=tab.dataset.etfTab;
+    window.portfolioForeignFund(s,data,refresh);
+    reportSize();
+  };
+  const warn = state.needsLogin ? text("请先连接富途行情，再刷新。","Connect Futu quotes, then refresh.") :
+    state.quoteError==="denied" ? text("当前富途权限不含此项数据。","Your Futu permissions do not cover this data.") :
+    state.error || data.stale?.length ? text("更新失败，保留上次数据，请留意日期。","Refresh failed. Check the dates of retained data.") : "";
+  if (warn) root.insertAdjacentHTML("beforeend",`<div class="issuer-notice" role="status">${warn}</div>`);
+  if (!fund) {
+    if (!warn) root.insertAdjacentHTML("beforeend",note(text("暂未取得基金持仓或分布数据，请稍后刷新。","Fund holdings and allocations are currently unavailable.")));
+    reportSize();
+    return;
+  }
+  const stock = r=>{
+    const name=`${label(r)}<small>${safe(r.symbol||r.code)}</small>`;
+    return r.symbol ? `<button data-stock="${safe(r.symbol)}">${name}</button>` : name;
+  };
+  const table=(headers,body)=>`<div class="owner-scroll"><table class="company-data-table etf-grid"><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table></div>`;
+  root.onclick=e=>{
+    const btn=e.target.closest("tr")?.querySelector("[data-stock]");
+    if (!btn) return;
+    const entry=fund.rows.find(r=>r.symbol===btn.dataset.stock);
+    if (!entry) return;
+    openTickerSymbolChart(entry.symbol,entry.nameZh||entry.name).then(()=>{
+      const origin=workspaceTabForSymbol(symbol);
+      if (origin && !mounted()) origin.securityTab="company";
+    }).catch(console.warn);
+  };
+  function allocation() {
+    const el=find("[data-allocation]");
+    const keys=Object.keys(fund.distributions);
+    if (!keys.length) {
+      el.innerHTML=note(text("暂无基金分布数据。","No allocation data available."));
+      return;
+    }
+    const labels={assets:text("资产","Assets"),sectors:text("行业","Sectors"),regions:text("地区","Regions")};
+    const key=keys.includes(view.section)?view.section:keys[0];
+    const group=fund.distributions[key];
+    const menu=keys.map(k=>button(k,labels[k],k===key,"data-allocation-key")).join("");
+    const bars=group.rows.map(r=>`<div><span>${label(r)}</span><i><b style="width:${Math.min(100,Math.abs(r.weight))}%"></b></i>${pct(r.weight)}</div>`).join("");
+    el.innerHTML=`<div class="owner-title"><div class="segment-switch">${menu}</div><small>${text("分布更新 ","Allocation updated ")}${safe(group.date)}</small></div>
+      <div class="fund-bars">${bars}</div>`;
+    for(const tab of el.querySelectorAll("[data-allocation-key]")) tab.onclick=()=>{
+      view.section=tab.dataset.allocationKey;
+      allocation();
+      find("[data-allocation-key].active").focus({preventScroll:true});
+      reportSize();
+    };
+  }
+  function positions() {
+    const el=find("[data-positions]");
+    if (!fund.rows.length) {
+      el.innerHTML=note(text("暂无前十大持仓明细。","No top holdings reported."));
+      return;
+    }
+    const columns={weight:text("披露权重","Weight"),change:text("涨跌幅","Change"),contribution:text("贡献估算 (百分点)","Est. impact (pp)")};
+    const rows=fund.rows.slice().sort((a,b)=>{
+      const x=a[view.sort],y=b[view.sort];
+      return x==null||y==null ? Number(x==null)-Number(y==null) : (view.desc?y-x:x-y);
+    });
+    const headings=`<th>${text("重仓证券","Holding")}</th>`+Object.keys(columns).map(k=>{
+      const active=k===view.sort;
+      return `<th aria-sort="${active?view.desc?"descending":"ascending":"none"}"><button data-sort="${k}">${columns[k]}${active?view.desc?" ↓":" ↑":" ↕"}</button></th>`;
+    }).join("");
+    const high=Math.max(1,...rows.map(r=>Math.abs(r.weight)));
+    const body=rows.map(r=>`<tr><td>${stock(r)}</td>
+      <td>${pct(r.weight,3)}<i style="width:${100*Math.abs(r.weight)/high}%"></i></td>
+      <td class="${tone(r.change)}">${pct(r.change,2,"%",true)}${r.date&&r.date!==fund.quoteDate?`<small>${safe(r.date)}</small>`:""}</td>
+      <td class="${tone(r.contribution)}">${pct(r.contribution,3,"",true)}</td></tr>`).join("");
+    el.innerHTML=table(headings,body)+note(text("仅展示富途披露的前十大持仓。按披露权重乘个股涨跌幅估算贡献，未计汇率及费用。与基金报价日期不同的证券不估算贡献。",
+        "Top holdings only. Impact uses weight × price change on matching quote dates and excludes FX and fees."));
+    for(const header of el.querySelectorAll("[data-sort]")) header.onclick=()=>{
+      view.desc=view.sort!==header.dataset.sort || !view.desc;
+      view.sort=header.dataset.sort;
+      positions();
+      find(`[data-sort="${view.sort}"]`).focus({preventScroll:true});
+    };
+  }
+  function comparison(peer) {
+    const rhs=new Map(peer.rows.filter(r=>r.symbol).map(r=>[r.symbol,r]));
+    const pairs=fund.rows.filter(r=>r.symbol && rhs.has(r.symbol)).map(r=>{
+      const b=rhs.get(r.symbol).weight;
+      return {r,b,min:r.weight>0&&b>0?Math.min(r.weight,b):null};
+    }).sort((a,b)=>(b.min||0)-(a.min||0));
+    const comparable=pairs.filter(p=>p.min!=null);
+    const total=comparable.reduce((acc,p)=>acc+p.min,0);
+    const facts=[[text("共同持仓","In common"),pairs.length],[text("已披露重叠权重","Reported overlap"),comparable.length?pct(total,3):"—"],
+      [text("比较范围","Coverage"),text("部分 · 前十","Partial · Top 10")]];
+    const heads=[text("共同证券","Security"),safe(symbol),safe(peer.symbol),text("重叠权重","Overlap")].map(k=>`<th>${k}</th>`).join("");
+    const body=pairs.map(({r,b,min})=>`<tr><td>${stock(r)}</td><td>${pct(r.weight,3)}</td><td>${pct(b,3)}</td><td>${pct(min,3)}</td></tr>`).join("");
+    const day = fund.date!==peer.date ? text("两只基金的披露更新日不同。","The two dates differ.") : "";
+    return `<div class="owner-title"><h4>${safe(fund.name)} · ${safe(symbol)} <small>${safe(fund.date)}</small></h4></div>
+      <div class="owner-title"><h4>${safe(peer.name)} · ${safe(peer.symbol)} <small>${safe(peer.date)}</small></h4></div>
+      <dl class="issuer-facts">${facts.map(([k,v])=>`<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`+
+      (body ? table(heads,body) : note(text("前十大持仓里没有匹配的上市代码，无法确定完整组合的重叠程度。","No matching listings in the top holdings. Full overlap is unknown.")))+
+      note(day+text("只比较双方已披露且能核实上市代码的前十大持仓。对共同多头逐项取较小权重后相加，未折算到 100%。港股与美股存托凭证分开。",
+        "Only confirmed listings in both top tens are compared. Overlap sums minimum positive weights without rescaling. ADRs and HK shares are separate."));
+  }
+  function overlap() {
+    const area=find("[data-match]");
+    if(!fund.rows.length) {
+      area.innerHTML=note(text("本基金缺少前十大持仓明细，无法对比。","Top holdings are unavailable for this fund."));
+      return;
+    }
+    const hint=text("搜索港美 ETF 名称或代码","Search HK/US ETFs by name or code");
+    area.innerHTML=`<div role="search" class="fund-filter"><input type="search" autocomplete="off" aria-label="${hint}" placeholder="${hint}" maxlength="60">
+      <button type="button" data-search-fund class="btn">${text("搜索","Search")}</button></div>
+      <div class="fund-results"></div><div data-comparison></div>`;
+    const search=find("input"), choices=find(".fund-results"), display=find("[data-comparison]");
+    search.value=view.query;
+    let seq=0;
+    const app=window.__FT_KLINE_APP__;
+    async function compare(target,force=false) {
+      const request=++seq;
+      choices.innerHTML="";
+      display.innerHTML=note(text("正在读取前十大持仓…","Loading top holdings…"));
+      view.target=target;
+      try {
+        const result=await app.action("foreign_company",{symbol:target,page:"fund",refresh:force},24000);
+        if (!mounted() || request!==seq) return;
+        if (result?.symbol!==target || result.page!=="fund") throw Error();
+        if (!result.fund?.rows.length) {
+          display.innerHTML=note(result.needsLogin ? text("请先连接富途行情。","Connect Futu quotes first.") :
+            text("这只基金暂无可比的前十大持仓，换一只试试。","No comparable holdings. Try another ETF."));
+        } else {
+          const stale=result.stale?.length?note(text("对比基金更新失败，请留意上次数据的日期。","Peer refresh failed. Check the dates.")):"";
+          display.innerHTML=stale+comparison(result.fund);
+        }
+      } catch {
+        if(mounted() && request===seq) display.innerHTML=note(text("读取失败，请重新搜索。","Could not load holdings. Try another search."));
+      }
+      reportSize();
+    }
+    search.oninput=()=>{
+      ++seq;
+      view.query=search.value;
+      view.target=null;
+      choices.innerHTML=display.innerHTML="";
+    };
+    // Native form submission is disabled in the chart's sandbox.
+    const submit=find("[data-search-fund]");
+    search.onkeydown=e=>{
+      if(e.key==="Enter" && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        submit.click();
+      }
+    };
+    submit.onclick=async ()=>{
+      const query=search.value.trim();
+      if (!query) return search.focus();
+      const request=++seq;
+      view.target=null;
+      choices.innerHTML="";
+      display.innerHTML=note(text("正在搜索…","Searching…"));
+      try {
+        const result=await app.action("foreign_etf_search",{query},12000);
+        if (!mounted() || request!==seq) return;
+        if (!result?.ok) throw Error();
+        const items=result.items.filter(r=>r.symbol!==symbol);
+        if (!items.length) {
+          display.innerHTML=note(text("未找到其他港美 ETF，请尝试完整代码。","No other HK/US ETFs found. Try a full ticker."));
+        } else {
+          display.innerHTML="";
+          choices.innerHTML=items.map((r,i)=>`<button data-choice="${i}"><b>${safe(r.symbol)}</b>${safe(r.name)}</button>`).join("");
+          choices.onclick=e=>{
+            const option=e.target.closest("[data-choice]");
+            if(option) compare(items[Number(option.dataset.choice)].symbol);
+          };
+        }
+      } catch {
+        if(mounted() && request===seq) display.innerHTML=note(text("搜索暂不可用，请检查富途连接后重试。","Check the Futu connection and try again."));
+      }
+      reportSize();
+    };
+    if(view.target && !state.busy) compare(view.target,view.refreshPeer===true);
+    else if(state.busy) display.innerHTML=note(text("正在刷新…","Refreshing…"));
+    else display.innerHTML=note(text("选择另一只港股或美股 ETF 对比前十大持仓，可以搜索尚未持有的基金。","Choose another HK or US ETF to compare top holdings. You do not need to own it."));
+    if(!state.busy) view.refreshPeer=false;
+  }
+  if (opposite) {
+    root.insertAdjacentHTML("beforeend",`<div data-match></div>${source()}`);
+    find("[data-fund-refresh]").onclick=()=>{view.refreshPeer=true;refresh();};
+    overlap();
+  } else {
+    const weight=fund.rows.reduce((sum,r)=>sum+r.weight,0);
+    root.insertAdjacentHTML("beforeend",`<div class="owner-title"><h4>${safe(fund.name)} · ${safe(symbol)}</h4>
+        <small>${text("持仓权重合计 ","Weight ")}${fund.rows.length?pct(weight,3):"—"} · ${text("行情日 ","Quote date ")}${safe(fund.quoteDate)}</small></div>
+      <div data-positions></div><div data-allocation></div>${source()}`);
+    positions();
+    allocation();
+  }
+  reportSize();
+};
+</script>

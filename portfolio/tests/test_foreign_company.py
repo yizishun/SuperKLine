@@ -37,7 +37,7 @@ class CompanyPageTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_other_markets_and_non_company_pages(self):
         for symbol, page in (("600000.XSHG", "overview"), ("000001.XSHE", "financials"),
                              ("../BAD.US", "valuation"), ("100.HSI", "overview"),
-                             (None, "overview"), ("TEST.US", "ownership")):
+                             (None, "overview"), ("TEST.US", "unknown")):
             self.assertFalse((await pages.fetch(symbol, page=page))["ok"])
         self.data.assert_not_called()
         self.profile.assert_not_called()
@@ -46,12 +46,53 @@ class CompanyPageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fund_manager_is_not_the_fund(self):
         self.data.return_value = snapshot("HK.03067", equity_valid=False)
-        for page in ("overview", "financials", "valuation"):
+        for page in ("overview", "financials", "valuation", "ownership", "related"):
             result = await pages.fetch("03067.HK", page=page)
             self.assertTrue(result["nonEquity"])
         self.profile.assert_not_called()
         self.reports.assert_not_called()
         self.history.assert_not_called()
+
+    async def test_stock_ownership_related_and_fund_routes_are_separate(self):
+        with patch.object(pages.foreign_ownership, "fetch", return_value={"top": [{"name": "Example"}]}) as own, \
+             patch.object(pages.foreign_related, "fetch", return_value={"rows": []}) as related:
+            self.assertFalse((await pages.fetch("TEST.US", page="classify"))["isFund"])
+            self.assertTrue((await pages.fetch("TEST.US", page="fund"))["notFund"])
+            own.assert_not_called()
+            related.assert_not_called()
+            r = await pages.fetch("TEST.US", page="ownership")
+            self.assertEqual(r["ownership"]["top"][0]["name"], "Example")
+            related.assert_not_called()
+            self.assertEqual((await pages.fetch("TEST.US", page="related"))["related"]["rows"], [])
+            own.assert_called_once_with("TEST.US")
+            related.assert_called_once_with("TEST.US")
+            related.side_effect = pages.FutuError("limit", 429)
+            r = await pages.fetch("OTHER.US", page="related")
+            self.assertEqual(r["quoteError"], "rate")
+            self.assertFalse(r["ok"])
+            self.data.side_effect = pages.FutuError("login", 401)
+            r = await pages.fetch("OTHER.US", page="ownership")
+            self.assertTrue(r["ok"])
+            self.assertFalse(r.get("needsLogin"))
+
+    async def test_fund_classification_is_light_and_comparisons_skip_extra_quotes(self):
+        self.data.return_value = snapshot("HK.03067", equity_valid=False, trust_valid=True)
+        with patch.object(pages.foreign_funds, "fetch", return_value={"rows": []}) as read, \
+             patch.object(pages.foreign_fund_quotes, "enrich", side_effect=lambda f: f) as quotes:
+            s = "03067.HK"
+            self.assertTrue((await pages.fetch(s, page="classify"))["isFund"])
+            read.assert_not_called()
+            self.assertTrue((await pages.fetch(s, page="fund"))["isFund"])
+            quotes.assert_not_called()
+            result = await pages.fetch(s, page="overview")
+            self.assertTrue(result["nonEquity"])
+            self.assertEqual(result["fund"]["quoteDate"], "2025-06-24")
+            quotes.assert_called_once()
+            read.assert_called_once_with(s)
+            self.profile.assert_not_called()
+            read.side_effect = ValueError()
+            restored = await pages.fetch(s, page="overview", refresh=True)
+            self.assertIn("fund", restored["stale"])
 
     async def test_laziness_currency_units_and_isolation(self):
         results = await asyncio.gather(*(pages.fetch("TEST.US", page="overview") for _ in range(4)))

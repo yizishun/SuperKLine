@@ -35,6 +35,7 @@ from futu_client import CALLBACK, FutuError, login
 import foreign_bars
 import foreign_book
 import foreign_company
+import foreign_funds
 import foreign_sector
 import company
 import etf
@@ -300,6 +301,13 @@ async def action(request):
         result = await foreign_sector.fetch(args.get("symbol"), page=args.get("page"),
                                             board=args.get("board"), refresh=args.get("refresh") is True)
         return JSONResponse({"structuredContent": result})
+    if name == "foreign_etf_search":
+        try:
+            funds = await asyncio.to_thread(foreign_funds.search, args.get("query"))
+            result = dict(ok=True, items=funds)
+        except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+            result = dict(ok=False, needsLogin=getattr(exc, "status", None) == 401)
+        return JSONResponse({"structuredContent": result})
     if name == "foreign_company":
         result = await foreign_company.fetch(args.get("symbol"), page=args.get("page"),
                                              refresh=args.get("refresh") is True)
@@ -360,7 +368,7 @@ async def upload(request):
 
 def application(host, root):
     views = "".join((BASE / file).read_text() for file in (
-        "etf.html", "overlap.html", "fundamentals.html", "ownership.html", "company.html", "market.html",
+        "etf.html", "overlap.html", "foreign_funds.html", "fundamentals.html", "ownership.html", "company.html", "market.html",
         "industry_chain.html", "sector.html", "foreign_sector.html",
     ))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)

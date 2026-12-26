@@ -168,6 +168,19 @@ def _read(kind, code, params):
         path, options = "snapshot", {"json": {"code_list": list(code)}}
     elif kind == "owner-plate":
         path, options = code + "/owner-plate", {"params": {}}
+    elif kind == "etf-search":
+        path, options = "search-quote", {"params": {"keyword": code, "page_size": 48}}
+    elif kind in ("etf-top", "etf-distribution"):
+        section = "top-holdings" if kind == "etf-top" else "investment-distribution"
+        path, options = code + "/etf/" + section, {"params": {}}
+    elif kind == "related-etf":
+        query = {"page_size": 100}
+        if "page_flag" in params:
+            flag = params["page_flag"]
+            if not isinstance(flag, str) or not 0 < len(flag.encode()) <= 20:
+                raise FutuError("无效的 ETF 分页参数。", 400)
+            query["page_flag"] = flag
+        path, options = code + "/related-etf", {"params": query}
     elif kind == "plate-list":
         path, options = kind, {"params": {"market": code, "plate_class": "INDUSTRY"}}
     elif kind == "plate-stock":
@@ -203,7 +216,7 @@ def _read(kind, code, params):
     if status != 0:
         raise FutuError("富途未能返回行情，请检查标的和可用额度后重试。")
     data = response.get("data")
-    if kind in ("history-kline", "plate-stock"):
+    if kind in ("history-kline", "plate-stock", "related-etf"):
         return {"data": data or {}, "pagination": response.get("pagination") or {}}
     if not isinstance(data, (list, dict)):
         raise FutuError("富途未返回有效行情。")
@@ -211,6 +224,9 @@ def _read(kind, code, params):
 
 
 def _allowed(kind, code):
+    if kind == "etf-search":
+        return (isinstance(code, str) and 1 <= len(code) <= 60 and code.isprintable()
+                and all(char.isalnum() or char in " .-&/" for char in code))
     if kind == "snapshots":
         return (isinstance(code, tuple) and 1 <= len(code) <= 400
                 and all(isinstance(c, str) and len(c) <= 28 and (_CODE.fullmatch(c) or _PLATE.fullmatch(c))

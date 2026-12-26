@@ -118,6 +118,24 @@ class FutuTests(unittest.TestCase):
             client.request("kline", code, ktype=2, autype=0, num=280)
             self.assertEqual(self.send.call_args.args[0], "/api/v1.0/quote/" + code + "/cur-kline")
 
+    def test_etf_endpoints_restrict_query_and_page_keys(self):
+        self.auth.finish(self.start()["state"][0], "test", "browser")
+        self.send.return_value = dict(ret_code=0, data={"items":[]}, pagination={"completed":True})
+        for kind, tail in (("etf-top","top-holdings"), ("etf-distribution","investment-distribution")):
+            client.request(kind, "HK.03067")
+            self.assertEqual(self.send.call_args.args[0], "/api/v1.0/quote/HK.03067/etf/" + tail)
+        client.request("etf-search", "恒生科技", ignored="ignored")
+        self.assertEqual(self.send.call_args.args[0], "/api/v1.0/quote/search-quote")
+        self.assertEqual(self.send.call_args.kwargs["params"], {"keyword":"恒生科技", "page_size":48})
+        result = client.request("related-etf", "US.BIDU", page_flag="100", ignored="ignored")
+        self.assertTrue(result["pagination"]["completed"])
+        self.assertEqual(self.send.call_args.args[0], "/api/v1.0/quote/US.BIDU/related-etf")
+        self.assertEqual(self.send.call_args.kwargs["params"], {"page_flag":"100","page_size":100})
+        with self.assertRaises(client.FutuError):
+            client.request("etf-search", "x"*100)
+        with self.assertRaises(client.FutuError):
+            client.request("related-etf", "US.BIDU", page_flag="x"*21)
+
     def test_expired_access_retries_only_once(self):
         self.auth.finish(self.start()["state"][0], "test", "browser")
         self.send.side_effect = [client.FutuError("expired", 401),

@@ -9,13 +9,18 @@ from http.client import HTTPException
 
 import foreign_book
 import foreign_financials
+import foreign_fund_quotes
+import foreign_funds
+import foreign_ownership
 import foreign_profile
+import foreign_related
 import foreign_valuation
 from futu_client import FutuError, market_code, request
 
 _CACHE = OrderedDict()
 _INFLIGHT = {}
-_TTL = {"caps": 900, "profile": 21600, "reports": 21600, "history": 900}
+_TTL = {"caps": 900, "profile": 21600, "reports": 21600, "history": 900,
+        "ownership": 21600, "related": 3600, "fund": 3600}
 _ERRORS = (OSError, HTTPException, EOFError, zlib.error, ValueError, KeyError,
            TypeError, AttributeError, IndexError, OverflowError)
 
@@ -26,6 +31,13 @@ def _snapshot(symbol):
     doc = request("snapshot", code)
     row = foreign_book._one(doc.get("snapshot_list"), code)
     if row.get("equity_valid") is False:
+        if row.get("trust_valid") is True:
+            zone = foreign_book._MARKETS[code.partition(".")[0]][0]
+            day = foreign_book._stamp(row["update_time"], datetime.now(zone)).date().isoformat()
+            if row.get("data_date") != day:
+                raise ValueError("Mismatched fund date")
+            name = row.get("sc_name") or row.get("name")
+            return dict(equity=False, fund=True, date=day, name=name if isinstance(name, str) else symbol)
         return {"equity": False}
     if row.get("equity_valid") is not True:
         raise ValueError("No equity classification")
@@ -65,6 +77,8 @@ async def _read(symbol, key, loader, refresh, result):
     except _ERRORS as exc:
         if isinstance(exc, FutuError) and exc.status == 401:
             result["needsLogin"] = True
+        elif isinstance(exc, FutuError) and exc.status in (403, 429):
+            result["quoteError"] = "denied" if exc.status == 403 else "rate"
         if saved and time.monotonic() - saved[0] < 86400:
             result["stale"].append(key)
             return saved[1]
@@ -78,7 +92,8 @@ async def _read(symbol, key, loader, refresh, result):
 
 
 async def fetch(symbol, *, page, refresh=False):
-    if not isinstance(symbol, str) or page not in ("overview", "financials", "valuation"):
+    if not isinstance(symbol, str) or page not in ("overview", "financials", "valuation",
+                                                 "ownership", "related", "classify", "fund"):
         return {"ok": False}
     try:
         market_code(symbol)
@@ -91,6 +106,19 @@ async def fetch(symbol, *, page, refresh=False):
 
     # Don't interpret a fund manager's issuer record as the fund's own financials.
     caps = await read("caps", _snapshot)
+    if page == "classify":
+        return dict(result, ok=bool(caps), isFund=bool(caps and caps.get("fund")))
+    if caps and caps.get("fund"):
+        disclosure = await read("fund", foreign_funds.fetch)
+        result.update(nonEquity=True, isFund=True)
+        if disclosure:
+            fund = dict(disclosure, name=caps["name"], quoteDate=caps["date"])
+            # Comparisons use only reported weights. Request constituent quotes
+            # for the open fund, never for the other side of the comparison.
+            result["fund"] = fund if page == "fund" else await asyncio.to_thread(foreign_fund_quotes.enrich, fund)
+        return result
+    if page == "fund":
+        return dict(result, ok=False, notFund=bool(caps))
     if caps and not caps["equity"]:
         return dict(ok=True, symbol=symbol, page=page, nonEquity=True)
     if page == "overview":
@@ -100,6 +128,17 @@ async def fetch(symbol, *, page, refresh=False):
         if caps:
             result["caps"] = caps
         result["ok"] = bool(profile or caps)
+    elif page in ("ownership", "related"):
+        loader = foreign_ownership.fetch if page == "ownership" else foreign_related.fetch
+        details = await read(page, loader)
+        if details:
+            result[page] = details
+        result["ok"] = bool(details)
+        for key in ("failed", "stale"):
+            result[key] = [part for part in result[key] if part != "caps"]
+        if page == "ownership" or details:
+            result.pop("needsLogin", None)
+            result.pop("quoteError", None)
     elif page == "financials":
         # Reports are independent of quote entitlements and denominated in
         # the reporting currency, even for depositary receipts.

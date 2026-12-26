@@ -32,6 +32,10 @@
     .owner-table [data-related] td { padding-block:5px; }
   }
   .owner-table [data-related] { cursor:pointer; }
+  .owner-table .owner-detail { display:block; margin-top:2px; width:auto; }
+  .issuer .owner-summary { display:flex; gap:6px 22px; flex-wrap:wrap; margin:12px 0; }
+  .issuer .owner-summary strong { margin-left:6px; }
+  .issuer .related-head select { color:var(--text); background:var(--bg); border:1px solid var(--border); padding:5px; font:inherit; border-radius:4px; }
   .issuer .related-footer { display:flex; align-items:center; gap:9px; margin-top:10px; }
   .issuer .related-footer small { margin-right:auto; }
   .issuer .related-footer button { padding:4px 8px; font-size:11px; }
@@ -63,7 +67,7 @@ window.portfolioOwnership = (root,s,data,openFund) => {
     const color = v>0 ? "var(--up)" : v<0 ? "var(--down)" : "inherit";
     return `<span style="color:${color}">${v>0?"+":""}${format(v)}</span>`;
   };
-  const share = v => v==null ? "—" : `<span class="owner-share"><i style="width:${v}%"></i></span>${pct(v)}`;
+  const share = v => v==null ? "—" : `<span class="owner-share"><i style="width:${Math.min(100,Math.abs(v))}%"></i></span>${pct(v)}`;
   const source = date => `<div class="issuer-source"><span>${text("来源 · 东方财富","Source · Eastmoney")}</span>
     <span>${date ? text("报告期末 ","Period end ")+date : ""}</span></div>`;
   const toggle = (key,label,active) => `<button class="security-nav-tab${active?" active":""}" data-group="${key}" aria-pressed="${active}">${label}</button>`;
@@ -112,33 +116,95 @@ window.portfolioOwnership = (root,s,data,openFund) => {
     };
   }
 
-  function related({rows,date}) {
+  function foreignOwnership(o) {
+    const state = s.pages.ownership;
+    const inst = o.institutions;
+    const showInst = inst && (state.institutions || !o.top.length);
+    const rows = showInst ? inst.top : o.top;
+    const hk = s.symbol.endsWith(".HK");
+    const title = text("主要股东及董事权益","Major shareholders and directors");
+    const institutional = text("机构持仓","Institutions");
+    const controls = inst && o.top.length ? toggle("holders",title,!showInst)+toggle("institutions",institutional,!!showInst) :
+      `<h4>${showInst ? institutional : title}</h4>`;
+    const summary = showInst ? [[text("机构数","Institutions"),inst.count.toLocaleString("en-US")],
+      [text("合计持有","Total held"),quantity(inst.shares)],[text("持有比例","Ownership"),pct(inst.ratio)]] : [];
+    const headings = showInst ? [text("机构名称","Institution"),text("持有数量","Units held"),text("占比","Share"),text("变动数量","Change")] :
+      [text("披露人","Holder"),text("股份类别","Class"),text("持股数","Shares"),text("披露占比","Reported share")];
+    const labels = {"股东":"Shareholder","董事":"Director","普通股":"Common","个人":"Individual","A类股份":"Class A","B类股份":"Class B"};
+    const label = value=>escapeHtml(text(value,labels[value]||value)||"—");
+    const body = rows.map((r,i)=>{
+      const details = [r.type,r.identity].filter(Boolean).map(label).join(" · ");
+      const name = `<div class="owner-name"><small>${i+1}</small><div>${escapeHtml(r.name)}${details?`<small class="owner-detail">${details}</small>`:""}</div></div>`;
+      const cells = showInst ? [name,quantity(r.shares),share(r.ratio),change(r.change,quantity)] :
+        [name,label(r.shareType),quantity(r.shares),share(r.ratio)];
+      return `<tr>${cells.map(cell=>`<td>${cell}</td>`).join("")}</tr>`;
+    }).join("");
+    const note = showInst ? text("按披露数量列出最多 10 家机构。存托凭证与普通股的计量单位可能不同，请勿与股东权益表相加。",
+      "Up to 10 institutions by units held. Depositary receipts and ordinary shares may use different units. Do not add to the shareholder table.") :
+      text("按披露股数列出最多 10 条权益记录。同一股份可能计入多人的权益，比例不能相加，也不代表投票权。",
+        "Up to 10 disclosed interests by shares held. Interests may overlap. Percentages do not represent voting rights.");
+    host.innerHTML = `<div class="owner-title"><div class="segment-switch">${controls}</div>
+      <small>${text("截至 ","As of ")}${escapeHtml(showInst?inst.date:o.date)}</small></div>`+
+      (showInst ? `<div class="owner-summary">${summary.map(([k,v])=>`<span>${k}<strong>${v}</strong></span>`).join("")}</div>` : "")+
+      `<div class="owner-scroll"><table class="company-data-table owner-table"><thead><tr>${headings.map(h=>`<th>${h}</th>`).join("")}</tr></thead>
+        <tbody>${body}</tbody></table></div><small class="owner-note">${note}</small>
+        <div class="issuer-source"><span>${text("来源 · 东方财富，披露数据可能滞后","Source · Eastmoney. Disclosures may lag.")}</span>
+        ${hk&&o.noticeDate ? text("公告日 ","Published ")+escapeHtml(o.noticeDate) : ""}</div>`;
+    for (const b of host.querySelectorAll("[data-group]")) b.onclick=()=>{
+      state.institutions=b.dataset.group==="institutions";
+      foreignOwnership(o);
+      host.querySelector(".segment-switch .active").focus({preventScroll:true});
+      reportSize();
+    };
+  }
+
+  function related({rows,date,partial,excluded}) {
+    const global = s.foreign;
+    const credit = global ? `<div class="issuer-source"><span>${text("来源 · 富途 · 未提供持仓披露日","Source · Futu · No disclosure date supplied")}</span>
+      <span>${excluded ? text(`另有 ${excluded} 只其他市场 ETF 未列出`,`${excluded} ETFs on other markets omitted`) : ""}</span></div>` : source(date);
+    const incomplete = partial ? `<div class="issuer-notice" role="status">${text("仅显示部分结果，搜索和排序限已加载的 ETF。","Partial results. Search and sorting apply to loaded ETFs only.")}</div>` : "";
     if (!rows.length) {
-      host.innerHTML = empty(text("本期公开持股明细中未找到关联 ETF","No related ETFs in available disclosures"))+source(date);
+      host.innerHTML = incomplete+empty(global ? text("暂无沪深、港美上市 ETF 的持仓记录","No available records for these exchanges") :
+        text("本期公开持股明细中未找到关联 ETF","No related ETFs in available disclosures"))+credit;
       return;
     }
     const {options,held} = s.pages.related;
     const isHeld = row => held?.has(row.symbol);
     const heldCount = rows.filter(isHeld).length;
     if (!heldCount) options.onlyHeld = false;
-    host.innerHTML = `<div class="related-head"><div class="segment-switch"></div><small>${text("报告期末 ","Period end ")}${date}</small>
+    const venue = symbol=>symbol.endsWith(".HK")?"HK":symbol.endsWith(".US")?"US":"CN";
+    const markets = {HK:text("港股","HK"),US:text("美股","US"),CN:text("沪深","CN")};
+    const filter = global ? `<select aria-label="${text("ETF 上市市场","Listing market")}"><option value="">${text("全部市场","All markets")}</option>
+      ${Object.keys(markets).filter(k=>rows.some(r=>venue(r.symbol)===k)).map(k=>`<option value="${k}">${markets[k]}</option>`).join("")}</select>` :
+      `<small>${text("报告期末 ","Period end ")}${date}</small>`;
+    const note = global ? text("权重采用富途返回的原值。杠杆产品可能超过 100%，不同柜台分别列出。未列出不代表未持有。",
+      "Provider weights can exceed 100% for leveraged funds. Listings are shown separately. Disclosures may be incomplete.") :
+      text("权重为该股票占 ETF 净值的比例。仅含本期已披露的持股，未列出不代表未持有。","Weight is the stock’s share of ETF NAV. Disclosures may omit positions.");
+    host.innerHTML = incomplete+`<div class="related-head"><div class="segment-switch"></div>${filter}
       <input type="search" aria-label="${text("搜索 ETF","Search ETFs")}" placeholder="${text("搜索 ETF 名称或代码","ETF name or code")}"></div>
       <div data-list></div>
-      <small class="owner-note">${text("权重为该股票占 ETF 净值的比例。仅含本期已披露的持股，未列出不代表未持有。","Weight is the stock’s share of ETF NAV. Disclosures may omit positions.")}</small>`+
-      (held ? "" : empty(text("本地持仓暂不可用","Local holdings unavailable")))+source("");
+      <small class="owner-note">${note}</small>`+
+      (held ? "" : empty(text("本地持仓暂不可用","Local holdings unavailable")))+credit;
     const search = host.querySelector("input");
     search.value = options.q;
     const list = host.querySelector("[data-list]");
     const tabs = host.querySelector(".segment-switch");
-    const labels = {weight:text("净值权重","NAV weight"),shares:text("持股数","Shares"),value:text("持股市值","Value")};
+    const labels = global ? {weight:text("股票在 ETF 中的权重","Weight in ETF")} :
+      {weight:text("净值权重","NAV weight"),shares:text("持股数","Shares"),value:text("持股市值","Value")};
+    const listing = host.querySelector("select");
+    if (listing) {
+      listing.value = options.market || "";
+      if (listing.selectedIndex<0) options.market = listing.value = "";
+      listing.onchange = ()=>{options.market=listing.value; options.page=0; draw();};
+    }
     const size = 10;
     function draw() {
       tabs.innerHTML = toggle("all",text("全部","All")+" "+rows.length,!options.onlyHeld)+
         (held ? toggle("held",text("已持有","Held")+" "+heldCount,options.onlyHeld) : "");
       const query = options.q.trim().toUpperCase();
       const key = options.sort;
-      const matches = rows.filter(r=>(!options.onlyHeld || isHeld(r)) &&
-        (r.name.toUpperCase().includes(query) || r.symbol.slice(0,6).includes(query)));
+      const matches = rows.filter(r=>(!options.onlyHeld || isHeld(r)) && (!options.market || options.market===venue(r.symbol)) &&
+        (r.name.toUpperCase().includes(query) || r.symbol.slice(0,r.symbol.lastIndexOf(".")).includes(query) || r.symbol===query));
       matches.sort((a,b)=>{
         if ((a[key]==null)!==(b[key]==null)) return a[key]==null ? 1 : -1;
         return (options.desc ? b[key]-a[key] : a[key]-b[key]) || a.symbol.localeCompare(b.symbol);
@@ -151,8 +217,8 @@ window.portfolioOwnership = (root,s,data,openFund) => {
         return `<th aria-sort="${!selected?"none":options.desc?"descending":"ascending"}"><button data-order="${k}" class="${selected?"active":""}">${labels[k]}${selected?(options.desc?" ↓":" ↑"):""}</button></th>`;
       }).join("");
       const entries = matches.slice(start,start+size).map(r=>`<tr data-related="${r.symbol}">
-        <td><button>${escapeHtml(r.name)}</button><small class="fund-code">${r.symbol.slice(0,6)}${isHeld(r)?`<span class="held">${text("已持有","Held")}</span>`:""}</small></td>
-        <td>${share(r.weight)}</td><td>${quantity(r.shares)}</td><td>${amount(r.value)}</td></tr>`).join("");
+        <td><button>${escapeHtml(r.name)}</button><small class="fund-code">${global?escapeHtml(r.symbol):r.symbol.slice(0,6)}${isHeld(r)?`<span class="held">${text("已持有","Held")}</span>`:""}</small></td>
+        <td>${share(r.weight)}</td>${global?"":`<td>${quantity(r.shares)}</td><td>${amount(r.value)}</td>`}</tr>`).join("");
       list.innerHTML = matches.length ? `<div class="owner-scroll"><table class="company-data-table owner-table">
         <thead><tr><th>${text("基金名称","Fund")}</th>${heads}</tr></thead><tbody>${entries}</tbody></table></div>
         <div class="related-footer"><small>${text("共 ","")}${matches.length}${text(" 只"," ETFs")}</small>
@@ -188,7 +254,8 @@ window.portfolioOwnership = (root,s,data,openFund) => {
     draw();
   }
 
-  if (data.ownership) ownership(data.ownership);
+  if (data.ownership && s.foreign) foreignOwnership(data.ownership);
+  else if (data.ownership) ownership(data.ownership);
   else related(data.related);
 };
 </script>
