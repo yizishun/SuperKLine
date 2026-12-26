@@ -35,6 +35,9 @@ import market_breadth
 import market_indices
 import overview
 import performance
+import sector
+import sector_tags
+import sector_trend
 
 opening_broker = ContextVar("opening_broker", default=DEFAULT_BROKER)
 
@@ -198,6 +201,19 @@ async def action(request):
         except etf.FEED_ERRORS:
             result = {"ok": False}
         return JSONResponse({"structuredContent": result})
+    if name in {"sector_overview", "sector_peers", "sector_trend", "sector_tags"}:
+        symbol = args.get("symbol")
+        refresh = args.get("refresh") is True
+        try:
+            if name == "sector_trend":
+                result = await sector_trend.snapshot(symbol, args.get("board"), refresh=refresh)
+            elif name == "sector_tags":
+                result = await sector_tags.fetch(symbol, refresh=refresh)
+            else:
+                result = await sector.fetch(symbol, refresh=refresh, page=name.removeprefix("sector_"))
+        except etf.FEED_ERRORS:
+            result = {"ok": False}
+        return JSONResponse({"structuredContent": result})
     if name in {"company_overview", "company_financials", "company_valuation", "company_ownership", "company_related"}:
         result = await company.fetch(args.get("symbol"), refresh=args.get("refresh") is True,
                                      page=name.removeprefix("company_"))
@@ -254,7 +270,7 @@ async def upload(request):
 
 def application(host, root):
     views = "".join((BASE / file).read_text() for file in (
-        "etf.html", "overlap.html", "fundamentals.html", "ownership.html", "company.html", "market.html",
+        "etf.html", "overlap.html", "fundamentals.html", "ownership.html", "company.html", "market.html", "sector.html",
     ))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text().replace("<!-- portfolio-analysis -->", (BASE / "analysis.html").read_text(), 1)

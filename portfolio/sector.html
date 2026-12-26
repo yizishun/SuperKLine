@@ -1,0 +1,445 @@
+<style>
+  #viewContent:has(#sectorWorkspacePanel:not([hidden]) .sector-local) .workspace-bar { position:relative; }
+  .sector-local { container-type:inline-size; font-variant-numeric:tabular-nums; }
+  .sector-local .s-line { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
+  .sector-local .s-push { margin-left:auto; }
+  .sector-local .s-muted { color:var(--text-soft); font-size:11px; line-height:1.6; }
+  .sector-local .s-up { color:var(--up); }
+  .sector-local .s-down { color:var(--down); }
+  .sector-local .s-warn { font-size:11px; color:var(--warn); margin:6px 0; }
+  .sector-local .s-empty { padding:30px 0; text-align:center; color:var(--text-soft); }
+  .sector-local .s-name { font-size:16px; }
+  .sector-local button.s-text { font:inherit; color:inherit; background:none; border:0; padding:0; cursor:pointer; }
+  .sector-local button.s-text:hover, .sector-local .s-text[aria-expanded=true] { color:var(--accent); }
+  .sector-local .s-tags { margin:6px 0; line-height:1.6; }
+  .sector-local .s-tags button { border-bottom:1px dotted var(--text-soft); }
+  .sector-local .s-reason { background:var(--bg-soft); padding:6px 9px; overflow-wrap:anywhere; }
+  .sector-local .issuer-facts { grid-template-columns:repeat(6,minmax(0,1fr)); margin:12px 0; }
+  .sector-local dd { font-size:14px; }
+  .sector-local .s-bar { display:flex; gap:2px; flex:1 1 76px; height:6px; }
+  .sector-local .s-bar i { background:currentColor; }
+  .sector-local .s-chart { margin-top:14px; padding-top:10px; border-top:1px solid var(--border); }
+  .sector-local .s-legend { margin:10px 0 4px; }
+  .sector-local .s-legend i { display:inline-block; width:14px; height:3px; margin:0 5px 3px 0; }
+  .sector-local .s-plot { height:clamp(190px,31cqw,315px); margin:6px 0; cursor:crosshair; touch-action:pan-y; }
+  .sector-local .s-plot svg { display:block; width:100%; height:100%; }
+  .sector-local .s-pan { display:none; }
+  @container (max-width:860px) { .sector-local .s-pan { display:inline; } }
+  .sector-local .s-filter { flex:1 1 116px; max-width:208px; min-width:0; color:var(--text); font:inherit; padding:6px 8px;
+    background:var(--bg); border:1px solid var(--border); border-radius:5px; }
+  .sector-local .s-search { margin:8px 0; }
+  .sector-local .s-scroll { max-height:clamp(280px,58vh,690px); overflow:auto; scrollbar-width:thin; scrollbar-color:var(--border) transparent; }
+  .sector-local table { width:100%; border-collapse:separate; border-spacing:0; white-space:nowrap; text-align:right; }
+  .sector-local :is(td,th) { padding:7px 8px; border-bottom:1px solid var(--border); }
+  .sector-local :is(td,th):first-child { position:sticky; left:0; text-align:left; background:var(--bg); box-shadow:1px 0 var(--border); }
+  .sector-local thead { position:sticky; top:0; z-index:1; }
+  .sector-local thead th { color:var(--text-soft); font-weight:500; font-size:11px; }
+  .sector-local thead :is(th,th:first-child), .sector-local tbody tr:hover td { background:var(--bg-soft); }
+  .sector-local th[aria-sort]:not([aria-sort=none]) { color:var(--accent); }
+  .sector-local .s-current td { background:color-mix(in srgb,var(--accent) 9%,var(--bg)); font-weight:600; }
+  .sector-local .s-current td:first-child { color:var(--accent); box-shadow:inset 2px 0 var(--accent),1px 0 var(--border); }
+  .sector-local .s-code { margin-left:6px; color:var(--text-soft); font-size:10px; font-weight:400; }
+  .sector-local [data-peer] { cursor:pointer; }
+  .sector-local tbody tr:hover button { color:var(--accent); }
+  @container (max-width:780px) {
+    .sector-local .issuer-facts { grid-template-columns:repeat(3,minmax(0,1fr)); }
+    .sector-local .issuer-facts div { padding-block:7px; }
+    .sector-local .s-code { display:block; margin-left:0; }
+    .sector-local :is(td,th) { padding:6px; }
+  }
+  @container (max-width:460px) {
+    .sector-local .s-line { gap:5px 8px; }
+    .sector-local .s-search .s-push { margin-left:0; }
+    .sector-local .s-name { font-size:14px; }
+    .sector-local dd { font-size:12px; }
+    .sector-local .s-legend { font-size:11px; }
+    .sector-local .s-legend i { width:9px; }
+    .sector-local .market-segment { padding-inline:6px; }
+    .sector-local .s-bar { flex-basis:100%; }
+  }
+</style>
+<script>
+window.portfolioSector = (() => {
+  let current, returning;
+  const supports = symbol => /^((60|68)\d{4}\.XSHG|(00|30)\d{4}\.XSHE)$/.test(symbol);
+  const get = selector => current.panel.querySelector(selector);
+  const tr = (zh,en) => current.language==="en" ? en : zh;
+  const safe = value => escapeHtml(String(value || "—"));
+  const valid = Number.isFinite;
+  const num = (n,digits=2) => valid(n) ? n.toLocaleString("en-US",{minimumFractionDigits:digits,maximumFractionDigits:digits}) : "—";
+  const pct = (n,signed=true) => {
+    if (!valid(n)) return "—";
+    const sign=signed && n>0 ? "+" : "";
+    if (n!==0 && Math.abs(n)<.0005) return (n<0?"−":sign)+"＜0.001%";
+    return sign+num(n,n!==0 && Math.abs(n)<.005?3:2)+"%";
+  };
+  const tone = n => n>0?"s-up":n<0?"s-down":"";
+  const amount = n => valid(n) ? tr(num(n/1e8)+" 亿",num(n/1e9)+"B") : "—";
+  const empty = msg => `<div class="s-empty" role="status">${msg}</div>`;
+  const warn = msg => `<div class="s-warn" role="status">${msg}</div>`;
+  const at = data => safe(data.date)+(data.time?" "+safe(data.time):"");
+  const cacheNote = () => warn(tr("部分数据沿用缓存，请留意日期。","Some data is cached. Check the dates."));
+  const data = () => current.pages[current.page].data || current.pages.overview.data || current.pages.peers.data;
+  function relative(row,industry) {
+    if (!valid(row?.change) || !valid(industry)) return "";
+    const gap=row.change-industry;
+    const result=Math.abs(gap)<.005 ? tr("与行业基本持平","In line with industry") :
+      (gap>0?tr("跑赢行业","Ahead of industry by"):tr("跑输行业","Behind industry by")) +
+      ` <b class="${tone(gap)}">${num(Math.abs(gap))}</b> ${tr("个百分点","pp")}`;
+    return `<span>${safe(row.name)} <b class="${tone(row.change)}">${pct(row.change)}</b></span><span>${result}</span>`;
+  }
+  function labels() {
+    const {tags,concept} = current;
+    const item=tags.data?.concepts?.[concept];
+    if (tags.error && !tags.data) return warn(tr("细分行业与概念暂不可用。","Classification and themes unavailable."));
+    if (!tags.data) return "";
+    const {path,concepts,stale}=tags.data;
+    const line=path?.length ? `<div class="s-line s-tags"><span class="s-muted">${tr("细分行业","Classification")}</span>${path.map(safe).join("  ›  ")}</div>` : "";
+    const names=(concepts || []).map(({name,reason},i)=>reason?
+      `<button class="s-text" data-concept="${i}" aria-expanded="${i===concept}">${safe(name)}</button>` : `<span>${safe(name)}</span>`);
+    return line + (names.length ? `<div class="s-line s-tags"><span class="s-muted">${tr("相关概念","Themes")}</span>${names.join("")}</div>` : "") +
+      (item?.reason ? `<div class="s-reason s-muted">${safe(item.reason)}</div>` : "") + (stale || tags.error?cacheNote():"");
+  }
+  function overview(d) {
+    const a=d.summary;
+    const company=d.rows.find(r=>r.symbol===d.symbol);
+    const facts=[
+      [tr("涨幅排名","Daily rank"),a.rank?`${a.rank} / ${a.rankCount}`:"—"],
+      [tr("上市公司","Companies"),num(a.count,0)+tr(" 家","")],
+      [tr("总市值","Market cap"),amount(a.cap)],
+      [tr("成交额","Turnover"),amount(a.amount)],
+      [tr("市盈率中位数","Median P/E"),num(a.pe)],
+      [tr("市净率中位数","Median P/B"),num(a.pb)],
+    ];
+    const breadth=[[a.up,"var(--up)"],[a.flat,"var(--border)"],[a.down,"var(--down)"]];
+    return `<div class="issuer-title"><div class="s-line"><h3>${safe(d.industry)}</h3>
+        <b class="s-name ${tone(a.change)}">${pct(a.change)}</b>
+        <span class="s-muted">${tr("当日等权涨跌","Equal-weight daily change")}</span></div>
+        <span class="s-muted">${at(d)}</span></div>
+      <div class="s-line">${relative(company,a.change)}</div>
+      <div data-labels>${labels()}</div>
+      <dl class="issuer-facts">${facts.map(([k,v])=>`<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>
+      <div class="s-line"><span class="s-up">${tr("上涨","Up")} ${a.up}</span><span class="s-muted">${tr("平盘","Flat")} ${a.flat}</span>
+        <span class="s-down">${tr("下跌","Down")} ${a.down}</span>${a.missing?`<span class="s-muted">${tr("缺数据","Missing")} ${a.missing}</span>`:""}
+        <div class="s-bar">${breadth.map(([n,c])=>n?`<i style="flex:${n};color:${c}"></i>`:"").join("")}</div></div>
+      <section class="s-chart"></section>`;
+  }
+
+  const periods = {"1m":["近1月","1M"],"3m":["近3月","3M"],"6m":["近6月","6M"],"1y":["近1年","1Y"]};
+  function trend() {
+    const box=get(".s-chart");
+    if (!box) return;
+    observer?.disconnect();
+    const {series,period}=current;
+    const ranges=series.data?.ranges;
+    const segment=ranges?.[period];
+    const points=segment?.points;
+    const options=Object.entries(periods).map(([key,label])=>
+      `<button class="market-segment${period===key?" active":""}" aria-pressed="${period===key}" data-period="${key}">${tr(...label)}</button>`).join("");
+    box.innerHTML=`<div class="s-line"><h4>${tr("累计涨跌幅","Cumulative change")}</h4>
+      <div class="market-segmented s-push" role="group">${options}</div></div>`;
+    if (!points?.length) {
+      const msg=!series.data ? (series.busy || current.pages.overview.busy ?
+        tr("正在对齐个股、行业与沪深 300 的交易日…","Aligning trading sessions…") :
+        tr("暂无可比走势，可稍后刷新。","No comparable history. Try refreshing later.")) :
+        tr("该区间的共同交易日不足，请选择更短的周期。","Insufficient shared history. Try a shorter range.");
+      box.insertAdjacentHTML("beforeend",empty(msg));
+      return;
+    }
+    const number=segment.minCount===segment.maxCount ? segment.minCount : segment.minCount+"–"+segment.maxCount;
+    const note=tr(`各线从 0% 起算。个股和行业按日涨跌幅复合计算，行业每日等权，含本股（${number} 家）。沪深 300 按收盘点位计算。`,
+      `Daily changes compounded from 0%. Industry equally weights ${number} stocks daily, including this stock. CSI 300 uses closing levels.`);
+    box.insertAdjacentHTML("beforeend",`<div class="s-legend s-line"></div>
+      <div tabindex="0" class="s-plot" role="group" aria-label="${tr("累计涨跌幅，左右方向键查看每日数据","Cumulative change. Use arrows to inspect each day.")}"></div>
+      <div class="s-muted">${segment.partial?tr("可比期不足一月。","Less than a full month. "):""}${note}</div>
+      ${series.error || series.data.stale?cacheNote():""}`);
+    const plot=get(".s-plot");
+    if (observer) observer.observe(plot);
+    else draw();
+  }
+  function draw() {
+    const plot=current && get(".s-plot");
+    if (!plot) return;
+    const points=current.series.data.ranges[current.period].points;
+    const d=data();
+    const series=[
+      ["stock",d.rows.find(r=>r.symbol===d.symbol)?.name || current.name,"var(--accent)"],
+      ["industry",d.industry+tr("等权"," EW"),"#498adb"],
+      ["benchmark",tr("沪深 300","CSI 300"),"#18a28c"],
+    ];
+    const w=plot.clientWidth || 680,h=plot.clientHeight || 240;
+    const values=points.flatMap(p=>series.map(([key])=>p[key]));
+    const min=Math.min(...values), max=Math.max(...values);
+    const step=(max-min || 1)/4, magnitude=10**Math.floor(Math.log10(step));
+    const unit=[1,1.5,2,2.5,3,4,5,6,8,10].find(v=>v*magnitude>=step)*magnitude;
+    const low=Math.floor(min/unit), high=Math.max(low+1,Math.ceil(max/unit));
+    const left=48,right=w-5,top=11,bottom=h-24;
+    const x=i=>left+(right-left)*i/(points.length-1);
+    const y=n=>top+(bottom-top)*(high-n/unit)/(high-low);
+    let grid="";
+    for (let tick=low;tick<=high;tick++) {
+      const value=tick*unit;
+      grid+=`<path d="M${left} ${y(value)}H${right}" stroke="${tick?"var(--border)":"var(--text-soft)"}" ${tick?"":'stroke-dasharray="4 3"'}/>
+        <text x="${left-6}" y="${y(value)+3}" text-anchor="end">${+value.toFixed(2)}%</text>`;
+    }
+    const times=Math.min(points.length,w<440?2:w<640?3:5);
+    for (let i=0;i<times;i++) {
+      const index=Math.round(i*(points.length-1)/(times-1));
+      grid+=`<text x="${x(index)}" y="${h-4}" text-anchor="${i===0?"start":i===times-1?"end":"middle"}">${safe(points[index].date)}</text>`;
+    }
+    const paths=series.map(([key,,color],i)=>`<polyline fill="none" stroke="${color}" stroke-linejoin="round" stroke-width="${i===0?2:1.6}"
+      points="${points.map((p,j)=>x(j).toFixed(1)+","+y(p[key]).toFixed(1)).join(" ")}"/>`).reverse().join("");
+    plot.innerHTML=`<svg viewBox="0 0 ${w} ${h}" fill="var(--text-soft)" font-size="10.5" aria-hidden="true">${grid}${paths}<g></g></svg>`;
+    let index;
+    function show(i) {
+      i=Math.max(0,Math.min(points.length-1,i));
+      if (index===i) return;
+      const p=points[index=i];
+      get(".s-legend").innerHTML=series.map(([key,name,color])=>
+        `<span><i style="background:${color}"></i>${safe(name)} <b>${pct(p[key])}</b></span>`).join("")+
+        `<time class="s-push s-muted">${safe(p.date)}</time>`;
+      plot.querySelector("g").innerHTML=(i===points.length-1?"":`<path d="M${x(i)} ${top}V${bottom}" stroke="var(--text-soft)" stroke-dasharray="3 3"/>`)+
+        series.map(([key,,color])=>`<circle cx="${x(i)}" cy="${y(p[key])}" r="3.5" fill="${color}" stroke="var(--bg)"/>`).join("");
+    }
+    plot.onpointermove=plot.onpointerdown=e=>show(Math.round((e.clientX-plot.getBoundingClientRect().left-left)/(right-left)*(points.length-1)));
+    plot.onpointerleave=plot.onblur=()=>show(points.length-1);
+    plot.onkeydown=e=>{
+      if (!["ArrowRight","ArrowLeft","Home","End"].includes(e.key)) return;
+      e.preventDefault();
+      show(e.key==="Home"?0:e.key==="End"?points.length-1:index+(e.key==="ArrowRight"?1:-1));
+    };
+    show(points.length-1);
+  }
+  const observer = typeof ResizeObserver==="undefined" ? null : new ResizeObserver(draw);
+
+
+  function columns() {
+    return [
+      ["name",tr("公司","Company")],["cap",tr("总市值","Mkt cap")],["close",tr("最新价","Price")],
+      ["change",tr("当日涨跌","Day")],["yearChange",tr("近一年","1Y")],["pe",tr("市盈率","P/E")],
+      ["pb",tr("市净率","P/B")],["revenueYoY",tr("营收同比","Revenue YoY")],
+      ["profitYoY",tr("归母净利同比","Profit YoY")],["margin",tr("毛利率","Gross margin")],["roe",tr("加权 ROE","Wtd. ROE")],
+    ];
+  }
+  function peers(d) {
+    return `<div class="issuer-title"><div class="s-line"><h3>${safe(d.industry)}</h3><span class="s-muted">${d.summary.count} ${tr("家上市公司","companies")}</span></div>
+        <span class="s-muted">${at(d)}</span></div>
+      <div class="s-line s-search"><input type="search" class="s-filter" placeholder="${tr("搜索同行名称或代码","Find name or ticker")}" aria-label="${tr("搜索同行","Search peers")}">
+        <span class="s-muted" data-result></span>
+        <span class="s-muted s-push">${tr("本股置顶 · 点表头排序，点公司看 K 线","Pinned stock · Select header to sort, company to chart")}<span class="s-pan">${tr(" · 左右滑动查看更多"," · Scroll for more")}</span></span></div>
+      <div class="s-scroll"><table><thead></thead><tbody></tbody></table></div>`;
+  }
+  function table() {
+    const {sort,desc,query}=current;
+    const {rows,symbol}=data();
+    const headers=columns();
+    const pin=rows.find(row=>row.symbol===symbol);
+    const keyword=query.trim().toLowerCase();
+    const results=rows.filter(r=>r!==pin && (!keyword || r.name.toLowerCase().includes(keyword) || r.symbol.startsWith(keyword)));
+    results.sort((a,b)=>{
+      if (sort==="name") return a.name.localeCompare(b.name,"zh")*(desc?-1:1);
+      if (!valid(a[sort])) return valid(b[sort])?1:0;
+      if (!valid(b[sort])) return -1;
+      return (a[sort]-b[sort])*(desc?-1:1);
+    });
+    function row(r) {
+      const name=safe(r.name);
+      const cells=headers.map(([key])=>{
+        const value=r[key];
+        if (key==="name") return `<td><button class="s-text">${name}<span class="s-code">${safe(r.symbol.slice(0,6))}</span></button></td>`;
+        if (key==="cap") return `<td>${amount(value)}</td>`;
+        if (["close","pe","pb"].includes(key)) return `<td>${num(value)}</td>`;
+        if (["margin","roe"].includes(key)) return `<td>${pct(value,false)}</td>`;
+        return `<td class="${tone(value)}">${pct(value)}</td>`;
+      });
+      return `<tr data-peer="${safe(r.symbol)}"${r===pin?' class="s-current"':""}>${cells.join("")}</tr>`;
+    }
+    get("[data-result]").textContent=tr(`${results.length} 家同行`,`${results.length} peers`);
+    get("thead").innerHTML=`<tr>${headers.map(([key,label])=>
+      `<th scope="col" aria-sort="${sort!==key?"none":desc?"descending":"ascending"}"><button class="s-text" data-sort="${key}">${label}${sort!==key?"":desc?" ↓":" ↑"}</button></th>`).join("")}</tr>`+(pin?row(pin):"");
+    get("tbody").innerHTML=results.length ? results.map(row).join("") :
+      `<tr><td colspan="${headers.length}">${tr("没有匹配的同行","No matching peers")}</td></tr>`;
+    get(".s-scroll").scrollTop=0;
+  }
+  function notes(d) {
+    const sector=current.page==="overview";
+    const notes=[];
+    if (sector) {
+      notes.push(tr("涨幅排名按沪深行业当日等权涨跌幅从高到低排列，含本股。","Ranked by daily equal-weight change across Shanghai and Shenzhen industries, including this stock."));
+      if (current.tags.data) notes.push(tr("细分行业和概念来自同花顺 F10，同行分组以东方财富为准。","Detailed classification and themes from 10jqka F10. Peers grouped by Eastmoney."));
+    } else {
+      if (d.reportDate) notes.push(tr(`财报截至 ${safe(d.reportDate)}，已覆盖 ${d.reportCount} 家。同比对比上年同期，ROE 为年初至报告期末的加权净资产收益率。`,
+        `Financials through ${safe(d.reportDate)}, ${d.reportCount} reporters. YoY vs. prior-year period. Weighted ROE is year-to-date.`));
+      if (d.yearBaseDate) notes.push(tr(`近一年按 ${safe(d.yearBaseDate)} 至 ${safe(d.yearDate)} 的每日涨跌幅复合计算。`,`1Y compounds daily changes from ${safe(d.yearBaseDate)} to ${safe(d.yearDate)}.`));
+    }
+    if (d.valuationDate) {
+      const samples=sector ? tr(`，仅计正值（分别为 ${d.summary.peCount} 家、${d.summary.pbCount} 家）`,`, positive values only (${d.summary.peCount} / ${d.summary.pbCount})`) : "";
+      notes.push(tr(`估值截至 ${safe(d.valuationDate)}，市盈率取近 12 个月，市净率取最近报告期${samples}。`,
+        `P/E (TTM) and P/B (MRQ) as of ${safe(d.valuationDate)}${samples}.`));
+    }
+    const source=tr(safe(d.source),"Eastmoney"+(d.source?.includes("腾讯")?" · Tencent":""));
+    notes.push(tr(`行情来自${source}，可能延迟。`,`Quotes from ${source}. Data may be delayed.`));
+    return `<div class="issuer-source"><div>${notes.join(" ")}</div></div>`;
+  }
+  function status() {
+    const {page,pages,panel,series,tags}=current;
+    const entry=pages[page], d=data();
+    const busy=Boolean(entry.busy || (page==="overview" && (series.busy || tags.busy)));
+    const button=get("[data-s-refresh]");
+    panel.setAttribute("aria-busy",String(busy));
+    button.classList.toggle("loading",busy);
+    button.disabled=busy;
+    const failures={valuation:tr("估值","Valuation"),financials:tr("财务","Financials"),year:tr("近一年涨跌","1Y change")};
+    const missing=d?.failed?.map(key=>failures[key]).filter(Boolean);
+    get(".s-status").innerHTML=(entry.error?warn(tr("更新失败，请稍后刷新。","Update failed. Try refreshing later.")):"")+
+      (d?.stale || (entry.error && d)?cacheNote():"")+
+      (missing?.length ? warn(missing.join(" / ")+tr("暂不可用。"," unavailable.")):"")+
+      (entry.busy && page==="peers" && d && !entry.data?`<div class="s-muted">${tr("正在加载同一期财报和近一年涨跌幅…","Loading comparable financials and trailing-year changes…")}</div>`:"");
+    get(".s-notes").innerHTML=d?notes(d):"";
+  }
+  function render() {
+    const {panel,page,query}=current;
+    const d=data();
+    observer?.disconnect();
+    const tabs=[["overview",tr("行业概览","Industry")],["peers",tr("同行对比","Peers")]];
+    const refresh=tr("刷新","Refresh");
+    panel.innerHTML=`<section class="issuer sector-local">
+      <div class="issuer-nav">${tabs.map(([id,label])=>
+        `<button class="security-nav-tab${id===page?" active":""}" data-sector-page="${id}" aria-pressed="${id===page}">${label}</button>`).join("")}
+        <button class="btn workspace-reload" data-s-refresh aria-label="${refresh}">${reloadIconMarkup()}<span>${refresh}</span></button></div>
+      <div class="s-status"></div>
+      ${d ? (page==="overview"?overview(d):peers(d)) : empty(current.pages[page].busy ?
+        tr("正在加载行业行情…","Loading industry data…") : tr("暂无可用的行业数据","Industry unavailable"))}
+      <div class="s-notes"></div></section>`;
+    get(".sector-local").onclick=click;
+    if (d && page==="peers") {
+      const input=get(".s-filter");
+      input.value=query;
+      input.oninput=()=>{current.query=input.value;table();};
+      table();
+    } else if (d) trend();
+    status();
+    reportSize();
+  }
+
+
+  async function request(s,entry,action,refresh,board) {
+    entry.busy=true;
+    entry.error=false;
+    try {
+      const result=await window.__FT_KLINE_APP__.action("sector_"+action,{symbol:s.symbol,refresh,board},30000);
+      if (!result?.ok || result.symbol!==s.symbol || (board && result.board!==board)) throw Error();
+      entry.data=result;
+    } catch {
+      entry.error=true;
+    } finally {
+      entry.busy=false;
+    }
+  }
+  async function loadTags(s,refresh) {
+    if (s.tags.busy || (s.tags.data && !refresh)) return;
+    await request(s,s.tags,"tags",refresh);
+    if (s!==current || s.page!=="overview") return;
+    s.concept=-1;
+    const labelsBox=get("[data-labels]");
+    if (labelsBox) labelsBox.innerHTML=labels();
+    status();
+    reportSize();
+  }
+  async function loadChart(s,refresh) {
+    const board=data()?.board;
+    if (!board || s.series.busy || (s.series.data && !refresh)) return;
+    const result=request(s,s.series,"trend",refresh,board);
+    trend();
+    status();
+    await result;
+    if (s!==current || s.page!=="overview") return;
+    if (s.series.data && !s.series.data.ranges[s.period]?.points.length && s.series.data.ranges["1m"]?.points.length) s.period="1m";
+    trend();
+    status();
+    reportSize();
+  }
+  async function load(s,refresh=false) {
+    const {page}=s, entry=s.pages[page];
+    if (refresh) {
+      // Keep the last successful view visible during a refresh, but never
+      // reuse a report for an older market session on the other tab.
+      s.pages[page==="peers"?"overview":"peers"]={};
+      if (page==="peers") { s.series={}; s.tags={}; }
+    }
+    const tags=page==="overview"?loadTags(s,refresh):null;
+    const work=entry.busy || (entry.data && !refresh) ? null : request(s,entry,page,refresh);
+    render();
+    if (work) {
+      await work;
+      if (current!==s || s.page!==page || s.pages[page]!==entry) return;
+      const typing=get(".s-filter")===document.activeElement;
+      const offset=get(".s-scroll")?.scrollLeft;
+      if (entry.data && s.series.data && s.series.data.board!==entry.data.board) s.series={};
+      render();
+      if (typing) get(".s-filter")?.focus({preventScroll:true});
+      if (offset && get(".s-scroll")) get(".s-scroll").scrollLeft=offset;
+    }
+    if (page==="overview" && !entry.busy) await Promise.all([tags,loadChart(s,refresh)]);
+  }
+  function click(event) {
+    const button=event.target.closest("button");
+    const d=button?.dataset || {};
+    const row=event.target.closest("[data-peer]");
+    if (row) {
+      const peer=data().rows.find(r=>r.symbol===row.dataset.peer);
+      if (!peer) return;
+      const s=current;
+      returning={symbol:s.symbol,query:s.query,sort:s.sort,desc:s.desc};
+      return openTickerSymbolChart(peer.symbol,peer.name).then(()=>{
+        const origin=workspaceTabForSymbol(s.symbol);
+        if (origin && peer.symbol!==s.symbol && current!==s) origin.securityTab="sector";
+      }).catch(console.warn);
+    }
+    if (d.sectorPage && d.sectorPage!==current.page) {
+      current.page=d.sectorPage;
+      load(current);
+    } else if ("sRefresh" in d) {
+      load(current,true);
+    } else if ("concept" in d) {
+      const index=Number(d.concept);
+      current.concept=current.concept===index?-1:index;
+      get("[data-labels]").innerHTML=labels();
+      get(`[data-concept="${index}"]`).focus({preventScroll:true});
+    } else if (d.period) {
+      current.period=d.period;
+      trend();
+      get(`[data-period="${d.period}"]`).focus({preventScroll:true});
+    } else if (d.sort) {
+      current.desc=d.sort===current.sort?!current.desc:d.sort!=="name";
+      current.sort=d.sort;
+      table();
+      get(`[data-sort="${d.sort}"]`).focus({preventScroll:true});
+    } else return;
+    reportSize();
+  }
+  function sync(panel,symbol,name,tab,language) {
+    if (tab!=="sector" || !supports(symbol)) {
+      if (current) {
+        observer?.disconnect();
+        current.panel.removeAttribute("aria-busy");
+        current=null;
+      }
+      return false;
+    }
+    if (current?.symbol!==symbol || current.panel!==panel) {
+      const saved=returning?.symbol===symbol ? returning : null;
+      if (saved) returning=null;
+      current={symbol,name,panel,language,page:saved?"peers":"overview",period:"3m",concept:-1,
+        pages:{overview:{},peers:{}},series:{},tags:{},query:"",sort:"cap",desc:true,...saved};
+      dismissActivityNotice();
+      load(current);
+    } else if (current.language!==language) {
+      current.language=language;
+      render();
+    }
+    return true;
+  }
+  return {sync,supports,get active(){return Boolean(current);},refresh:()=>current && !get("[data-s-refresh]").disabled && load(current,true)};
+})();
+</script>
