@@ -41,6 +41,15 @@ def load(market, **kwargs):
         return f.fetch_security_workspace('600519.XSHG', **kwargs)['security_workspace']
 
 
+def test_separate_news_provider_does_not_query_or_prime_the_legacy_news_cache():
+    market, calls = fake_market()
+    profile = load(market, include_news=False)
+    assert profile['overview']['description'] == '真实公司简介'
+    assert not any(name == 'semantic_search_news' for name, _ in calls)
+    load(market)
+    assert sum(name == 'semantic_search_news' for name, _ in calls) == 1
+
+
 def test_company_code_and_profile_mapping():
     market, calls = fake_market()
     w = load(market)

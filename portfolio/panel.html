@@ -484,9 +484,19 @@ function compareClose(day,view){
     .map(([name,a,b])=>name+'价不同，日线 '+a.toFixed(3)+'，分时 '+b.toFixed(3));
   if(diffs.length)report(new Date(daily.time*1000).toISOString().slice(0,10)+' '+diffs.join('。')+'。已保留原值。',true);
 }
+// Only URLs supplied by our current server response may escape the chart sandbox.
+const newsLinks=new Set();
 window.addEventListener('message',async e=>{
   if(!frame||e.source!==frame.contentWindow||!e.data?.method)return;
   const {id,method,params}=e.data, caller=frame.contentWindow;
+  if(method==='portfolio/news-open'){
+    const url=params?.url;
+    if(navigator.userActivation?.isActive &&
+       (url==='/news/connect' || (newsLinks.has(url) && /^https:\/\//i.test(url)))){
+      window.open(url,'_blank','noopener,noreferrer');
+    }
+    return;
+  }
   if(method==='portfolio/chain-mode'){
     frame.classList.toggle('chain-expanded',params?.expanded===true);
     return;
@@ -525,6 +535,16 @@ window.addEventListener('message',async e=>{
         return answer({result:{structuredContent:{ok:true,items}}});
       }
       result=await api('action',JSON.stringify(params.arguments));
+      if(caller===frame?.contentWindow && params.arguments.action==='news_feed' && result.structuredContent?.ok){
+        const feed=result.structuredContent;
+        if(feed.symbol===active){
+          newsLinks.clear();
+          for(const item of feed.items){
+            if(item.url)newsLinks.add(item.url);
+            for(const other of item.related)if(other.url)newsLinks.add(other.url);
+          }
+        }
+      }
       if(caller===frame?.contentWindow && result.structuredContent?.error==='futu_login'){
         report(result.structuredContent.message,true,true);
       }
@@ -580,6 +600,10 @@ window.ondragover=e=>{e.preventDefault();if(!dialog.open)$('#drop').hidden=false
 window.ondragleave=e=>{if(!e.relatedTarget)$('#drop').hidden=true};
 window.ondrop=e=>{e.preventDefault();$('#drop').hidden=true;if(!dialog.open&&e.dataTransfer.files.length)chooseFormat(e.dataTransfer.files[0])};
 if(root && 'BroadcastChannel' in window){
+  const news=new BroadcastChannel('superkline-news');
+  news.onmessage=e=>{
+    if(e.data==='changed')frame?.contentWindow.postMessage({method:'portfolio/news-changed'},'*');
+  };
   const connection=new BroadcastChannel('superkline-futu');
   connection.onmessage=event=>{
     if(event.data!=='connected')return;

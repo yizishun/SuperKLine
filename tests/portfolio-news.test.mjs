@@ -1,0 +1,202 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { setImmediate } from 'node:timers/promises'
+import { JSDOM } from 'jsdom'
+
+const html = readFileSync(new URL('../portfolio/news.html', import.meta.url), 'utf8')
+const us = 'TEST.US', hk = '09888.HK', cn = '600000.XSHG'
+const now = Math.floor(Date.now() / 1000)
+function article(provider, id, title) {
+  return { provider, id: provider + ':' + id, title, summary: '摘要 ' + id,
+    publisher: '媒体 ' + id, url: 'https://example.org/news/' + id, time: now - id * 60, related: [] }
+}
+function feed(symbol, items, states = {}) {
+  const providers = symbol.endsWith('.US') ? ['longbridge', 'finnhub'] : ['longbridge']
+  const reports = items.flatMap(item => [item, ...item.related])
+  const sources = providers.map(provider => ({
+    provider, state: 'ok', count: reports.filter(item => item.provider === provider).length,
+    stale: false, updated: now, ...states[provider],
+  }))
+  return { ok: true, symbol, sources, items, updated: now }
+}
+
+function fixture(t) {
+  const dom = new JSDOM('<head>' + html + '</head><body><section id="newsWorkspacePanel"></section></body>',
+    { runScripts: 'outside-only', pretendToBeVisual: true })
+  const w = dom.window, requests = [], messages = []
+  t.after(() => w.close())
+  const panel = w.document.querySelector('section')
+  w.HTMLElement.prototype.scrollIntoView = () => {}
+  Object.assign(w, {
+    __FT_KLINE_APP__: { action: (name, args) => new Promise((resolve, reject) => requests.push({ name, args, resolve, reject })) },
+    postMessage: message => messages.push(message),
+    reportSize() {}, dismissActivityNotice() {}, reloadIconMarkup: () => '',
+    escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
+  })
+  for (const script of w.document.querySelectorAll('script')) w.eval(script.textContent)
+  const find = selector => panel.querySelector(selector)
+  const rows = () => [...panel.querySelectorAll('.pn-list [data-news-index]')]
+  const sync = (symbol = us, tab = 'news', language = 'zh') => w.portfolioNews.sync(panel, symbol, '示例股票', tab, language)
+  async function respond(data, index = -1) {
+    requests.at(index).resolve(data)
+    await setImmediate()
+  }
+  return { w, panel, requests, messages, find, rows, sync, respond }
+}
+
+test('news requests only the active symbol and ignores replies after switching stock or tab', async t => {
+  const { w, panel, requests, sync, respond } = fixture(t)
+  sync(us, 'chart')
+  assert.equal(requests.length, 0)
+  assert.equal(sync(us), true)
+  sync(us)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].name, 'news_feed')
+  assert.deepEqual({ ...requests[0].args }, { symbol: us, refresh: false })
+  sync(hk)
+  await respond(feed(hk, [article('longbridge', 1, '港股消息')]))
+  await respond(feed(us, [article('finnhub', 2, 'Old US headline')]), 0)
+  assert.match(panel.textContent, /港股消息/)
+  assert.doesNotMatch(panel.textContent, /Old US headline/)
+  assert.equal(panel.getAttribute('aria-busy'), 'false')
+  sync(cn)
+  sync(cn, 'company')
+  assert.equal(w.portfolioNews.active, false)
+  await respond(feed(cn, [article('longbridge', 3, '过期的新闻')]))
+  assert.doesNotMatch(panel.textContent, /过期的新闻/)
+})
+
+test('news search and provider filters update both panes locally', async t => {
+  const { w, sync, respond, rows, find, requests } = fixture(t)
+  sync()
+  await respond(feed(us, [article('longbridge', 1, '季度业绩'), article('finnhub', 2, 'New products'),
+    article('finnhub', 3, 'Buyback plan')]))
+  assert.equal(rows().length, 3)
+  assert.match(find('.pn-reader').textContent, /摘要 1/)
+  rows()[1].click()
+  assert.match(find('.pn-reader').textContent, /摘要 2/)
+  assert.equal(find('.pn-body').classList.contains('reading'), true)
+  find('[data-news-back]').click()
+  assert.equal(find('.pn-body').classList.contains('reading'), false)
+  find('[data-news-provider="finnhub"]').click()
+  assert.equal(rows().length, 2)
+  const search = find('input[type="search"]')
+  search.value = 'BUYBACK'
+  search.dispatchEvent(new w.Event('input', { bubbles: true }))
+  assert.equal(rows().length, 1)
+  assert.match(rows()[0].textContent, /Buyback plan/)
+  assert.match(find('.pn-reader').textContent, /摘要 3/)
+  assert.equal(requests.length, 1)
+})
+
+test('provider text stays inert and originals open via the parent only after a click', async t => {
+  const { sync, respond, messages, panel, find } = fixture(t)
+  sync(cn)
+  const item = { ...article('longbridge', 4, '<img>文字'), summary: '<script>test</script>', publisher: '<iframe>' }
+  await respond(feed(cn, [item]))
+  assert.equal(panel.querySelector('script,img,iframe'), null)
+  assert.match(find('.pn-reader').textContent, /<script>test<\/script>/)
+  assert.equal(messages.length, 0)
+  find('[data-news-original]').click()
+  assert.equal(messages.at(-1).method, 'portfolio/news-open')
+  assert.equal(messages.at(-1).params.url, item.url)
+  sync(hk)
+  await respond(feed(hk, [{ ...item, url: 'javascript:alert(1)' }]))
+  assert.equal(find('[data-news-original]'), null)
+})
+
+test('manual refresh keeps the selected story through reordering and handles a failed refresh', async t => {
+  const { w, sync, rows, requests, respond, panel, find } = fixture(t)
+  const stories = [article('longbridge', 2, '第一条'), article('longbridge', 3, '第二条')]
+  sync(hk)
+  await respond(feed(hk, stories))
+  rows()[1].click()
+  find('[data-news-refresh]').click()
+  assert.equal(requests.at(-1).args.refresh, true)
+  await respond(feed(hk, [article('longbridge', 1, '新增'), ...stories]))
+  assert.match(find('.pn-reader').textContent, /摘要 3/)
+  const task = w.portfolioNews.refresh()
+  requests.at(-1).reject(new Error('private diagnostic text'))
+  await task
+  assert.match(panel.textContent, /第二条/)
+  assert.doesNotMatch(panel.textContent, /private diagnostic text/)
+  assert.equal(panel.getAttribute('aria-busy'), 'false')
+  assert.equal(find('[data-news-refresh]').disabled, false)
+})
+
+test('news distinguishes missing credentials from an empty feed and preserves stale articles', async t => {
+  const { sync, respond, find, rows, panel, messages } = fixture(t)
+  sync(cn)
+  await respond(feed(cn, [], { longbridge: { state: 'missing', updated: null } }))
+  find('[data-news-settings]').click()
+  assert.equal(messages.at(-1).method, 'portfolio/news-open')
+  assert.equal(messages.at(-1).params.url, '/news/connect')
+  sync(hk)
+  await respond(feed(hk, []))
+  assert.match(panel.textContent, /暂无/)
+  assert.match(panel.textContent, /长桥 已连接/)
+  sync(cn)
+  await respond(feed(cn, [], { longbridge: { state: 'error', updated: null } }))
+  assert.match(panel.textContent, /未能获取资讯/)
+  assert.doesNotMatch(panel.textContent, /暂无相关资讯/)
+  sync(us)
+  await respond(feed(us, [article('longbridge', 1, '缓存新闻')], {
+    longbridge: { state: 'error', stale: true, updated: now - 3600 },
+    finnhub: { state: 'limited', updated: null },
+  }))
+  assert.equal(rows().length, 1)
+  assert.match(find('.pn-notice').textContent, /显示缓存/)
+  assert.match(find('.pn-list').textContent, /缓存新闻/)
+  assert.match(panel.textContent, /请求过于频繁/)
+})
+
+test('grouped reports keep their original URLs and remain discoverable under either source', async t => {
+  const { sync, respond, rows, find, messages } = fixture(t)
+  const main = article('longbridge', 1, '新品发布')
+  const related = article('finnhub', 2, 'New product launch')
+  main.related.push(related)
+  sync()
+  await respond(feed(us, [main]))
+  assert.equal(rows().length, 1)
+  assert.match(rows()[0].textContent, /2 篇/)
+  find('.pn-more [data-news-open]').click()
+  assert.equal(messages.at(-1).params.url, related.url)
+  find('[data-news-provider="finnhub"]').click()
+  assert.equal(rows().length, 1)
+  assert.match(rows()[0].textContent, /New product launch/)
+  assert.equal(find('[data-news-original]').dataset.newsOpen, related.url)
+  assert.equal(find('.pn-more [data-news-open]').dataset.newsOpen, main.url)
+})
+
+test('news checks for updates on return when due and after trusted source changes only', async t => {
+  const { w, requests, sync, respond } = fixture(t)
+  let hidden = true, ms = now * 1000
+  w.Date.now = () => ms
+  Object.defineProperty(w.document, 'hidden', { get: () => hidden })
+  function visibility(value) {
+    hidden = value
+    w.document.dispatchEvent(new w.Event('visibilitychange'))
+  }
+  function changed(source) {
+    w.dispatchEvent(new w.MessageEvent('message', { source, data: { method: 'portfolio/news-changed' } }))
+  }
+  sync(hk)
+  assert.equal(requests.length, 0)
+  visibility(false)
+  assert.equal(requests.length, 1)
+  await respond(feed(hk, []))
+  visibility(true)
+  ms += 60_000
+  visibility(false)
+  changed(null)
+  assert.equal(requests.length, 1)
+  visibility(true)
+  ms += 600_000
+  assert.equal(requests.length, 1)
+  visibility(false)
+  assert.equal(requests.length, 2)
+  await respond(feed(hk, []))
+  changed(w.parent)
+  assert.equal(requests.length, 3)
+})

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>资讯源 · Super K-Line</title>
+<style>
+  :root { color-scheme:light dark; --bg:#fff; --line:#e7ebef; --text:#20242b; --muted:#626b77; --accent:#bd5000 }
+  @media(prefers-color-scheme:dark){:root{--bg:#15191f;--line:#303842;--text:#f5f7fa;--muted:#aeb7c2;--accent:#ff8b3b}}
+  body{margin:0;font:13px/1.65 -apple-system,system-ui,sans-serif;color:var(--text);background:var(--bg)}
+  main{max-width:540px;padding:24px;margin:clamp(10px,9vh,120px) auto}
+  header,.line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  h1,h2{margin:0;font-size:18px;font-weight:650} h2{font-size:15px}
+  header{justify-content:space-between;border-bottom:2px solid var(--line);padding-bottom:14px}
+  section{padding:22px 0;border-bottom:1px solid var(--line)}
+  p,output,footer{color:var(--muted)}p{margin:6px 0 12px}output{margin-left:auto;font-size:12px}
+  button,input{font:inherit;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:inherit;padding:4px 10px}
+  input{flex:1;min-width:130px}button{cursor:pointer;white-space:nowrap}button:disabled{opacity:.45;cursor:default}
+  button:enabled:hover,input:focus{border-color:var(--accent)}a,button.primary,#status{color:var(--accent)}
+  a{text-decoration:none}a:hover{text-decoration:underline}
+  footer{font-size:12px;margin-top:18px} #status{margin-top:14px}
+</style>
+<main>
+  <header><h1>资讯源</h1><a href="/">返回持仓面板</a></header>
+  <section id="longbridge">
+    <div class="line"><h2>长桥</h2><output>检查中…</output></div>
+    <p>A 股、港股和美股资讯。只保留基础数据权限，请取消自选股、账户和交易等可选权限。</p>
+    <div class="line"><button class="primary" id="authorize" disabled>连接长桥</button>
+      <button class="remove" hidden>断开</button>
+      <a href="https://open.longbridge.com/dashboard/authorized-apps" target="_blank" rel="noopener noreferrer">管理授权 ↗</a>
+    </div>
+  </section>
+  <section id="finnhub">
+    <div class="line"><h2>Finnhub</h2><output>检查中…</output></div>
+    <p>补充最近 7 天的美股英文资讯。请从 <a href="https://finnhub.io/dashboard" target="_blank" rel="noopener noreferrer">Finnhub 控制台 ↗</a> 获取 API Key。</p>
+    <div class="line"><input id="key" type="password" autocomplete="off" spellcheck="false" maxlength="96" placeholder="Finnhub API Key" aria-label="Finnhub API Key" disabled>
+      <button class="primary" id="save" disabled>验证并保存</button><button class="remove" hidden>断开</button></div>
+  </section>
+  <div id="status" role="status"></div>
+  <footer>凭证仅保存在这台 Mac 的钥匙串中。查询资讯时只发送证券代码、查询日期和相应来源的凭证。断开只移除本机凭证。</footer>
+</main>
+<script>
+const $=s=>document.querySelector(s), statusText=$('#status');
+const result=/* news-result */ null;
+if(result)history.replaceState(null,'','/news/connect');
+const labels={connected:'已连接',temporary:'仅本次有效',missing:'未连接',expired:'需重新连接',error:'钥匙串不可用'};
+async function request(op,data){
+  const root=localStorage.getItem('superkline.portfolio.path');
+  if(!/^\/[a-zA-Z0-9_-]{32}\/$/.test(root||''))throw Error('请先在此浏览器打开持仓面板的完整本机地址。');
+  const r=await fetch(root+'news/'+op,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});
+  const payload=await r.json();
+  if(!r.ok)throw Error(payload.error||'请重新连接。');
+  return payload;
+}
+function changed(text){
+  statusText.textContent=text;
+  if('BroadcastChannel' in window){
+    const channel=new BroadcastChannel('superkline-news');
+    channel.postMessage('changed');
+    channel.close();
+  }
+}
+function notify(name,response){
+  changed(name+(response.saved?' 已连接。返回资讯页即可查看。':' 已连接，但钥匙串不可用，重启后需重新连接。'));
+}
+async function update(){
+  const states=await request('status');
+  for(const section of document.querySelectorAll('section')){
+    const state=states[section.id];
+    section.querySelector('output').textContent=labels[state]||'暂不可用';
+    section.querySelector('.remove').hidden=!['connected','temporary','expired'].includes(state);
+  }
+  $('#authorize').textContent=states.longbridge==='missing'?'连接长桥':'重新连接长桥';
+  $('#key').disabled=false;
+}
+async function run(work){
+  const buttons=document.querySelectorAll('button');
+  buttons.forEach(b=>b.disabled=true);
+  try{await work();await update()}
+  catch(e){
+    if($('#key').disabled)document.querySelectorAll('output').forEach(o=>o.textContent='未能检查');
+    statusText.textContent=e instanceof SyntaxError?'请重新打开持仓面板后再试。':e.message;
+  }
+  finally{buttons.forEach(b=>b.disabled=$('#key').disabled)}
+}
+$('#authorize').onclick=()=>run(async()=>{
+  statusText.textContent='正在打开长桥授权页…';
+  const {url}=await request('longbridge',{});
+  location.assign(url);
+});
+$('#save').onclick=()=>run(async()=>{
+  const key=$('#key').value.trim();
+  if(!key)throw Error('请先填写 Finnhub API Key。');
+  $('#key').value='';
+  statusText.textContent='正在验证 Finnhub…';
+  notify('Finnhub',await request('finnhub',{key}));
+});
+for(const b of document.querySelectorAll('.remove'))b.onclick=()=>run(async()=>{
+  const section=b.closest('section'), name=section.querySelector('h2').textContent;
+  if(!confirm('从本机移除 '+name+' 资讯凭证？'))return;
+  await request('disconnect',{provider:section.id});
+  changed(name+' 已断开。');
+});
+run(async()=>{if(result?.ok)notify('长桥',result);else if(result)statusText.textContent=result.error});
+</script>
+</html>

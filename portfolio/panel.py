@@ -44,6 +44,8 @@ import industry_chain
 import market
 import market_breadth
 import market_indices
+import news_auth
+import news_feed
 import overview
 import performance
 import sector
@@ -202,6 +204,60 @@ async def connect_futu(request):
     return response
 
 
+async def news_settings(request):
+    page = (BASE / "news_settings.html").read_text()
+    if request.url.path != news_auth.CALLBACK:
+        return HTMLResponse(page)
+    try:
+        saved = await asyncio.to_thread(
+            news_auth.login.finish, request.query_params.get("state", ""),
+            request.cookies.get("news_login", ""), request.query_params.get("code", ""),
+        )
+        result = {"ok": True, "saved": saved}
+    except news_auth.AuthError as exc:
+        result = {"ok": False, "error": str(exc)}
+    page = page.replace("/* news-result */ null", json.dumps(result).replace("<", "\\u003c"))
+    response = HTMLResponse(page)
+    if result["ok"]:
+        response.delete_cookie("news_login", path=news_auth.CALLBACK)
+    return response
+
+
+async def configure_news(request):
+    # Only reachable through the enrolled browser's private path, never through
+    # the chart action bridge. The browser receives statuses, not credentials.
+    op = request.path_params["op"]
+    login = news_auth.login
+    if request.method == "GET":
+        if op != "status":
+            return error("无效操作。", 405)
+        return JSONResponse(await asyncio.to_thread(login.status))
+    if int(request.headers.get("content-length", "0")) > 1024:
+        return error("请检查输入内容。", 413)
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return error("请检查输入内容。")
+        if op == "longbridge":
+            browser = secrets.token_urlsafe(32)
+            url = await asyncio.to_thread(login.start, request.headers["host"], browser)
+            response = JSONResponse({"url": url})
+            response.set_cookie("news_login", browser, max_age=900, httponly=True,
+                                samesite="lax", path=news_auth.CALLBACK)
+            return response
+        if op == "finnhub":
+            saved = await asyncio.to_thread(login.save_finnhub, body.get("key"))
+            return JSONResponse({"ok": True, "saved": saved})
+        if op == "disconnect" and body.get("provider") in news_auth.PROVIDERS:
+            await asyncio.to_thread(login.disconnect, body["provider"])
+            return JSONResponse({"ok": True})
+    except news_auth.AuthError as exc:
+        return error(str(exc))
+    except ValueError:
+        return error("请检查输入内容。")
+    return error("无效操作。")
+
+
 async def order_book(request):
     symbol = request.query_params.get("symbol", "")
     if foreign_market(symbol):
@@ -257,6 +313,16 @@ workbench_edit_status workbench_draw_many ack_render
 async def action(request):
     body = await request.json()
     name, args = body["action"], body["arguments"]
+    if name == "news_feed":
+        try:
+            data = await asyncio.to_thread(news_feed.fetch, args.get("symbol"),
+                                           refresh=args.get("refresh") is True)
+        except ValueError:
+            return JSONResponse({"structuredContent": {"ok": False, "error": "unsupported_news",
+                                                       "message": "暂不支持此标的资讯。"}})
+        return JSONResponse({"structuredContent": {"ok": True, **data}})
+    if name == "fetch_security_workspace":
+        args["include_news"] = False
     if name == "search_symbols" and isinstance(args.get("query"), str):
         value = args["query"].strip().upper()
         if re.fullmatch(r"HK\.[0-9]{1,5}", value):
@@ -369,7 +435,7 @@ async def upload(request):
 def application(host, root):
     views = "".join((BASE / file).read_text() for file in (
         "etf.html", "overlap.html", "foreign_funds.html", "fundamentals.html", "ownership.html", "company.html", "market.html",
-        "industry_chain.html", "sector.html", "foreign_sector.html",
+        "industry_chain.html", "sector.html", "foreign_sector.html", "news.html",
     ))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text().replace("<!-- portfolio-analysis -->", (BASE / "analysis.html").read_text(), 1)
@@ -377,6 +443,9 @@ def application(host, root):
         routes=[
             # The public shell contains no access path or portfolio data.
             Route("/", lambda req: HTMLResponse(page)),
+            Route("/news/connect", news_settings),
+            Route(news_auth.CALLBACK, news_settings),
+            Route(root + "news/{op}", configure_news, methods=["GET", "POST"]),
             Route("/futu/connect", connect_futu),
             Route(CALLBACK, connect_futu),
             Route(root + "futu/start", start_futu, methods=["POST"]),

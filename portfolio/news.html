@@ -1,0 +1,390 @@
+<style>
+  #viewContent:has(> #newsWorkspacePanel:not([hidden]) .portfolio-news) { display:flex; flex-direction:column; height:100%; }
+  #viewContent:has(> #newsWorkspacePanel:not([hidden]) .portfolio-news) > :not(#newsWorkspacePanel) { flex-shrink:0; }
+  #newsWorkspacePanel:not([hidden]):has(.portfolio-news) { display:flex; flex:1; min-height:290px; padding-bottom:0; }
+  .portfolio-news { display:flex; flex-direction:column; flex:1; min-width:0; font-size:12px; font-variant-numeric:tabular-nums; }
+  .portfolio-news [hidden] { display:none !important; }
+  .portfolio-news :is(button,input):focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  .portfolio-news .pn-bar, .portfolio-news .pn-details, .portfolio-news .pn-meta { display:flex; align-items:center; gap:8px; }
+  .portfolio-news .pn-bar { min-height:47px; flex:none; border-bottom:1px solid var(--border); }
+  .portfolio-news .pn-caption { flex:1; min-width:0; display:flex; align-items:baseline; gap:9px; }
+  .portfolio-news .pn-caption strong, .portfolio-news .pn-by { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .portfolio-news .pn-caption strong { font-size:13px; font-weight:650; }
+  .portfolio-news .pn-caption .pn-note { flex:none; }
+  .portfolio-news .pn-note, .portfolio-news .pn-meta, .portfolio-news .pn-details { color:var(--text-soft); font-size:11px; }
+  .portfolio-news .pn-note { text-overflow:ellipsis; overflow:hidden; }
+  .portfolio-news .pn-note, .portfolio-news time, .portfolio-news .pn-by { white-space:nowrap; }
+  .portfolio-news .pn-filters { display:flex; gap:14px; align-items:center; }
+  .portfolio-news .pn-filters .security-nav-tab { height:46px; }
+  .portfolio-news input { width:clamp(118px,17cqw,212px); padding:5px 8px; height:28px; background:var(--bg);
+    color:var(--text); font:inherit; border:1px solid var(--border); border-radius:4px; }
+  .portfolio-news .pn-notice { font-size:11px; color:var(--warn); padding:5px 0; border-bottom:1px solid var(--border); }
+  .portfolio-news .pn-body { flex:1; min-height:0; display:grid; grid-template-columns:clamp(264px,39%,466px) minmax(0,1fr); grid-template-rows:minmax(0,1fr); }
+  .portfolio-news .pn-list, .portfolio-news .pn-reader { min-width:0; overflow-y:auto; overflow-wrap:anywhere;
+    scrollbar-width:thin; scrollbar-color:color-mix(in srgb,var(--text-soft) 30%,transparent) transparent; }
+  .portfolio-news .pn-list { border-right:1px solid var(--border); }
+  .portfolio-news .pn-item { display:block; text-align:left; width:100%; font:inherit; background:transparent;
+    border:0; border-bottom:1px solid var(--border); padding:11px 14px 11px 10px; color:var(--text); cursor:pointer; }
+  .portfolio-news .pn-item:hover { background:var(--bg-soft); }
+  .portfolio-news .pn-item[aria-current=true] { background:color-mix(in srgb,var(--accent) 7%,var(--bg)); box-shadow:inset 2px 0 var(--accent); }
+  .portfolio-news .pn-headline { display:-webkit-box; overflow:hidden; -webkit-line-clamp:2; -webkit-box-orient:vertical; font-size:13px; line-height:1.55; font-weight:550; }
+  .portfolio-news .pn-meta { margin-top:5px; }
+  .portfolio-news .pn-by { min-width:0; flex:1; }
+  .portfolio-news .pn-reader { padding:16px clamp(14px,2.4cqw,34px) 26px; }
+  .portfolio-news .pn-details { gap:5px; }
+  .portfolio-news .pn-details .pn-by { font-size:12px; }
+  .portfolio-news .pn-plain { font:inherit; color:inherit; cursor:pointer; background:none; border:none; padding:0; white-space:normal; overflow-wrap:anywhere; }
+  .portfolio-news .pn-arrow { width:24px; height:24px; font-size:20px; line-height:1; }
+  .portfolio-news [data-news-back] { display:none; }
+  .portfolio-news .pn-plain:disabled { cursor:default; opacity:.35; }
+  .portfolio-news .pn-plain:not(:disabled):hover { color:var(--accent); }
+  .portfolio-news article { margin:0 auto; max-width:70ch; }
+  .portfolio-news h3 { font-size:clamp(16px,1.75cqw,20px); margin:12px 0 8px; line-height:1.5; font-weight:650; text-wrap:pretty; }
+  .portfolio-news .pn-summary { margin:20px 0; padding-top:17px; border-top:1px solid var(--border); }
+  .portfolio-news .pn-summary p { font-size:14px; line-height:1.85; white-space:pre-line; margin:7px 0 0; }
+  .portfolio-news [data-news-original] { color:var(--accent); font-weight:600; }
+  .portfolio-news [data-news-original]:hover { text-decoration:underline; }
+  .portfolio-news .pn-more { border-top:1px solid var(--border); margin-top:22px; padding-top:13px; }
+  .portfolio-news .pn-more button { width:100%; text-align:left; display:block; padding:8px 0; }
+  .portfolio-news .pn-empty { flex:1; min-height:0; overflow:auto; }
+  @container (max-width:840px) {
+    .portfolio-news .pn-bar { flex-wrap:wrap; gap:0 7px; padding-top:8px; }
+    .portfolio-news .pn-filters { order:1; flex:1 0 100%; height:42px; gap:12px; }
+    .portfolio-news .pn-filters .security-nav-tab { height:42px; }
+    .portfolio-news input { flex:1; min-width:0; max-width:210px; margin-left:auto; }
+  }
+  @container (max-width:690px) {
+    .portfolio-news .pn-body { grid-template-columns:40% minmax(0,1fr); }
+    .portfolio-news .pn-item { padding:10px 9px; }
+    .portfolio-news .pn-reader { padding:12px 14px 20px; }
+    .portfolio-news .pn-summary { margin:14px 0; padding-top:12px; }
+    .portfolio-news .pn-headline { -webkit-line-clamp:3; }
+  }
+  @container (max-width:535px) {
+    .portfolio-news .pn-body { grid-template-columns:minmax(0,1fr); }
+    .portfolio-news .pn-item { padding-inline:3px; }
+    .portfolio-news .pn-item[aria-current=true] { box-shadow:none; background:transparent; }
+    .portfolio-news .pn-list { border-right:0; }
+    .portfolio-news .pn-reader { padding:10px 2px 22px; }
+    .portfolio-news .pn-body.reading .pn-list, .portfolio-news .pn-body:not(.reading) .pn-reader { display:none; }
+    .portfolio-news [data-news-back] { display:inline; color:var(--accent); font-size:12px; margin-right:8px; }
+    .portfolio-news .workspace-reload span { display:none; }
+    .portfolio-news .pn-caption { gap:5px; }
+  }
+</style>
+<script>
+window.portfolioNews = (() => {
+  const interval = 10*60*1000;
+  const clock = new Intl.DateTimeFormat("sv-SE",{timeZone:"Asia/Shanghai",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  let current;
+  const get = selector => current.panel.querySelector(selector);
+  const text = (zh,en) => current.language==="en" ? en : zh;
+  const source = key => key==="longbridge" ? text("长桥","Longbridge") : "Finnhub";
+  const byline = article => [...new Set([article.publisher,source(article.provider)].filter(Boolean))].join(" · ");
+  const key = a => a.provider+"/"+a.id;
+  const fullDate = seconds => seconds ? clock.format(seconds*1000) : "—";
+  const stamp = seconds => {
+    const date = fullDate(seconds);
+    const today = clock.format(Date.now());
+    if (date.slice(0,10)===today.slice(0,10)) return date.slice(11);
+    return date.slice(0,4)===today.slice(0,4) ? date.slice(5) : date;
+  };
+  const title = a => a.title || a.summary?.slice(0,96) || text("未提供标题","Untitled");
+  function caption(s) {
+    const el=get(".pn-caption strong");
+    el.textContent=s.name && s.name.length<=28 ? s.name : s.symbol;
+    el.title=[s.name,s.symbol].filter(Boolean).join(" · ");
+  }
+  const canOpen = url => {
+    try {
+      const link=new URL(url);
+      return link.protocol==="https:" && !link.username && !link.password && !link.port &&
+        /^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/.test(link.hostname);
+    } catch { return false; }
+  };
+
+  function layout() {
+    const s=current;
+    const label=text("搜索标题、摘要或媒体","Search titles, summaries or publishers");
+    const filters=s.symbol.endsWith(".US")
+      ? [["",text("全部","All")],["longbridge",source("longbridge")],["finnhub","Finnhub"]]
+      : [];
+    s.panel.innerHTML=`<div class="portfolio-news">
+      <div class="pn-bar">
+        <div class="pn-caption"><strong></strong><span class="pn-note" role="status"></span></div>
+        <div class="pn-filters">
+          ${filters.map(([id,name])=>`<button class="security-nav-tab" data-news-provider="${id}">${name}</button>`).join("") ||
+            `<span class="pn-note">${text("来源 · 长桥","Source · Longbridge")}</span>`}
+          <input type="search" placeholder="${text("搜索当前资讯","Search news")}" aria-label="${label}" title="${label}" value="${escapeHtml(s.query)}">
+        </div>
+        <button class="btn" data-news-settings>${text("资讯源","Sources")}</button>
+        <button class="btn workspace-reload" data-news-refresh aria-label="${text("刷新资讯","Refresh news")}">${reloadIconMarkup()}<span>${text("刷新","Refresh")}</span></button>
+      </div>
+      <div class="pn-notice" role="status" hidden></div>
+      <div class="pn-body" hidden>
+        <div class="pn-list" role="group" aria-label="${text("资讯列表","News list")}"></div>
+        <div class="pn-reader" tabindex="0" aria-label="${text("资讯详情","News detail")}"></div>
+      </div>
+      <div class="insight-empty pn-empty"></div></div>`;
+    get(".portfolio-news").onclick=onClick;
+    get(".portfolio-news").onkeydown=onKey;
+    get("input").oninput=event=>{
+      s.query=event.target.value;
+      render(true);
+    };
+  }
+
+  function notices() {
+    const states={
+      missing:text("未连接","not connected"),expired:text("授权已过期，请重新连接","authorization expired"),
+      forbidden:text("暂无权限","access denied"),limited:text("请求过于频繁，请稍后重试","rate limit reached"),
+      error:text("暂时不可用","temporarily unavailable"),
+    };
+    const s=current;
+    if (s.error) return text("刷新失败，保留上次结果","Refresh failed. Showing the previous results.");
+    const failed=(s.data?.sources||[]).filter(r=>r.state!=="ok" && (!s.provider||s.provider===r.provider));
+    return failed.map(r=>source(r.provider)+" "+(states[r.state]||states.error)+
+      (r.stale ? text("，显示缓存于 "," · cached at ")+stamp(r.updated) : "")).join("　");
+  }
+
+  function groupMatches(item,query) {
+    const reports=[item,...(item.related||[])];
+    const match=reports.find(a=>(!current.provider||a.provider===current.provider)&&
+      (!query||[a.title,a.summary,byline(a)].join(" ").toLowerCase().includes(query)));
+    return match && {main:match,more:reports.filter(a=>a!==match)};
+  }
+
+  function render(reset=false) {
+    const s=current;
+    const list=get(".pn-list"), reader=get(".pn-reader"), body=get(".pn-body"), empty=get(".pn-empty");
+    const query=s.query.trim().toLowerCase();
+    const oldTop=list.scrollTop, readTop=reader.scrollTop;
+    const previous=s.groups?.[s.index]?.main;
+    const oldRow=list.querySelector('[aria-current="true"]');
+    const oldOffset=oldRow && oldRow.getBoundingClientRect().top-list.getBoundingClientRect().top;
+    const activeRow=oldRow && document.activeElement===oldRow;
+    s.groups=(s.data?.items||[]).map(a=>groupMatches(a,query)).filter(Boolean).sort((a,b)=>b.main.time-a.main.time);
+    const count=s.groups.length;
+    const updated=s.provider ? s.data?.sources?.find(r=>r.provider===s.provider)?.updated : s.data?.updated;
+    caption(s);
+    const info=get(".pn-caption .pn-note");
+    info.textContent=s.busy && !s.data ? text("正在加载…","Loading…") : [
+      s.data && text(count+" 条",count+" results"),
+      updated && text("更新于 ","Updated ")+stamp(updated)
+    ].filter(Boolean).join(" · ");
+    info.title=updated ? fullDate(updated)+text(" 北京时间"," UTC+8") : "";
+    for (const b of s.panel.querySelectorAll("[data-news-provider]")) {
+      const picked=b.dataset.newsProvider===s.provider;
+      b.classList.toggle("active",picked);
+      b.setAttribute("aria-pressed",String(picked));
+    }
+    const alert=get(".pn-notice");
+    alert.textContent=notices();
+    alert.hidden=!count || !alert.textContent;
+    body.hidden=!count;
+    empty.hidden=!!count;
+    if (!count) {
+      body.classList.remove("reading");
+      list.replaceChildren();
+      reader.replaceChildren();
+      const selected=(s.data?.sources||[]).filter(r=>!s.provider || r.provider===s.provider);
+      const needSetup=selected.length && selected.every(r=>["missing","expired"].includes(r.state));
+      let heading=text("暂无相关资讯","No recent news"), hint="", action="";
+      if (s.busy) heading=text("正在加载资讯…","Loading news…");
+      else if (query && s.data?.items?.some(a=>groupMatches(a,""))) {
+        heading=text("没有匹配的资讯","No matching news");
+        hint=notices();
+      } else if (s.error) heading=s.error;
+      else if (needSetup) {
+        heading=selected.some(r=>r.state==="expired") ? text("请重新授权资讯源","Reconnect your news source") : text("请先连接资讯源","Connect a news source");
+        hint=selected.map(r=>source(r.provider)).join(text(" 或 "," or "))+text(" 可提供该标的的资讯。"," can provide news for this symbol.");
+        action=`<button class="btn" data-news-settings>${text("连接资讯源","Connect sources")}</button>`;
+      } else if (selected.some(r=>r.state!=="ok")) {
+        hint=notices();
+        if (selected.every(r=>r.state!=="ok")) heading=text("未能获取资讯","Could not load news");
+      } else if (selected.length) {
+        const names=selected.map(r=>source(r.provider)).join(" / ");
+        hint=text(names+" 已连接，暂未收录该标的的最新报道。",names+" connected. No recent reports for this listing.");
+      }
+      empty.innerHTML=`<strong>${escapeHtml(heading)}</strong><span>${escapeHtml(hint)}</span>${action}`;
+    } else {
+      const index=reset||!previous ? -1 : s.groups.findIndex(group=>key(group.main)===key(previous));
+      if (index<0) body.classList.remove("reading");
+      s.index=index<0 ? 0 : index;
+      list.innerHTML=s.groups.map(({main,more},i)=>`<button class="pn-item" data-news-index="${i}" aria-current="${s.index===i}" tabindex="${s.index===i?0:-1}">
+        <span class="pn-headline">${escapeHtml(title(main))}</span>
+        <span class="pn-meta"><time>${stamp(main.time)}</time><span class="pn-by">${escapeHtml(byline(main))}</span>
+          ${more.length?`<span>${text((more.length+1)+" 篇",(more.length+1)+" reports")}</span>`:""}</span></button>`).join("");
+      const row=list.children[s.index];
+      list.scrollTop=index<0 ? 0 : oldTop;
+      if (index>=0 && oldOffset!=null && oldTop>0) list.scrollTop+=row.getBoundingClientRect().top-list.getBoundingClientRect().top-oldOffset;
+      if (activeRow) row.focus({preventScroll:true});
+      detail();
+      reader.scrollTop=index<0 ? 0 : readTop;
+    }
+    reportSize();
+  }
+
+  function detail() {
+    const {groups,index}=current;
+    const {main,more}=groups[index];
+    const summary=main.summary && main.summary!==main.title ? main.summary : "";
+    const publisher=byline(main);
+    const arrow=(step,icon,label)=>`<button class="pn-plain pn-arrow" data-news-step="${step}" aria-label="${label}" title="${label}" ${groups[index+step]?"":"disabled"}>${icon}</button>`;
+    const related=more.filter(a=>canOpen(a.url)).map(a=>`<button class="pn-plain" data-news-open="${escapeHtml(a.url)}">
+      <span class="pn-meta">${stamp(a.time)} · ${escapeHtml(byline(a))}</span>${escapeHtml(title(a))} ↗</button>`).join("");
+    get(".pn-reader").innerHTML=`<article>
+      <div class="pn-details"><button class="pn-plain" data-news-back>‹ ${text("列表","Back")}</button>
+        <span class="pn-by" title="${escapeHtml(publisher)}">${escapeHtml(publisher)}</span>
+        <span>${index+1} / ${groups.length}</span>
+        ${arrow(-1,"‹",text("上一条","Previous article"))}${arrow(1,"›",text("下一条","Next article"))}
+      </div>
+      <h3>${escapeHtml(title(main))}</h3>
+      <time class="pn-note">${fullDate(main.time)} ${text("北京时间","UTC+8")}</time>
+      <div class="pn-summary">${summary ? `<span class="pn-note">${text("摘要","Summary")}</span><p>${escapeHtml(summary)}</p>`
+        : `<span class="muted">${text("来源未提供单独摘要。","The source has no separate summary.")}</span>`}</div>
+      ${canOpen(main.url) ? `<button class="pn-plain" data-news-original data-news-open="${escapeHtml(main.url)}">${text("查看原文","Open original")} ↗</button>` : ""}
+      ${related ? `<div class="pn-more"><strong>${text("其他报道","Other reports")}</strong>${related}</div>` : ""}
+    </article>`;
+  }
+
+  function select(index,open) {
+    const s=current, list=get(".pn-list"), reader=get(".pn-reader");
+    if (!s.groups[index]) return;
+    for (const i of [s.index,index]) {
+      list.children[i].setAttribute("aria-current",String(i===index));
+      list.children[i].tabIndex=i===index?0:-1;
+    }
+    s.index=index;
+    list.children[index].scrollIntoView({block:"nearest"});
+    detail();
+    reader.scrollTop=0;
+    if (open) get(".pn-body").classList.add("reading");
+    if (!list.offsetWidth) reader.focus({preventScroll:true});
+  }
+
+  function onClick(event) {
+    const button=event.target.closest("button");
+    if (!button) return;
+    const d=button.dataset;
+    if ("newsSettings" in d || d.newsOpen) {
+      const url="newsSettings" in d ? "/news/connect" : d.newsOpen;
+      if ("newsSettings" in d) current.settingsOpened=true;
+      if (url==="/news/connect" || canOpen(url)) parent.postMessage({method:"portfolio/news-open",params:{url}},"*");
+    } else if ("newsRefresh" in d) load(current,true);
+    else if ("newsProvider" in d) {
+      if (current.provider===d.newsProvider) return;
+      current.provider=d.newsProvider;
+      render(true);
+    } else if ("newsIndex" in d) select(Number(d.newsIndex),true);
+    else if ("newsStep" in d) {
+      select(current.index+Number(d.newsStep),true);
+      const next=get(`[data-news-step="${d.newsStep}"]`);
+      (next.disabled?get(".pn-reader"):next).focus({preventScroll:true});
+    } else if ("newsBack" in d) {
+      get(".pn-body").classList.remove("reading");
+      get(".pn-list").children[current.index].focus();
+    }
+  }
+  function onKey(event) {
+    const row=event.target.closest("[data-news-index]");
+    if (row && ["ArrowDown","ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      select(current.index+(event.key==="ArrowDown"?1:-1),false);
+      get(".pn-list").children[current.index].focus();
+    }
+    if (event.key==="Escape" && event.target.closest(".pn-reader") && !get(".pn-list").offsetWidth) get("[data-news-back]").click();
+  }
+
+  function busy(s,on) {
+    s.busy=on;
+    s.panel.setAttribute("aria-busy",String(on));
+    const button=get("[data-news-refresh]");
+    button.disabled=on;
+    button.classList.toggle("loading",on);
+  }
+  function schedule() {
+    const s=current;
+    if (!s) return;
+    clearTimeout(s.timer);
+    if (document.hidden || s.busy) return;
+    const wait=s.next-Date.now();
+    if (s.dirty || wait<=0) load(s);
+    else s.timer=setTimeout(schedule,wait);
+  }
+  async function load(s,refresh=false) {
+    if (!s || s!==current || s.busy) return;
+    clearTimeout(s.timer);
+    s.dirty=false;
+    busy(s,true);
+    if (!s.data) render();
+    try {
+      const result=await window.__FT_KLINE_APP__.action("news_feed",{symbol:s.symbol,refresh},30000);
+      if (s!==current) return;
+      if (result?.error==="unsupported_news") {
+        s.data=null;
+        s.error=text("暂不支持此标的资讯。","News is not available for this symbol.");
+        return;
+      }
+      if (!result?.ok || result.symbol!==s.symbol || !Array.isArray(result.items)) throw Error();
+      s.data=result;
+      s.error="";
+    } catch {
+      if (s===current) s.error=text("资讯暂时不可用，请稍后刷新","News unavailable. Try refreshing later.");
+    } finally {
+      if (s===current) {
+        busy(s,false);
+        render();
+        // A cached snapshot may already be several minutes old on entry.
+        s.next=Date.now()+interval;
+        if (!s.error) for (const provider of s.data.sources||[]) {
+          if (provider.state==="ok" && provider.updated) {
+            s.next=Math.min(s.next,Math.max(Date.now()+30000,provider.updated*1000+interval+1000));
+          }
+        }
+        schedule();
+      }
+    }
+  }
+  function sync(panel,symbol,name,tab,language) {
+    if (tab!=="news" || !symbol) {
+      clearTimeout(current?.timer);
+      current=null;
+      return false;
+    }
+    if (current?.symbol!==symbol || current.panel!==panel) {
+      clearTimeout(current?.timer);
+      current={panel,symbol,name,language,query:"",provider:"",next:0,groups:[],index:0};
+      layout();
+      dismissActivityNotice();
+      schedule();
+    } else if (current.language!==language) {
+      current.language=language;
+      layout();
+      busy(current,current.busy);
+      render();
+    } else if (current.name!==name) {
+      current.name=name;
+      caption(current);
+    }
+    panel.setAttribute("aria-busy",String(!!current.busy));
+    return true;
+  }
+  document.addEventListener("visibilitychange",()=>{
+    // A separate browser can finish setup without sharing a BroadcastChannel.
+    if (current?.settingsOpened && !document.hidden) {
+      current.settingsOpened=false;
+      current.dirty=true;
+    }
+    schedule();
+  });
+  window.addEventListener("message",event=>{
+    if (current && event.source===parent && event.data?.method==="portfolio/news-changed") {
+      current.settingsOpened=false;
+      current.dirty=true;
+      schedule();
+    }
+  });
+  return {sync,get active(){return !!current;},refresh:()=>load(current,true)};
+})();
+</script>

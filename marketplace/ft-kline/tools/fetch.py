@@ -4673,7 +4673,8 @@ def _workspace_optional_rows(market: Any, method_name: str, **kwargs: Any) -> li
     return _workspace_rows(method(as_dataframe=False, **kwargs))
 
 
-def fetch_security_workspace(symbol: str, *, name: str | None = None, refresh: bool = False) -> dict[str, Any]:
+def fetch_security_workspace(symbol: str, *, name: str | None = None, refresh: bool = False,
+                             include_news: bool = True) -> dict[str, Any]:
     """Load FtShare news and company data into the provider-neutral app schema.
 
     This is deliberately independent from ``fetch_candles``: a slow or missing
@@ -4685,7 +4686,8 @@ def fetch_security_workspace(symbol: str, *, name: str | None = None, refresh: b
     if not sym:
         return {"ok": False, "error": "invalid_symbol", "message": "symbol is required"}
     key = sym.upper()
-    cached = _security_workspace_cache.get(key)
+    cache_key = key if include_news else f"company:{key}"
+    cached = _security_workspace_cache.get(cache_key)
     now = time.time()
     if not refresh and cached and now - cached[0] < _SECURITY_WORKSPACE_CACHE_TTL_SECONDS:
         return {"ok": True, "cached": True, "security_workspace": cached[1]}
@@ -4769,7 +4771,8 @@ def fetch_security_workspace(symbol: str, *, name: str | None = None, refresh: b
     pledge_rows: list[dict[str, Any]] = []
     share_change_rows: list[dict[str, Any]] = []
     news_query = f"{display_name} {sym}" if display_name != sym else sym
-    news_rows = read_section("news", "semantic_search_news", query=news_query, limit=12)
+    if include_news:
+        news_rows = read_section("news", "semantic_search_news", query=news_query, limit=12)
     if market_name == "US":
         bare = _bare_us_symbol(sym)
         basic_rows = read_section("overview", "us_basic", stock_code=bare, limit=1)
@@ -4851,7 +4854,7 @@ def fetch_security_workspace(symbol: str, *, name: str | None = None, refresh: b
     }
     # Failed requests are retryable, not five-minute negative-cache entries.
     if not errors:
-        _security_workspace_cache[key] = (now, workspace)
+        _security_workspace_cache[cache_key] = (now, workspace)
     return {"ok": True, "cached": False, "security_workspace": workspace}
 
 
