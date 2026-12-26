@@ -111,21 +111,29 @@ main{position:relative;flex:1;min-width:0;min-height:0}
 @media(max-width:799px){
   #book{position:absolute;z-index:2;right:0;top:0;max-height:100%;border-bottom:1px solid var(--border);box-shadow:var(--shadow)}
 }
-@media(max-width:560px){#bookToggle svg{display:none}#import span{display:none}}
-
 
 iframe{width:100%;height:100%;border:0;display:block}
 #status,#drop{position:absolute;inset:0;background:white;display:grid;align-content:center;justify-items:center;text-align:center;gap:16px;padding:24px;color:var(--text-soft)}
 #drop{position:fixed;z-index:3;background:#fff9f2f5;font-size:15px;outline:dashed 1px var(--accent);outline-offset:-10px}
-@media(max-width:865px){.date{display:none}#source{margin-left:auto}}
-@media(max-width:650px){.detail{display:none}}
-@media(max-width:430px){.bar{padding:0 4px;gap:3px}#import span{display:none} #broker{max-width:87px} #source{max-width:99px}.btn,select{padding-inline:5px}}
-@media(max-width:370px){#broker{max-width:65px} #source{max-width:76px} #import{margin-left:0}}
+
+#analysisToggle { display:flex; align-items:center; gap:5px }
+#analysisToggle b{font-weight:inherit}
+#analysisToggle[aria-expanded=true] { color:#c65200; background:#fff8f2; border-color:#ffbc90 }
+body.analyzing :is(.workspace,.detail,#bookToggle,#source) {display:none}
+body.analyzing #import {margin-left:auto}
+@media(max-width:1050px){.detail{gap:6px;margin-left:0;padding-left:6px}}
+@media(max-width:950px){.date{display:none}#source{margin-left:auto}}
+@media(max-width:735px){.detail{display:none}}
+@media(max-width:660px){#analysisToggle svg,#bookToggle svg,#import span{display:none}}
+@media(max-width:560px){.bar{padding-inline:4px;gap:3px}#broker{max-width:87px}#source{max-width:91px} .btn,select{padding-inline:5px}#import{margin-left:0}}
+@media(max-width:460px){#analysisToggle span{display:none}}
+@media(max-width:410px){#broker{max-width:64px}#source{max-width:66px}#trigger{max-width:75px;overflow:hidden;text-overflow:ellipsis}}
 </style>
 <header hidden>
 <div class="bar">
   <select id="broker" aria-label="切换券商"></select>
   <button id="trigger" class="btn" popovertarget="positions" aria-expanded="false">持仓</button>
+  <button id="analysisToggle" class="btn" aria-controls="analysis" aria-expanded="false" title="组合分析"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3a9 9 0 1 0 11 11H10zM14 2v8h8a9 9 0 0 0-8-8Z"/></svg><b>组合<span>分析</span></b></button>
   <div class="detail" hidden><span>持有<b id="qty"></b></span><span>成本<b id="cost"></b></span></div>
   <span class="date"></span>
   <select id="source" title="K 线行情源，切换后重新加载日线" aria-label="K 线行情源"></select>
@@ -195,7 +203,7 @@ async function api(path,body,signal){
   if(path.startsWith('initial?')||path==='action'){
     path+=(path.includes('?')?'&':'?')+'source='+encodeURIComponent($('#source').value);
   }
-  const res=await fetch(root+path,body?{method:'POST',body}:{signal});
+  const res=await fetch(root+path,body?{method:'POST',body,signal}:{signal});
   if(res.status===404)throw Error('持仓地址已变更，请重新打开完整的本机持仓地址。');
   const data=await res.json();
   if(!res.ok)throw Object.assign(Error(data.error||'加载失败，请重试。'),{status:res.status});
@@ -260,7 +268,7 @@ function pauseBook(){
 }
 async function loadBook(){
   pauseBook();
-  if(book.hidden||!active||document.hidden)return;
+  if(book.hidden||!active||document.hidden||document.body.classList.contains("analyzing"))return;
   const symbol=active, request=new AbortController();
   bookRequest=request;
   $('#reloadBook').disabled=true;
@@ -326,7 +334,7 @@ function renderRows(){
     row.setAttribute('aria-current',p.symbol===active);
     row.append(label,el('span',p.qty.toLocaleString('zh-CN')),el('span',costText(p)));
     row.title=p.name+' · '+p.symbol+' · 持有 '+p.qty+' · 成本 '+costText(p);
-    row.onclick=()=>{list.hidePopover();report();select(p.symbol)};
+    row.onclick=()=>{list.hidePopover();report();window.portfolioAnalysis?.close();select(p.symbol)};
     rows.append(row);
   }
   if(!rows.children.length)rows.append(el('p',query?'没有匹配的持仓':'暂无持仓'));
@@ -375,6 +383,7 @@ function switchAccount(id){
   $('#trigger').textContent='持仓 ('+account.items.length+')';
   $('.date').textContent=$('#stamp').textContent=account.as_of?'持仓截至 '+account.as_of:'尚未导入';
   select(account.items.find(p=>p.symbol===active)?.symbol||account.items[0]?.symbol);
+  window.portfolioAnalysis?.accountChanged();
 }
 $('#broker').onchange=e=>{report();switchAccount(e.target.value)};
 $('#source').onchange=()=>{report();switchAccount(account.id)};
@@ -485,4 +494,5 @@ if(root){
   wait('首次使用时，请在此浏览器打开 panel-address.txt 中的完整地址。以后在同一浏览器直接访问当前地址即可。');
 }
 </script>
+<!-- portfolio-analysis -->
 </html>

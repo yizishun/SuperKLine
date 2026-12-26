@@ -29,6 +29,9 @@ from codex_runtime.mcp_app import mcp_app_html
 from tools import cn_quotes
 import company
 import etf
+import exposure
+import overview
+import performance
 
 opening_broker = ContextVar("opening_broker", default=DEFAULT_BROKER)
 
@@ -85,6 +88,35 @@ def accounts(request):
 
 def error(message, code=400):
     return JSONResponse({"error": message}, status_code=code)
+
+
+async def analysis(request):
+    part = request.path_params["part"]
+    broker = request.query_params.get("broker")
+    refresh = request.query_params.get("refresh") == "1"
+    if broker not in BROKERS or not BROKERS[broker].parser:
+        return error("请选择已接入的券商。")
+    try:
+        with closing(connect()) as db:
+            day, rows = overview.positions(db, broker)
+            if not day or day != request.query_params.get("as_of"):
+                return error("账单日期已变化，请重新加载页面。", 409)
+            if part == "performance" and request.method == "GET":
+                result = await performance.analyze(db, broker, refresh=refresh)
+                if result.get("as_of") != day:
+                    return error("账单日期已变化，请重新加载页面。", 409)
+                return JSONResponse(result)
+        if part == "overview" and request.method == "GET":
+            return JSONResponse(overview.summarize(day, rows, await overview.quotes(rows)))
+        if part == "exposure" and request.method == "POST":
+            body = await request.json()
+            if not isinstance(body, dict) or "prices" not in body:
+                return error("缺少估值参数。")
+            items = overview.exposure_items(rows, body["prices"])
+            return JSONResponse(await exposure.analyze(items, refresh=refresh))
+    except (ValueError, OverflowError):
+        return error("持仓或行情数据无法核对，请刷新。", 422)
+    return error("不支持的分析请求。")
 
 
 async def order_book(request):
@@ -190,7 +222,7 @@ async def upload(request):
 def application(host, root):
     views = "".join((BASE / file).read_text() for file in ("etf.html", "overlap.html", "fundamentals.html", "ownership.html", "company.html"))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
-    page = (BASE / "panel.html").read_text()
+    page = (BASE / "panel.html").read_text().replace("<!-- portfolio-analysis -->", (BASE / "analysis.html").read_text(), 1)
     app = Starlette(
         routes=[
             # The public shell contains no access path or portfolio data.
@@ -202,6 +234,7 @@ def application(host, root):
             Route(root + "accounts", accounts),
             Route(root + "initial", initial),
             Route(root + "book", order_book),
+            Route(root + "analysis/{part}", analysis, methods=["GET", "POST"]),
             Route(root + "action", action, methods=["POST"]),
             Route(root + "import", upload, methods=["POST"]),
         ]

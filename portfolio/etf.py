@@ -218,13 +218,16 @@ def fetch(symbol, *, profile=False):
     name = _profile(code, today)
     if profile or not name:
         return {"etf": bool(name)}
+    return dict(name=name, **_snapshot(basket(code, name, today), now))
+
+
+def basket(code, name, today):
+    """Pick one dated basket, without requesting quotes for reported weights."""
     manager = next((m for m in ("华夏", "嘉实") if m in name), None)
     day = today - timedelta(days=max(0, today.weekday() - 4))
     if manager:
         try:
-            basket = _daily(code, manager, day.isoformat())
+            return _daily(code, manager, day.isoformat())
         except FEED_ERRORS:
             pass  # The fallback has a separate date and disclosure label.
-        else:
-            return dict(name=name, **_snapshot(basket, now))
-    return dict(name=name, **_snapshot(_report(code, today), now))
+    return _report(code, today)
