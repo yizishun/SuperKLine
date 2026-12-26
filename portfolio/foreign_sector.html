@@ -1,0 +1,357 @@
+<style>
+  .foreign-sector .s-tags { gap:4px 14px; }
+  .foreign-sector .s-tags .s-text { color:var(--accent); border:0; }
+  .foreign-sector .s-scroll .s-company { display:inline-block; max-width:clamp(92px,19cqw,188px); vertical-align:bottom;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .foreign-sector .s-stock { max-width:100%; overflow-wrap:anywhere; }
+  .foreign-sector .s-plot { height:clamp(182px,29cqw,280px); }
+  .foreign-sector .s-legend { row-gap:5px; }
+  .foreign-sector .s-legend span { overflow-wrap:anywhere; }
+  .foreign-sector .s-date { font-size:10px; display:block; color:var(--text-soft); }
+  .foreign-sector .s-warn { overflow-wrap:anywhere; }
+</style>
+<script>
+// The portfolio host loads this extension after the mainland view. Only HK/US
+// listings are handled here; other symbols retain their previous lifecycle.
+window.portfolioSector = ((native) => {
+  let current, returning;
+  const supports = symbol => portfolioForeign(symbol) || native.supports(symbol);
+  const tr = (zh,en) => current.language==="en" ? en : zh;
+  const get = selector => current.panel.querySelector(selector);
+  const safe = value => escapeHtml(String(value || "—"));
+  const num = (value,digits=2) => Number.isFinite(value) ? value.toLocaleString("en-US",
+    {minimumFractionDigits:digits,maximumFractionDigits:digits}) : "—";
+  const price = value => Number.isFinite(value) ? value.toLocaleString("en-US",
+    {minimumFractionDigits:2,maximumFractionDigits:8}) : "—";
+  const pct = (v,sign=true) => Number.isFinite(v) ? (v>0 && sign?"+":"")+num(v,v && Math.abs(v)<.005?3:2)+"%" : "—";
+  const color = n => n>0?"s-up":n<0?"s-down":"";
+  const change = v => `<b class="${color(v)}">${pct(v)}</b>`;
+  const cap = v => Number.isFinite(v) ? tr(num(v/1e8)+" 亿",num(v/1e9)+"B") : "—";
+  const multiple = n => Number.isFinite(n) ? num(n)+"×" : "—";
+  const empty = label => `<div class="s-empty" role="status">${label}</div>`;
+  const warning = label => `<div class="s-warn" role="status">${label}</div>`;
+  const cache = () => warning(tr("当前显示上次成功获取的数据，请留意日期。","Showing the last available data. Check the dates."));
+  const region = d => d.market==="HK" ? tr("港股","HK") : tr("美股","US");
+  const stamp = d => (d.market==="HK" ? tr("香港时间","HKT") : tr("美东时间","ET"))+" · "+safe(d.date)+" "+safe(d.time);
+  function message(error) {
+    const messages = {
+      unclassified:tr("该标的暂无富途行业分类，无法对比同行。","No industry classification for this security."),
+      reclassified:tr("行业归属已变更，请刷新。","Industry classification changed. Please refresh."),
+      login:tr("请点击顶部「行情 · 富途」连接行情，再刷新本页。","Connect Futu at the top, then refresh."),
+      denied:tr("当前富途行情权限不包含此项数据。","Your Futu quote permissions do not cover this data."),
+      rate:tr("富途请求较多，请稍后刷新。","Futu rate limit reached. Try again shortly.")
+    };
+    return messages[error] || tr("暂时无法读取行业数据，请稍后刷新。","Industry data unavailable. Try refreshing later.");
+  }
+  function overview(d) {
+    const a=d.summary, stock=d.stock;
+    const facts=[
+      [tr("行业涨幅排名","Industry rank"),a.rank?`${a.rank} / ${a.rankCount}`:"—"],
+      [tr("行业成分","Constituents"),num(a.count,0)+tr(" 只","")],
+      [tr("总市值","Market cap"),cap(a.cap)],[tr("成交额","Turnover"),cap(a.amount)],
+      [tr("市盈率 (TTM)","P/E (TTM)"),multiple(a.pe)],[tr("市净率","P/B"),multiple(a.pb)]
+    ];
+    let gap="";
+    if (stock.date===d.date && Number.isFinite(stock.change) && Number.isFinite(a.change)) {
+      const delta=stock.change-a.change;
+      gap = Math.abs(delta)<.005 ? tr("与行业基本持平","In line with industry") :
+        (delta>0?tr("跑赢行业","Ahead of industry by"):tr("跑输行业","Behind industry by"))+
+        ` <b class="${color(delta)}">${num(Math.abs(delta))}</b> ${tr("个百分点","pp")}`;
+    }
+    const breadth=[[a.up,"var(--up)"],[a.flat,"var(--border)"],[a.down,"var(--down)"]];
+    const concepts = d.concepts.slice(0,current.expanded?undefined:6);
+    return `<div class="issuer-title"><div class="s-line"><h3>${safe(d.industry)}</h3>
+      <b class="s-name ${color(a.change)}">${pct(a.change)}</b>
+      <span class="s-muted">${region(d)} · ${tr("行业指数当日涨跌","Daily industry index change")}</span></div>
+      <span class="s-muted">${stamp(d)}</span></div>
+      <div class="s-line"><span class="s-stock">${safe(stock.name)} ${change(stock.change)}</span><span>${gap}</span>
+      ${stock.date!==d.date?`<small>${tr("个股快照","Stock snapshot")} ${safe(stock.date)}</small>`:""}</div>
+      ${concepts.length ? `<div class="s-line s-tags"><span class="s-muted">${tr("相关概念","Themes")}</span>
+        ${concepts.map(c=>`<span>${safe(c)}</span>`).join("")}
+        ${d.concepts.length>6 ? `<button data-concepts aria-expanded="${current.expanded}" class="s-text">${current.expanded?tr("收起","Less"):tr("全部","All")+" "+d.concepts.length}</button>` : ""}
+        </div>` : ""}
+      <dl class="issuer-facts">${facts.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join("")}</dl>
+      <div class="s-line"><span class="s-up">${tr("上涨","Up")} ${a.up}</span><span class="s-muted">${tr("平盘","Flat")} ${a.flat}</span>
+      <span class="s-down">${tr("下跌","Down")} ${a.down}</span>
+      <div class="s-bar">${breadth.map(([n,c])=>n?`<i style="flex:${n};color:${c}"></i>`:"").join("")}</div></div>
+      <section class="s-chart"></section>
+      <div class="issuer-source"><span>${tr("富途行业指数 · 按同一市场、同一交易日的行业涨幅排名。行业统计可能包括同行表排除的非普通股和其他柜台。","Futu industry index · Ranked within its market and day. Industry totals may include other counters and non-equities.")}</span>
+      <span>${safe(d.currency)} · ${tr("行情可能延迟","May be delayed")}</span></div>`;
+  }
+
+  const periods = {"1m":["近1月","1M"],"3m":["近3月","3M"],"6m":["近6月","6M"],"1y":["近1年","1Y"]};
+  function trend() {
+    const box=get(".s-chart");
+    if (!box) return;
+    observer?.disconnect();
+    const {series,period}=current;
+    const segment=series.data?.ranges[period];
+    const options=Object.entries(periods).map(([key,label])=>
+      `<button class="market-segment${period===key?" active":""}" aria-pressed="${period===key}" data-period="${key}">${tr(...label)}</button>`).join("");
+    box.innerHTML=`<div class="s-line"><h4>${tr("累计涨跌幅","Cumulative change")}</h4>
+      <div class="market-segmented s-push" role="group">${options}</div></div>`;
+    if (!segment?.points.length) {
+      const hint = series.error ? message(series.error) : series.data ?
+        tr("该区间共同交易日不足，请试试更短的周期。","Not enough shared sessions. Try a shorter period.") :
+        tr("正在对齐个股、行业和大盘的交易日…","Aligning daily series…");
+      box.insertAdjacentHTML("beforeend",empty(hint));
+      return;
+    }
+    const note=tr("各线从同一交易日的 0% 起算。个股采用前复权日线，行业和大盘采用指数点位。盘中最后一点可能变化。",
+      "Rebased to the first shared trading day. Stock prices are forward adjusted. Index levels are unadjusted. The latest point can change intraday.");
+    box.insertAdjacentHTML("beforeend",`<div class="s-legend s-line"></div>
+      <div tabindex="0" class="s-plot" role="group" aria-label="${tr("累计涨跌幅，左右方向键查看每日数据","Performance. Use arrows for each day.")}"></div>
+      <div class="s-muted">${segment.partial?tr("可比期不足一个月。","Less than one month. "):""}${note}
+      ${!series.data.benchmark?tr("大盘数据不完整，暂不显示。","Benchmark unavailable."):""}</div>
+      ${series.error || series.data.stale?cache():""}`);
+    const plot=get(".s-plot");
+    if (observer) observer.observe(plot);
+    else draw();
+  }
+  function draw() {
+    const plot=current && get(".s-plot");
+    if (!plot) return;
+    const {series,period,overview}=current;
+    const points=series.data.ranges[period].points;
+    const lines=[
+      ["stock",overview.data.stock.name,"var(--accent)"],
+      ["industry",overview.data.industry,"#498adb"]
+    ];
+    if (series.data.benchmark) lines.push(["benchmark",tr(series.data.benchmark,overview.data.market==="HK"?"Hang Seng":"S&P 500"),"#18a28c"]);
+    const width=plot.clientWidth||680, height=plot.clientHeight||220, left=52, right=width-6, top=10, bottom=height-23;
+    const values=points.flatMap(p=>lines.map(([k])=>p[k]));
+    const min=Math.min(...values),max=Math.max(...values);
+    const rough=(max-min || 1)/4, scale=10**Math.floor(Math.log10(rough));
+    const unit=[1,1.5,2,2.5,3,4,5,6,8,10].find(n=>n*scale>=rough)*scale;
+    const lo=Math.floor(min/unit),hi=Math.max(lo+1,Math.ceil(max/unit));
+    const x=i=>left+(right-left)*i/(points.length-1),y=v=>top+(bottom-top)*(hi-v/unit)/(hi-lo);
+    let svg="";
+    for(let tick=lo;tick<=hi;tick++) {
+      const at=y(tick*unit);
+      svg+=`<path d="M${left} ${at}H${right}" stroke="${tick?"var(--border)":"var(--text-soft)"}" ${tick?"":'stroke-dasharray="4 3"'}/>
+        <text x="${left-6}" y="${at+3}" text-anchor="end">${+(tick*unit).toFixed(2)}%</text>`;
+    }
+    const ticks=Math.min(points.length,width<420?2:width<610?3:5);
+    for(let i=0;i<ticks;i++){
+      const j=Math.round(i*(points.length-1)/(ticks-1));
+      svg+=`<text x="${x(j)}" y="${height-4}" text-anchor="${i===0?"start":i===ticks-1?"end":"middle"}">${safe(points[j].date)}</text>`;
+    }
+    svg+=lines.map(([key,,c],i)=>`<polyline fill="none" stroke="${c}" stroke-width="${i?1.6:2}" stroke-linejoin="round"
+      points="${points.map((p,j)=>x(j).toFixed(1)+","+y(p[key]).toFixed(1)).join(" ")}"/>`).reverse().join("");
+    plot.innerHTML=`<svg viewBox="0 0 ${width} ${height}" fill="var(--text-soft)" font-size="10.5" aria-hidden="true">${svg}<g></g></svg>`;
+    let index;
+    function show(j){
+      const i=Math.max(0,Math.min(points.length-1,j));
+      if (index===i) return;
+      const p=points[index=i];
+      get(".s-legend").innerHTML=lines.map(([key,name,c])=>
+        `<span><i style="background:${c}"></i>${safe(name)} <b>${pct(p[key])}</b></span>`).join("")+
+        `<time class="s-push s-muted">${safe(p.date)}</time>`;
+      plot.querySelector("g").innerHTML=(i===points.length-1?"":`<path d="M${x(i)} ${top}V${bottom}" stroke="var(--text-soft)" stroke-dasharray="3 3"/>`)+
+        lines.map(([key,,c])=>`<circle cx="${x(i)}" cy="${y(p[key])}" r="3.5" fill="${c}" stroke="var(--bg)"/>`).join("");
+    }
+    plot.onpointermove=plot.onpointerdown=e=>show(Math.round((e.clientX-plot.getBoundingClientRect().left-left)*(points.length-1)/(right-left)));
+    plot.onpointerleave=plot.onblur=()=>show(points.length-1);
+    plot.onkeydown=e=>{
+      if (!["ArrowRight","ArrowLeft","Home","End"].includes(e.key)) return;
+      e.preventDefault();
+      show(e.key==="Home"?0:e.key==="End"?points.length-1:index+(e.key==="ArrowRight"?1:-1));
+    };
+    show(points.length-1);
+  }
+  const observer=typeof ResizeObserver==="undefined" ? null : new ResizeObserver(draw);
+
+  function peers(d) {
+    const anchor=d.rows[0];
+    const notes = [
+      tr("富途同行按上市代码列出，剔除权证、基金及其他币种柜台。涨跌为常规时段相对昨收，250 日按历史参考收盘价计算。","Futu listed stocks only. Day compares regular price to prior close. 250D uses the historical reference price."),
+      tr("市盈率、ROE 和股息率取近 12 个月。","P/E, ROE and yield use trailing 12 months.")
+    ];
+    if (d.reportDate) {
+      notes.push(tr(`东方财富年报以本股 ${safe(d.reportDate)} 为准，财年起止各相差不超过 15 天，共 ${d.reportCount} 只。上年基数非正时不列增速。`,
+        `Eastmoney financials match both fiscal endpoints within 15 days of the selected stock (year ended ${safe(d.reportDate)}, ${d.reportCount} stocks). No growth for non-positive bases.`));
+      if (d.rows.length>d.reportLimit) notes.push(tr(`年报对比限本股及市值前 ${d.reportLimit-1} 只同行。`,`Annual comparison covers this stock and the ${d.reportLimit-1} largest peers.`));
+    } else notes.push(tr("缺少可比年报，暂不显示年报指标。","No comparable annual reports available."));
+    if (d.unavailable) notes.push(tr(`另有 ${d.unavailable} 只行情不可用。`,`${d.unavailable} listings have no quote.`));
+    if (anchor.currency!==d.currency) notes.push(tr("本股单独标注币种，不参与排序。","The pinned listing has its own currency and is not ranked."));
+    return `<div class="issuer-title"><div class="s-line"><h3>${safe(d.industry)}</h3>
+      <span class="s-muted">${region(d)} · ${safe(d.currency)}</span></div><span class="s-muted">${tr("本股快照","Stock snapshot")} · ${stamp(d)}</span></div>
+      <div class="s-line s-search"><input type="search" class="s-filter" placeholder="${tr("搜索同行名称或代码","Find name or ticker")}" aria-label="${tr("搜索同行","Search peers")}">
+      <span class="s-muted" data-result></span>
+      <span class="s-muted s-push">${tr("本股置顶 · 点表头排序，点公司看 K 线","Pinned stock · Select header to sort, company to chart")}
+      <span class="s-pan">${tr(" · 左右滑动查看更多"," · Scroll for more")}</span></span></div>
+      <div class="s-scroll"><table><thead></thead><tbody></tbody></table></div>
+      <div class="issuer-source"><div>${notes.join(" ")}</div></div>`;
+  }
+  function table() {
+    const {sort,desc,query}=current;
+    const d=current.peers.data;
+    const [anchor,...others]=d.rows;
+    const keyword=query.trim().toLowerCase();
+    const results=others.filter(r=>{
+      const symbol=r.symbol.toLowerCase();
+      return r.name.toLowerCase().includes(keyword) || symbol.slice(0,-3).includes(keyword) || symbol===keyword;
+    });
+    const cols=[
+      ["name",tr("公司","Company")],["cap",tr("总市值","Mkt cap")],["close",tr("最新价","Price")],
+      ["change",tr("当日涨跌","Day")],["trailing",tr("近250日","250D")],["pe",tr("市盈率","P/E")],
+      ["pb",tr("市净率","P/B")],["roe","ROE"],["dividend",tr("股息率","Yield")]
+    ];
+    if(d.reportDate) cols.push(["revenueYoY",tr("营收同比","Revenue YoY")],["profitYoY",tr("归母净利同比","Profit YoY")],
+      ["margin",tr("毛利率","Gross margin")],["reportDate",tr("年报期末","Fiscal end")]);
+    const by = cols.some(([k])=>k===sort)?sort:"cap";
+    results.sort((a,b)=>{
+      if(a[by]==null || b[by]==null) return Number(a[by]==null)-Number(b[by]==null);
+      const delta=typeof a[by]==="string" ? a[by].localeCompare(b[by],"zh") : a[by]-b[by];
+      return delta*(desc?-1:1);
+    });
+    function row(r) {
+      const unit=r.currency===d.currency?"":" "+safe(r.currency);
+      const cells=cols.map(([key])=>{
+        const value=r[key];
+        if(key==="name") return `<td><button class="s-text"><span class="s-company" title="${safe(r.name)}">${safe(r.name)}</span><span class="s-code">${safe(r.symbol.slice(0,-3))}</span></button></td>`;
+        if(key==="cap") return `<td>${cap(value)}${unit}</td>`;
+        if(key==="close") return `<td>${price(value)}${unit}${r.date!==d.date?`<span class="s-date">${safe(r.date)}</span>`:""}</td>`;
+        if(key==="reportDate") return `<td>${safe(value)}</td>`;
+        if(key==="pe"||key==="pb") return `<td>${key==="pe" && value<0 ? tr("亏损","Loss") : num(value)}</td>`;
+        if(["roe","margin","dividend"].includes(key)) return `<td>${pct(value,false)}</td>`;
+        return `<td class="${color(value)}">${pct(value)}</td>`;
+      });
+      return `<tr data-peer="${safe(r.symbol)}"${r===anchor?' class="s-current"':""}>${cells.join("")}</tr>`;
+    }
+    get("[data-result]").textContent=tr(`${results.length} 只同行股`,`${results.length} peers`);
+    get("thead").innerHTML=`<tr>${cols.map(([key,label])=>
+      `<th scope="col" aria-sort="${by!==key?"none":desc?"descending":"ascending"}"><button class="s-text" data-sort="${key}">${label}${by!==key?"":desc?" ↓":" ↑"}</button></th>`).join("")}</tr>`+row(anchor);
+    get("tbody").innerHTML=results.length?results.map(row).join(""):
+      `<tr><td colspan="${cols.length}">${tr("没有匹配的同行","No matching peers")}</td></tr>`;
+    get(".s-scroll").scrollTop=0;
+  }
+  function busy() {
+    const pending=current[current.page].busy || (current.page==="overview" && current.series.busy);
+    const button=get("[data-s-refresh]");
+    button.disabled=!!pending;
+    button.classList.toggle("loading",!!pending);
+    current.panel.setAttribute("aria-busy",String(!!pending));
+  }
+  function render() {
+    const {panel,page,query}=current;
+    const {data,error}=current[page];
+    observer?.disconnect();
+    const tabs=[["overview",tr("行业概览","Industry")],["peers",tr("同行对比","Peers")]];
+    const refresh=tr("刷新","Refresh");
+    const loading=page==="peers"?tr("正在读取同行行情和可比年报…","Loading peers and annual reports…"):tr("正在读取行业行情…","Loading industry data…");
+    panel.innerHTML=`<section class="issuer sector-local foreign-sector">
+      <div class="issuer-nav">${tabs.map(([id,label])=>
+        `<button class="security-nav-tab${id===page?" active":""}" data-sector-page="${id}" aria-pressed="${id===page}">${label}</button>`).join("")}
+        <button class="btn workspace-reload" data-s-refresh aria-label="${refresh}">${reloadIconMarkup()}<span>${refresh}</span></button></div>
+      ${data && error?warning(message(error)):""}${data && (data.stale || error)?cache():""}
+      ${data?(page==="overview"?overview(data):peers(data)):empty(error?message(error):loading)}</section>`;
+    get(".foreign-sector").onclick=click;
+    if(data && page==="peers") {
+      const input=get(".s-filter");
+      input.value=query;
+      input.oninput=()=>{current.query=input.value;table();};
+      table();
+    } else if(data) trend();
+    busy();
+    reportSize();
+  }
+  async function request(s,entry,page,refresh,board) {
+    entry.busy=true;
+    entry.error=null;
+    try {
+      const result=await window.__FT_KLINE_APP__.action("foreign_sector",{symbol:s.symbol,page,refresh,board},30000);
+      if (!result || result.symbol!==s.symbol || result.page!==page) throw Error();
+      if (!result.ok) entry.error=result.error || "unavailable";
+      else if (!result.board || (board && result.board!==board)) throw Error();
+      else entry.data=result;
+    } catch {
+      entry.error="unavailable";
+    } finally {
+      entry.busy=false;
+    }
+  }
+  async function load(s,refresh=false) {
+    const page=s.page, entry=s[page];
+    if(refresh) {
+      s[page==="peers"?"overview":"peers"]={};
+      if(page==="peers") s.series={};
+    }
+    const task=entry.busy || (entry.data && !refresh) ? null : request(s,entry,page,refresh);
+    render();
+    if(task) {
+      await task;
+      if(current!==s || s[page]!==entry || s.page!==page) return;
+      if(entry.data && s.series.data?.board!==entry.data.board) s.series={};
+      render();
+    }
+    if(page!=="overview" || !entry.data || entry.busy || entry.error || s.series.busy || (s.series.data && !refresh)) return;
+    const series=s.series;
+    const trendTask=request(s,series,"trend",refresh,entry.data.board);
+    busy();
+    await trendTask;
+    if(current!==s || s.series!==series || s.page!==page) return;
+    if(!series.data?.ranges[s.period]?.points.length && series.data?.ranges["1m"]?.points.length) s.period="1m";
+    trend();
+    busy();
+    reportSize();
+  }
+  function click(e) {
+    const s=current;
+    const d=e.target.closest("button")?.dataset || {};
+    const row=e.target.closest("[data-peer]");
+    if (row) {
+      const peer=s.peers.data.rows.find(r=>r.symbol===row.dataset.peer);
+      if(!peer) return;
+      returning={symbol:s.symbol,query:s.query,sort:s.sort,desc:s.desc,period:s.period};
+      openTickerSymbolChart(peer.symbol,peer.name).then(()=>{
+        const original=workspaceTabForSymbol(s.symbol);
+        if(original && current!==s && peer.symbol!==s.symbol) original.securityTab="sector";
+      }).catch(console.warn);
+    } else if(d.sectorPage && d.sectorPage!==s.page) {
+      s.page=d.sectorPage;
+      load(s);
+    } else if("sRefresh" in d) load(s,true);
+    else if("concepts" in d) {
+      s.expanded=!s.expanded;
+      render();
+      get("[data-concepts]").focus({preventScroll:true});
+    } else if(d.period) {
+      s.period=d.period;
+      trend();
+      get(`[data-period="${d.period}"]`).focus({preventScroll:true});
+      reportSize();
+    } else if(d.sort) {
+      s.desc=d.sort===s.sort?!s.desc:d.sort!=="name";
+      s.sort=d.sort;
+      table();
+      get(`[data-sort="${d.sort}"]`).focus({preventScroll:true});
+    }
+  }
+  function sync(panel,symbol,name,tab,language) {
+    if(tab!=="sector" || !portfolioForeign(symbol)) {
+      if(current) {
+        observer?.disconnect();
+        current.panel.removeAttribute("aria-busy");
+        current=null;
+      }
+      return native.sync(panel,symbol,name,tab,language);
+    }
+    if(native.active) native.sync(panel,symbol,name,tab,language);
+    if(current?.symbol!==symbol || current.panel!==panel) {
+      const saved=returning?.symbol===symbol?returning:null;
+      returning=null;
+      current={symbol,panel,language,page:saved?"peers":"overview",period:"3m",expanded:false,
+        overview:{},peers:{},series:{},query:"",sort:"cap",desc:true,...saved};
+      dismissActivityNotice();
+      load(current);
+    } else if(current.language!==language) {
+      current.language=language;
+      render();
+    }
+    return true;
+  }
+  return {supports,sync,get active(){return !!current || native.active;},
+    refresh:()=>current ? (!get("[data-s-refresh]").disabled && load(current,true)) : native.refresh()};
+})(window.portfolioSector);
+</script>

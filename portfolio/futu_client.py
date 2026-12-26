@@ -18,6 +18,7 @@ SERVICE = "SuperKLine Portfolio · Futu"
 SCOPE = "quote:read"
 LOGIN = "请在持仓面板连接富途，只勾选「查询行情」后再试。"
 _CODE = re.compile(r"(?:HK\.[0-9]{5}|US\.[A-Z][A-Z0-9]*(?:[.-][A-Z0-9]+)*)")
+_PLATE = re.compile(r"(?:HK|US)\.LIST[0-9]{1,12}")
 
 
 class FutuError(ValueError):
@@ -163,6 +164,17 @@ def _read(kind, code, params):
     if kind in ("quote", "snapshot"):
         path = "stock-quote" if kind == "quote" else "snapshot"
         options = {"json": {"code_list": [code]}}
+    elif kind == "snapshots":
+        path, options = "snapshot", {"json": {"code_list": list(code)}}
+    elif kind == "owner-plate":
+        path, options = code + "/owner-plate", {"params": {}}
+    elif kind == "plate-list":
+        path, options = kind, {"params": {"market": code, "plate_class": "INDUSTRY"}}
+    elif kind == "plate-stock":
+        query = {"plate_code": code, "limit": 1000}
+        if "next_key" in params:
+            query["next_key"] = params["next_key"]
+        path, options = kind, {"params": query}
     elif kind == "valuation":
         path, options = code + "/valuation/detail", {"params": params}
     elif kind == "order-book":
@@ -186,20 +198,41 @@ def _read(kind, code, params):
         raise FutuError("当前富途账号没有此项行情权限。", 403)
     if status == -10:
         raise FutuError("富途暂无该标的对应时段的数据。", 404)
+    if status == -11:
+        raise FutuError("富途请求过于频繁，稍后重试。", 429)
     if status != 0:
         raise FutuError("富途未能返回行情，请检查标的和可用额度后重试。")
     data = response.get("data")
-    if kind == "history-kline":
+    if kind in ("history-kline", "plate-stock"):
         return {"data": data or {}, "pagination": response.get("pagination") or {}}
     if not isinstance(data, (list, dict)):
         raise FutuError("富途未返回有效行情。")
     return data
 
 
+def _allowed(kind, code):
+    if kind == "snapshots":
+        return (isinstance(code, tuple) and 1 <= len(code) <= 400
+                and all(isinstance(c, str) and len(c) <= 28 and (_CODE.fullmatch(c) or _PLATE.fullmatch(c))
+                        and c[:2] == code[0][:2] for c in code))
+    if not isinstance(code, str) or len(code) > 28:
+        return False
+    if kind == "plate-list":
+        return code in ("HK", "US")
+    if kind == "plate-stock":
+        return bool(_PLATE.fullmatch(code))
+    if kind == "kline" and (code in ("HK.800000", "US..SPX") or _PLATE.fullmatch(code)):
+        return True
+    return bool(_CODE.fullmatch(code))
+
+
 def request(kind, code, **params):
     """Coalesce simultaneous requests. Values are read-only, bounded and memory-only."""
-    if len(code) > 28 or not _CODE.fullmatch(code):
+    if not _allowed(kind, code):
         raise FutuError("无效的港美股代码。", 400)
+    if kind == "snapshots":
+        # Hundreds of raw snapshots can be several MB. Cache compact sector rows instead.
+        return _read(kind, code, params)
     key = (kind, code, tuple(sorted(params.items())))
     with _STRIPES[hash(key) % len(_STRIPES)]:
         with _LOCK:

@@ -35,6 +35,7 @@ from futu_client import CALLBACK, FutuError, login
 import foreign_bars
 import foreign_book
 import foreign_company
+import foreign_sector
 import company
 import etf
 import exposure
@@ -288,6 +289,10 @@ async def action(request):
         except etf.FEED_ERRORS:
             result = {"ok": False}
         return JSONResponse({"structuredContent": result})
+    if name == "foreign_sector":
+        result = await foreign_sector.fetch(args.get("symbol"), page=args.get("page"),
+                                            board=args.get("board"), refresh=args.get("refresh") is True)
+        return JSONResponse({"structuredContent": result})
     if name == "foreign_company":
         result = await foreign_company.fetch(args.get("symbol"), page=args.get("page"),
                                              refresh=args.get("refresh") is True)
@@ -348,7 +353,8 @@ async def upload(request):
 
 def application(host, root):
     views = "".join((BASE / file).read_text() for file in (
-        "etf.html", "overlap.html", "fundamentals.html", "ownership.html", "company.html", "market.html", "sector.html",
+        "etf.html", "overlap.html", "fundamentals.html", "ownership.html", "company.html", "market.html",
+        "sector.html", "foreign_sector.html",
     ))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text().replace("<!-- portfolio-analysis -->", (BASE / "analysis.html").read_text(), 1)

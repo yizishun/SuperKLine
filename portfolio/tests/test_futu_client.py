@@ -93,6 +93,31 @@ class FutuTests(unittest.TestCase):
         self.assertEqual(self.send.call_args.args[0], "/api/v1.0/quote/HK.09888/valuation/detail")
         self.assertEqual(self.send.call_args.kwargs["params"], {"valuation_type": 2, "interval_type": 6})
 
+    def test_sector_routes_and_market_boundaries(self):
+        for kind, code in (("plate-list", "SH"), ("owner-plate", "SH.600000"),
+                           ("plate-stock", "US.AAPL"), ("plate-stock", "HK.LIST1/../orders"),
+                           ("snapshots", ()), ("snapshots", ("HK.09888", "US.AAPL")),
+                           ("snapshots", ("US.TEST",)*401), ("kline", "US..OTHER"),
+                           ("quote", "US..SPX"), ("snapshot", "HK.800000")):
+            with self.assertRaises(client.FutuError):
+                client.request(kind, code)
+        self.send.assert_not_called()
+        self.auth.finish(self.start()["state"][0], "test", "browser")
+        self.send.return_value = dict(ret_code=0, data={}, pagination={"has_more": False})
+        client.request("owner-plate", "US.BIDU")
+        self.assertEqual(self.send.call_args.args[0], "/api/v1.0/quote/US.BIDU/owner-plate")
+        client.request("plate-list", "US")
+        self.assertEqual(self.send.call_args.kwargs["params"], {"market": "US", "plate_class": "INDUSTRY"})
+        result = client.request("plate-stock", "HK.LIST23360", next_key="next")
+        self.assertEqual(self.send.call_args.kwargs["params"],
+                         {"plate_code": "HK.LIST23360", "limit": 1000, "next_key": "next"})
+        self.assertFalse(result["pagination"]["has_more"])
+        client.request("snapshots", ("HK.LIST1", "HK.LIST2"))
+        self.assertEqual(self.send.call_args.kwargs["json"]["code_list"], ["HK.LIST1", "HK.LIST2"])
+        for code in ("HK.LIST1", "US.LIST2004", "HK.800000", "US..SPX"):
+            client.request("kline", code, ktype=2, autype=0, num=280)
+            self.assertEqual(self.send.call_args.args[0], "/api/v1.0/quote/" + code + "/cur-kline")
+
     def test_expired_access_retries_only_once(self):
         self.auth.finish(self.start()["state"][0], "test", "browser")
         self.send.side_effect = [client.FutuError("expired", 401),
