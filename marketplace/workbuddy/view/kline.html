@@ -4378,6 +4378,7 @@ function marketBoardsUnavailableMessage(data) {
 function renderMarketWorkspace() {
   const panel = document.getElementById("marketWorkspacePanel");
   if (!panel) return;
+  if (globalThis.portfolioMarket) return globalThis.portfolioMarket.sync(panel, activeSecurityTab, viewLanguage);
   const pulseResult = marketPulseData || {};
   const pulse = pulseResult.market_pulse || {};
   const indexGroups = marketIndexGroupsMarkup(marketTickerItems);
@@ -4818,7 +4819,7 @@ function setSecurityTab(tab) {
     // make the visible index cards wait behind it.
     loadMarketTicker().catch(console.warn);
   }
-  if (tab === "market" && !marketPulseData && !marketPulseLoading) {
+  if (tab === "market" && !marketPulseData && !marketPulseLoading && !globalThis.portfolioMarket) {
     scheduleMarketPulseLoad();
   } else if (tab === "dragon" && !marketPulseData && !marketPulseLoading) {
     loadMarketPulse().catch(console.warn);
@@ -12610,6 +12611,7 @@ function scheduleChartDataRetry() {
   }, CHART_DATA_RETRY_MS);
 }
 async function refreshMarketData(isRetry = false) {
+  if (!isRetry && globalThis.portfolioMarket?.active) return globalThis.portfolioMarket.refresh();
   if (!isRetry && globalThis.portfolioSecurity?.active) return globalThis.portfolioSecurity.refresh();
   const informationPage = typeof activeSecurityTab !== "undefined" && ["news", "company"].includes(activeSecurityTab);
   if (chartDataRefreshInFlight || (informationPage && securityWorkspaceLoading)) return;
@@ -12893,7 +12895,7 @@ async function selectWorkspaceTab(id) {
   if (globalThis.portfolioSecurity) setSecurityTab(activeSecurityTab);
   await syncRenderedChartView(tab.payload);
   if (!tab.workspace && !tab.workspaceLoading) loadSecurityWorkspace(tab.symbol, tab.name).catch(console.warn);
-  if (activeSecurityTab === "market" && !marketPulseData && !marketPulseLoading) loadMarketPulse().catch(console.warn);
+  if (activeSecurityTab === "market" && !marketPulseData && !marketPulseLoading && !globalThis.portfolioMarket) loadMarketPulse().catch(console.warn);
   if (activeSecurityTab === "sector" && !tab.intelligence && !tab.intelligenceLoading) loadSecurityIntelligence(tab.symbol, tab.name).catch(console.warn);
 }
 async function closeWorkspaceTab(id) {

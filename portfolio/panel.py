@@ -30,6 +30,9 @@ from tools import cn_quotes
 import company
 import etf
 import exposure
+import market
+import market_breadth
+import market_indices
 import overview
 import performance
 
@@ -106,8 +109,23 @@ async def analysis(request):
                 if result.get("as_of") != day:
                     return error("账单日期已变化，请重新加载页面。", 409)
                 return JSONResponse(result)
-        if part == "overview" and request.method == "GET":
-            return JSONResponse(overview.summarize(day, rows, await overview.quotes(rows)))
+        if part in {"overview", "market"} and request.method == "GET":
+            summary = overview.summarize(day, rows, await overview.quotes(rows))
+            if part == "overview":
+                return JSONResponse(summary)
+            items = [dict(symbol=r["symbol"], name=r["name"], value=r["value"]) for r in summary["items"]]
+            data = await exposure.analyze(items, refresh=refresh)
+            # The chart only needs percentages. Do not pass amounts, costs or brokerage details.
+            total = data["total"]
+            dates = sorted({f["date"] for f in data["funds"] if f["coverage"] and f["date"]})
+            return JSONResponse(dict(
+                ok=True, as_of=day, quoteTime=summary["quoteTime"], quoteFrom=summary["quoteFrom"],
+                fundDates=dates, stocks=[
+                    dict(symbol=r["symbol"], weight=r["weight"],
+                         direct=r["direct"] * 100 / total if total else 0)
+                    for r in data["stocks"]
+                ],
+            ))
         if part == "exposure" and request.method == "POST":
             body = await request.json()
             if not isinstance(body, dict) or "prices" not in body:
@@ -165,6 +183,21 @@ workbench_edit_status workbench_draw_many ack_render
 async def action(request):
     body = await request.json()
     name, args = body["action"], body["arguments"]
+    if name in {"market_map", "market_breadth", "market_indices"}:
+        refresh = args.get("refresh") is True
+        try:
+            if name == "market_map":
+                period = args.get("period")
+                if period not in ("day", "5d", "1m", "3m"):
+                    return error("不支持的市场周期。")
+                data = await asyncio.to_thread(market.snapshot, period, refresh=refresh)
+                result = {**data, "ok": True}
+            else:
+                provider = market_indices if name == "market_indices" else market_breadth
+                result = await provider.snapshot(refresh=refresh)
+        except etf.FEED_ERRORS:
+            result = {"ok": False}
+        return JSONResponse({"structuredContent": result})
     if name in {"company_overview", "company_financials", "company_valuation", "company_ownership", "company_related"}:
         result = await company.fetch(args.get("symbol"), refresh=args.get("refresh") is True,
                                      page=name.removeprefix("company_"))
@@ -220,7 +253,9 @@ async def upload(request):
 
 
 def application(host, root):
-    views = "".join((BASE / file).read_text() for file in ("etf.html", "overlap.html", "fundamentals.html", "ownership.html", "company.html"))
+    views = "".join((BASE / file).read_text() for file in (
+        "etf.html", "overlap.html", "fundamentals.html", "ownership.html", "company.html", "market.html",
+    ))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text().replace("<!-- portfolio-analysis -->", (BASE / "analysis.html").read_text(), 1)
     app = Starlette(

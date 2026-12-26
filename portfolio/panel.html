@@ -295,8 +295,10 @@ async function loadBook(){
 }
 function setBook(open){
   bookOpen=open;
-  toggle.disabled=!active;
-  book.hidden=!open||!active;
+  // An index has no order book. Keep the user's preference for the next security.
+  const index=/^(?:000\d{3}\.XSHG|399\d{3}\.XSHE|100\.[A-Z0-9]+)$/.test(active);
+  toggle.disabled=!active||index;
+  book.hidden=!open||toggle.disabled;
   toggle.setAttribute('aria-expanded',String(!book.hidden));
   loadBook();
 }
@@ -431,6 +433,11 @@ window.addEventListener('message',async e=>{
       hostCapabilities:{serverTools:{}},hostContext:{portfolio:true,displayMode:'fullscreen',availableDisplayModes:['fullscreen'],theme:'light',locale:'zh-CN',platform:'desktop'},toolResult:initial
     };
     else if(method==='tools/call'&&params.name==='ft_kline_app_action'){
+      if(params.arguments.action==='market_weights'){
+        const query=new URLSearchParams({broker:account.id,as_of:account.as_of,
+          refresh:params.arguments.arguments.refresh===true?'1':'0'});
+        return answer({result:{structuredContent:await api('analysis/market?'+query)}});
+      }
       if(params.arguments.action==='etf_peers'){
         // Only pass listed-fund candidates from the current account to this frame.
         const items=account.items.filter(p=>/^(5[12368]\d{4}\.XSHG|15\d{4}\.XSHE)$/.test(p.symbol))
