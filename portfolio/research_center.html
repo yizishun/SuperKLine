@@ -7,7 +7,6 @@
 #researchCenter .heading > button[aria-pressed=true] { color:var(--text); }
 #researchCenter .heading > button[aria-pressed=true]:after { content:""; position:absolute; bottom:-1px; left:0; right:0; height:2px; background:var(--accent); }
 #researchCenter .heading > button:disabled { cursor:default; opacity:.6; }
-#researchSimulation { display:flex; gap:4px; align-items:center; }
 #researchCenter #researchClose { gap:0; }
 #researchCenter .tools { margin-left:auto; gap:6px; }
 #researchCenter .btn { display:inline-flex; align-items:center; gap:5px; }
@@ -88,7 +87,6 @@
 }
 @media(max-width:460px) {
   #researchCenter .heading { column-gap:9px; }
-  #researchSimulation svg { display:none; }
   #researchCenter .statsLine { gap:2px 10px; }
   #researchCenter .statsLine strong { width:100%; }
   #researchCenter .barline { gap:7px; }
@@ -106,7 +104,7 @@
       <button id="researchRecordsTab" aria-controls="researchList" aria-pressed="true">研究记录</button>
       <button id="researchWatchTab" aria-controls="researchWatch" aria-pressed="false">AI 观察</button>
       <button id="researchScheduleTab" aria-controls="researchSchedule" aria-pressed="false">主动研究</button>
-      <button id="researchSimulation" disabled title="模拟投资将在后续开放" aria-label="模拟投资，后续开放">模拟投资<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg></button>
+      <button id="researchSimulation" aria-controls="paperTrading" aria-pressed="false">模拟投资</button>
       <small id="researchState"></small>
       <div class="tools">
         <button class="btn" id="researchRefresh" aria-label="刷新研究中心"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg><span>刷新</span></button>
@@ -116,6 +114,7 @@
     <div id="researchError" role="status"></div>
     <div id="researchWatch" hidden><!-- research-watch --></div>
     <div id="researchSchedule" hidden><!-- research-schedule --></div>
+    <div id="paperTrading" hidden><!-- paper-trading --></div>
     <div id="researchList" hidden>
       <div class="barline">
         <h2>今日统计</h2><small id="researchDate"></small>
@@ -197,7 +196,9 @@ window.portfolioResearch=(()=>{
     ...window.createResearchWatch({load,selectDetail,selectScope,stamp,metricGrid})};
   const plan={tab:$('#researchScheduleTab'),view:$('#researchSchedule'),path:'research?schedule=1',
     ...window.createResearchSchedule({load,selectDetail,scheduledRecords,stamp,metricGrid,statuses,pending,taskRow})};
-  const sections=[watch,plan];
+  const paper=Object.assign(window.createPaperTrading({load,stamp,metricGrid}),{
+    tab:$('#researchSimulation'),view:$('#paperTrading'),postPath:'paper'});
+  const sections=[watch,plan,paper];
   let timer,request,writing,data,detail,base,conflict,scope='',id=0,offset=0,section=null;
 
   function inputs(){
@@ -414,7 +415,7 @@ window.portfolioResearch=(()=>{
     const path=id?'research?id='+id:section?section.path:params.toString()?'research?'+params:'research';
     let next=0,saved=false;
     try{
-      let response=await api(post?'research':path,post?JSON.stringify(post):null,control.signal);
+      let response=await api(post?(section?.postPath||'research'):path,post?JSON.stringify(post):null,control.signal);
       if(control!==request)return;
       if(id){
         if(response.item?.id!==id)throw Error();
@@ -465,6 +466,7 @@ window.portfolioResearch=(()=>{
         feedback.textContent=[400,409,422,429].includes(err.status)?err.message:'未收到提交结果，请刷新核对任务记录后再试。';
       }else{
         if(loading)state.textContent='';
+        if(section&&!id)section.readFailed?.();
         error.textContent=err.status===400?err.message:'读取失败，请刷新重试。';
       }
     }finally{
@@ -498,7 +500,9 @@ window.portfolioResearch=(()=>{
   }
   function selectTab(next){
     if(writing||(!id&&section===next))return;
+    section?.leave?.();
     section=next;
+    section?.enter?.(detail?detail.item.symbol:scope);
     offset=0;
     selectDetail(0);
   }
@@ -510,6 +514,7 @@ window.portfolioResearch=(()=>{
   }
   function selectScope(code,source=''){
     if(writing)return;
+    section?.leave?.();
     if(section)filter.value=kind.value='';
     if(source||code&&kind.value==='scheduled')kind.value=source;
     section=null;
@@ -567,6 +572,7 @@ window.portfolioResearch=(()=>{
   }
   function open(code='',taskId=0){
     if(writing)return;
+    section?.leave?.();
     window.portfolioAnalysis?.close();
     window.portfolioEventCenter?.close();
     window.portfolioMonitor?.close();
@@ -590,6 +596,7 @@ window.portfolioResearch=(()=>{
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape'&&!panel.hidden&&!dialog.open&&!list.matches(':popover-open')&&
         !(e.target.type==='search'&&e.target.value)){
+      if(section?.escape?.())return;
       if(id)selectDetail(0);
       else close();
     }

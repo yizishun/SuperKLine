@@ -131,9 +131,28 @@ tool_timeout_sec = 65
 
 没有异动也会研究。Codex 可以用公开只读 MCP 和网络搜索核查指数、板块、同行与新闻。上下文包含同市场最近两份主动研究摘要、活跃 AI 观察代码、近四天的公开涨跌幅线索和有关的近期缓存新闻标题。数据附有时间，历史线索须重新核实。没有可验证的目标市场行情时，任务记为失败。报告可以不推荐任何观察标的。新计划必须限定在本市场并通过个股行情核验，再按「AI 观察」的开关、容量和额度处理。
 
-离线日历仅用于主动研究。半日市跳过午间，盘后时间按提前收市的时长前移。临时停市可能未收录。超出已收录年份时暂停该市场的主动研究，更新 `research_calendar.py` 后再启用。沪深交易日参考上交所的 [2026 年](https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20251222_10802510.shtml) 和 [2027 年](https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20261224_10842072.shtml) 休市安排。港股参考港交所的 [2026 年](https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2025/cc_SEHK_CT_075_2025.pdf) 和 [2027 年](https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2026/cc_SEHK_CT_077_2026.pdf) 通告。美股参考 [NYSE 2026–2028 年交易日历](https://ir.theice.com/press/news-details/2025/NYSE-Group-Announces-2026-2027-and-2028-Holiday-and-Early-Closings-Calendar/default.aspx)。
+主动研究与模拟投资共用离线交易日历。半日市跳过午间，盘后时间按提前收市的时长前移。临时停市可能未收录。超出已收录年份时暂停该市场的主动研究，更新 `research_calendar.py` 后再启用。沪深交易日参考上交所的 [2026 年](https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20251222_10802510.shtml) 和 [2027 年](https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20261224_10842072.shtml) 休市安排。港股参考港交所的 [2026 年](https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2025/cc_SEHK_CT_075_2025.pdf) 和 [2027 年](https://www.hkex.com.hk/-/media/HKEX-Market/Services/Circulars-and-Notices/Participant-and-Members-Circulars/SEHK/2026/cc_SEHK_CT_077_2026.pdf) 通告。美股参考 [NYSE 2026–2028 年交易日历](https://ir.theice.com/press/news-details/2025/NYSE-Group-Announces-2026-2027-and-2028-Holiday-and-Early-Closings-Calendar/default.aspx)。
 
-只读 MCP 通过 `research_records(section="schedule")` 查看安排与最近报告，再用 `research_records(job_id=编号)` 查看正文。市场报告没有单一证券代码，不能直接跳至某只股票的 K 线。「模拟投资」仍为预留页签，不生成委托。
+只读 MCP 通过 `research_records(section="schedule")` 查看安排与最近报告，再用 `research_records(job_id=编号)` 查看正文。市场报告没有单一证券代码，不能直接跳至某只股票的 K 线。
+
+### 模拟投资
+
+打开「研究中心 → 模拟投资」。Codex 自由投资、事件驱动、中长期投资、趋势投资各有 **100,000 元虚拟本金**。账户名用于区分策略，本阶段只接受手动模拟委托。研究报告不会触发交易，模拟操作不调用模型，不发送消息，也不连接券商。
+
+1. 选择账户，填写沪深 A 股或场内 ETF 的六位代码。也可从单只证券的研究记录或报告切换到模拟投资，系统会带入支持的代码。确认名称、交易日、买卖方向、报价时间、限价和数量。
+2. 点「预览委托」查看费用和预计冻结或到账金额。「返回修改」不会记账。确认后查看「委托」，未成交部分可撤销。休市时也能挂单，页面标明对应的委托交易日。
+3. 在「持仓」核对成本、报价时间、市值、可卖和冻结数量。「成交」按每次消耗的盘口档位列明金额和费用。「资金流水」记录初始资金、冻结、成交和解冻。冻结只减少可用资金，成交才改变现金余额。委托显示最近 100 条以及全部未结委托，成交与流水各显示最近 100 条。
+
+**模拟撮合规则**
+
+- 只在北京时间 09:30–11:30、13:00–14:57 模拟成交，午休保留委托。委托日 14:57 释放未成交部分，之后的委托排到下一个交易日。离线日历缺失时仍可查看记录，暂停新委托。
+- 连续竞价时，有未结委托的证券约每 5 秒查一次腾讯五档，仅持仓的证券约每 30 秒查一次。按代码合并请求，分批轮询。关闭浏览器后服务可以继续运行，电脑休眠、断网、服务停止期间不补成交。盯盘、自动研究开关与模拟撮合互相独立。
+- 限价买入从卖一开始，卖出从买一开始，逐档使用限价内的挂单量，可部分成交。同一账户按价格、时间优先，不同账户各自模拟。只采用委托后更新且延迟不超过 15 秒的有效盘口，停牌、缺少对手盘或重复快照均不成交。行情提供当日有效涨跌停价时，超出范围的预埋单自动撤销。
+- 股票限价最多两位小数，ETF 最多三位。普通买单按 100 股或份递增，科创板股票从 200 股起逐股递增。账户不得透支或卖空。所有品种保守地按 T+1 模拟，下一委托交易日才可卖出。委托交易日切换后显示新交易日的可卖数量。
+- 模拟佣金按每笔委托累计成交额的万分之三计算，每单最低 5 元。分批成交只补差额。模拟卖出股票另计万分之五，ETF 不计此项。买入费用计入持仓成本，卖出净额扣除分摊成本得到已实现盈亏。费率是模拟参数，实际费用以券商结算为准。
+- 估值采用最近可用的报价，时间见持仓表。没有报价时按成本估算。快照无法还原真实排队顺序、其他交易者的撤单或交易冲击。暂不模拟集合竞价、特殊交易限制、分红和送转等公司行为。规则参考[上交所交易规则](https://www.sse.com.cn/lawandrules/sselawsrules2025/stocks/exchange/c/c_20260424_10816482.shtml)、[深交所交易规则](https://docs.static.szse.cn/www/lawrules/rule/trade/current/W020260424690713155663.pdf#page=12)和[上交所科创板问答](https://edu.sse.com.cn/tib/qa/)。
+
+模拟账本单独保存在本机应用数据目录的 `paper-trading.sqlite3`。公开行情请求只含证券代码。委托、资金、持仓和成交记录保留在本机，不写入对账单或真实持仓库。
 
 ## 资讯
 

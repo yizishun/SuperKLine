@@ -52,6 +52,8 @@ import news_events
 import news_event_worker
 import news_review
 import overview
+import paper_store
+import paper_worker
 import performance
 import sector
 import sector_tags
@@ -585,9 +587,39 @@ async def research(request):
         return error("本机研究记录暂不可用，请稍后重试。", 503)
 
 
+async def paper(request):
+    try:
+        if request.url.path.endswith("/paper/quote"):
+            data = await asyncio.to_thread(paper_store.quote, request.query_params.get("symbol",""))
+            return JSONResponse(data)
+        body = None
+        if request.method == "POST":
+            if int(request.headers["content-length"]) > 2048:
+                return error("模拟委托请求过大。", 413)
+            body = await request.json()
+            if not isinstance(body,dict):
+                return error("模拟委托请求无效。")
+        data = await asyncio.to_thread(paper_store.handle, body, account=request.query_params.get("account","free"))
+        if body is not None:
+            paper_worker.wake()
+        data["error"] = data["error"] or paper_worker.health()
+        return JSONResponse(data)
+    except (json.JSONDecodeError, RecursionError, UnicodeError):
+        return error("模拟委托请求无效。")
+    except paper_store.Conflict as exc:
+        return error(str(exc), 409)
+    except paper_store.Unavailable as exc:
+        return error(str(exc), 422 if request.method == "POST" else 503)
+    except ValueError as exc:
+        return error(str(exc) or "请核对模拟账户和委托内容。")
+    except (OSError, sqlite3.Error, ArithmeticError):
+        return error("本机模拟记录暂不可用，请刷新并核对委托。", 503)
+
+
 @asynccontextmanager
 async def lifespan(app):
-    async with news_event_worker.lifespan(app), scan_worker.lifespan(app), research_worker.lifespan(app):
+    async with (news_event_worker.lifespan(app), scan_worker.lifespan(app),
+                research_worker.lifespan(app), paper_worker.lifespan(app)):
         yield
 
 
@@ -606,6 +638,7 @@ def application(host, root):
     page = page.replace("<!-- research-center -->", (BASE / "research_center.html").read_text(), 1)
     page = page.replace("<!-- research-watch -->", (BASE / "research_watch.html").read_text(), 1)
     page = page.replace("<!-- research-schedule -->", (BASE / "research_schedule.html").read_text(), 1)
+    page = page.replace("<!-- paper-trading -->", (BASE / "paper_trading.html").read_text(), 1)
     app = Starlette(
         lifespan=lifespan,
         routes=[
@@ -625,6 +658,8 @@ def application(host, root):
             Route(root + "event-badges", event_badges),
             Route(root + "monitor", monitor, methods=["GET", "POST"]),
             Route(root + "research", research, methods=["GET", "POST"]),
+            Route(root + "paper", paper, methods=["GET", "POST"]),
+            Route(root + "paper/quote", paper),
             Route(root + "initial", initial),
             Route(root + "book", order_book),
             Route(root + "analysis/{part}", analysis, methods=["GET", "POST"]),

@@ -1,0 +1,476 @@
+<style>
+#paperTrading .switcher { display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+#paperTrading .switcher button { color:var(--text-soft); padding:9px 0; font-weight:560; white-space:nowrap; }
+#paperTrading .switcher button[aria-pressed=true] { color:var(--text); box-shadow:inset 0 -2px var(--accent); }
+#paperTrading .switcher small { margin-left:4px; }
+#paperTrading .tabline { display:flex; align-items:center; flex-wrap:wrap; gap:0 12px; }
+#paperTrading .tabline > small { margin-left:auto; }
+#paperTrading .gain { color:#d44156; }
+#paperTrading .loss { color:#00875f; }
+#researchCenter #paperMetrics { margin:9px 0 6px; }
+#researchCenter #paperMetrics dd { font-size:clamp(14px,1.6vw,18px); }
+#paperTrading #paperBalance { display:flex; flex-wrap:wrap; gap:3px 16px; }
+#researchCenter #paperRules { padding:8px 0; }
+#paperTrading .ticket { border-bottom:1px solid var(--border); padding-bottom:11px; }
+#paperTrading .sides { display:flex; gap:12px; }
+#paperTrading .sides button { color:var(--text-soft); padding:3px 0; font-weight:550; }
+#paperTrading .sides [aria-pressed=true] { color:#ac4800; box-shadow:inset 0 -2px var(--accent); }
+#paperTrading .ticket .controls { padding-top:1px; gap:8px 12px; }
+#paperTrading input { min-width:0; width:104px; }
+#paperTrading #paperSymbol { width:146px; text-transform:uppercase; }
+#paperTrading #paperRefreshQuote { color:#ac4800; }
+#paperTrading .quote { display:flex; gap:4px 12px; flex-wrap:wrap; align-items:baseline; margin-top:7px; line-height:1.65; }
+#paperTrading #paperQuote { display:contents; }
+#paperTrading .check { margin-top:9px; padding:9px 12px; background:#fff8f2; border-left:2px solid var(--accent); }
+#paperTrading .check .controls { padding-top:7px; }
+#paperTrading #paperNotice:not(:empty) { margin-top:7px; }
+#paperTrading .entries { min-width:0; padding-top:5px; }
+#researchCenter #paperTable { margin-top:0; }
+#researchCenter #paperTable :is(td,th) { text-align:right; width:auto; vertical-align:top; }
+#researchCenter #paperTable :is(td,th):first-child { width:17%; text-align:left; }
+#researchCenter #paperTable td strong { font-weight:570; }
+#researchCenter #paperTable td button { color:#ac4800; padding:2px 0; }
+#paperTrading button:disabled { opacity:.55; cursor:default; }
+#researchCenter #paperTable .operations { width:58px; }
+#paperTrading #paperEmpty:not(:empty) { text-align:center; padding:32px 8px; color:var(--text-soft); }
+#paperTrading #paperSession { font-size:11px; }
+@media(max-width:890px) {
+  #researchCenter #paperMetrics { grid-template-columns:repeat(3,minmax(0,1fr)); row-gap:10px; }
+  #researchCenter #paperMetrics > div:nth-child(4) { border:none; padding-left:0; }
+}
+@media(max-width:680px) {
+  #paperTrading .switcher { gap:12px; }
+  #paperTrading .ticket .controls { gap:7px; }
+  #paperTrading #paperSymbol { width:125px; }
+  #paperTrading .ticket input { width:80px; }
+  #paperTrading .quote { gap:2px 9px; }
+  #researchCenter #paperTable tbody tr { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; align-items:start; }
+  #researchCenter #paperTable td,#researchCenter #paperTable td:first-child { grid-area:auto; width:auto; text-align:left; }
+  #researchCenter #paperTable td:before { content:attr(data-field); display:block; font-size:11px; color:var(--text-soft); }
+  #researchCenter #paperTable td.operations { grid-area:1/3; width:auto; text-align:right; }
+  #researchCenter #paperTable td.operations:before { display:none; }
+  #paperTrading .tabline > small { margin:0; }
+}
+@media(max-width:540px) {
+  #paperTrading .tabline > small { flex-basis:100%; margin:3px 0 5px; }
+  #paperTrading .ticket .controls label { flex:1 1 40%; }
+  #paperTrading .ticket .controls input { width:0; flex:1; }
+  #paperTrading .ticket .controls .btn { flex:1 1 40%; justify-content:center; }
+  #paperTrading .barline .tools { flex-basis:100%; margin:0; }
+  #paperTrading #paperBalance { display:grid; grid-template-columns:1fr 1fr; gap:3px 10px; }
+}
+@media(max-width:390px) {
+  #paperTrading .switcher { gap:8px; }
+  #paperTrading .switcher button { font-size:11px; }
+}
+@media(max-width:354px) {
+  #researchCenter #paperMetrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #researchCenter #paperMetrics > div:nth-child(odd) { border:none; padding-left:0; }
+  #researchCenter #paperMetrics > div:nth-child(even) { border-left:1px solid var(--border); padding-left:9px; }
+}
+</style>
+<div class="tabline">
+  <div class="switcher" id="paperAccounts" role="group" aria-label="切换模拟账户"></div>
+  <small>模拟账户 · 人民币</small>
+</div>
+<dl id="paperMetrics" class="metrics"></dl>
+<small id="paperBalance"></small>
+<details id="paperRules">
+  <summary>模拟交易规则 · 沪深股票和场内 ETF · T+1</summary>
+  <p class="help">四个账户分别从 10 万元起步，资金和持仓相互独立。只接受手动模拟委托，不连接券商，不自动下单。盯盘开关不影响模拟撮合。</p>
+  <p class="help">休市可挂单。北京时间 09:30–11:30、13:00–14:57 按委托之后的对手方五档报价和挂单量模拟成交，可部分成交。交易日 14:57 未成交部分到期，之后提交的委托进入下一交易日。</p>
+  <p class="help">盘中使用腾讯行情，盘口超过 15 秒不撮合。当日行情提供有效涨跌停价时，超出范围的预埋委托会自动撤单。电脑休眠或服务停止期间不撮合，恢复后不补成交。</p>
+  <p class="help">股票和 ETF 均按 T+1 模拟，买入后下个交易日可卖。佣金按每笔成交金额的万三计，每单最低 5 元。卖出股票另收万五印花税，未成交不收费。</p>
+  <p class="help">行情可能延时。缺少报价时按成本或最近成交价估算持仓市值。模拟成交和收益可能与实际交易不同。</p>
+</details>
+<div class="ticket">
+  <div class="barline">
+    <h2>限价委托</h2>
+    <div class="sides" role="group" aria-label="模拟委托方向">
+      <button id="paperBuy" aria-pressed="true">模拟买入</button>
+      <button id="paperSell" aria-pressed="false">模拟卖出</button>
+    </div>
+    <small class="tools" id="paperSession"></small>
+  </div>
+  <div class="controls" id="paperFields">
+    <label>代码 <input id="paperSymbol" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="沪深 6 位代码" maxlength="12"></label>
+    <label>限价 <input id="paperPrice" inputmode="decimal" autocomplete="off" placeholder="元" maxlength="12"></label>
+    <label>数量 <input id="paperQty" inputmode="numeric" autocomplete="off" placeholder="股 / 份" maxlength="9"></label>
+    <button class="btn action" id="paperPreview" disabled>预览委托</button>
+  </div>
+  <div class="quote">
+    <div id="paperQuote" role="status"></div>
+    <button id="paperRefreshQuote" hidden>刷新行情</button>
+  </div>
+  <div id="paperConfirmation" class="check" hidden>
+    <strong id="paperReview"></strong>
+    <p class="help" id="paperEstimate"></p>
+    <div class="controls">
+      <button class="btn" id="paperEdit">返回修改</button>
+      <button class="btn action" id="paperConfirm"></button>
+    </div>
+  </div>
+  <div id="paperNotice" role="status"></div>
+</div>
+<div class="entries">
+  <div class="tabline">
+    <div class="switcher" id="paperTabs" role="group" aria-label="查看模拟交易记录"></div>
+    <small id="paperCount"></small>
+  </div>
+  <table id="paperTable" hidden><thead></thead><tbody></tbody></table>
+  <div id="paperEmpty" role="status"></div>
+</div>
+<script>
+window.createPaperTrading=({load,stamp,metricGrid})=>{
+  const accounts=$('#paperAccounts'),metrics=$('#paperMetrics'),balance=$('#paperBalance'),table=$('#paperTable');
+  const symbol=$('#paperSymbol'),price=$('#paperPrice'),qty=$('#paperQty'),quoteBox=$('#paperQuote'),refresh=$('#paperRefreshQuote');
+  const buy=$('#paperBuy'),sell=$('#paperSell'),preview=$('#paperPreview'),notice=$('#paperNotice');
+  const review=$('#paperConfirmation'),confirm=$('#paperConfirm'),edit=$('#paperEdit');
+  const labels={positions:'持仓',orders:'委托',fills:'成交',ledger:'资金流水'};
+  const orderStatus={open:'待成交',partial:'部分成交',filled:'已成交',cancelled:'已撤单',expired:'已到期'};
+  const types={initial:'初始资金',buy:'买入',sell:'卖出',freeze:'冻结',release:'解冻'};
+  const number=new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const money=value=>value==null?'—':number.format(value);
+  const signed=value=>Number(value)>0?'+'+money(value):money(value);
+  const color=value=>Number(value)>0?'gain':Number(value)<0?'loss':'';
+  const recent=ts=>ts?stamp(ts).slice(5,16):'—';
+  const code=()=>symbol.value.trim().toUpperCase().replace(/\.SH$/,'.XSHG').replace(/\.SZ$/,'.XSHE');
+  const supported=value=>/^\d{6}(?:\.XS(?:HE|HG))?$/.test(value);
+  const available=()=>data?.positions.find(p=>p.symbol===quote?.symbol)?.available||0;
+  let account='free',tab='positions',side='buy',data,summary,quote,quoteRequest,timer,decision,automaticPrice=true,busy=false;
+  function button(text,handler){
+    const node=el('button',text);
+    node.onclick=handler;
+    return node;
+  }
+  function notify(text,bad=false){
+    notice.classList.toggle('warning',bad);
+    notice.textContent=text;
+  }
+  function controls(writing){
+    busy=writing;
+    const locked=busy||account!==data?.account;
+    for(const item of accounts.querySelectorAll('button'))item.disabled=busy;
+    for(const node of [symbol,price,qty,buy,sell,refresh])node.disabled=locked||!!decision;
+    preview.disabled=locked||!!decision||!quote?.last||quote.halted||!data?.session.day;
+    confirm.disabled=locked||!decision;
+    edit.disabled=locked;
+    for(const node of table.querySelectorAll('button'))node.disabled=locked||!!decision;
+  }
+  function overview(){
+    const s=summary;
+    metricGrid(metrics,[['总资产',money(s.equity)],['可用资金',money(s.available)],['冻结资金',money(s.frozen)],
+      ['持仓市值',money(s.marketValue)],['累计盈亏',signed(s.pnl)],['累计收益率',(Number(s.returnPct)>0?'+':'')+s.returnPct+'%']]);
+    const values=metrics.querySelectorAll('dd');
+    values[4].className=color(s.pnl);
+    values[5].className=color(s.returnPct);
+    balance.replaceChildren(...[['初始资金',s.initial],['现金余额',s.cash],['已实现盈亏',s.realized],['持仓盈亏',s.unrealized]]
+      .map(([label,value],i)=>el('span',label+' '+(i>1?signed(value):money(value)))));
+    $('#paperSession').textContent=(data.session.live?'连续竞价':'非连续竞价')+
+      (data.session.day?' · 委托交易日 '+data.session.day+' · 14:57 到期':' · 暂无可委托交易日');
+    accounts.replaceChildren(...data.accounts.map(item=>{
+      const node=button(item.name,()=>switchAccount(item.id));
+      node.setAttribute('aria-pressed',String(account===item.id));
+      return node;
+    }));
+  }
+  function line(main,more='',tone=''){return {main,more,tone}}
+  const stock=r=>line(r.name||r.symbol,r.name&&r.name!==r.symbol?r.symbol:'');
+  function operation(row){
+    if(tab==='positions'){
+      if(!row.available)return line('—');
+      const node=button('卖出',()=>prepareSell(row));
+      node.setAttribute('aria-label','模拟卖出 '+row.symbol);
+      return line(node);
+    }
+    if(!['open','partial'].includes(row.status))return line('—');
+    const node=button('撤单',()=>reviewCancel(row));
+    node.setAttribute('aria-label','撤销模拟委托 #'+row.id);
+    return line(node);
+  }
+  const tables={
+    positions:{columns:['证券','持有 / 可卖','冻结 / T+1 受限','成本 / 参考价','持仓市值','持仓盈亏','操作'],
+      cells:r=>[stock(r),line(r.qty,r.available),line(r.frozen,r.today),line(r.cost??'—',r.last??'—'),
+        line(money(r.value),r.asOf?recent(r.asOf):'缺报价 · 估算'),line(signed(r.pnl),'',color(r.pnl)),operation(r)]},
+    orders:{columns:['证券','方向 / 委托号','限价 / 数量','成交量 / 均价','费用 / 冻结','状态 / 说明','提交 / 交易日','操作'],
+      cells:r=>[stock(r),line(types[r.side],'#'+r.id),line(r.price,r.qty),line(r.filled,r.average??'—'),
+        line(money(r.fees),money(r.frozen)),line(orderStatus[r.status],r.note),line(recent(r.created),r.day),operation(r)]},
+    fills:{columns:['证券','方向 / 委托号','成交价','成交量','成交额','费用','成交时间'],
+      cells:r=>[stock(r),line(types[r.side],'#'+r.orderId),line(r.price),line(r.qty),line(money(r.amount)),line(money(r.fees)),line(recent(r.stamp))]},
+    ledger:{columns:['类型 / 委托号','证券','现金变动','现金余额','冻结资金','时间'],
+      cells:r=>[line(types[r.type],r.orderId?'#'+r.orderId:''),line(r.symbol||'—'),line(signed(r.delta),'',color(r.delta)),
+        line(money(r.cash)),line(money(r.frozen)),line(recent(r.stamp))]}
+  };
+  function records(){
+    const rows=data[tab],title=labels[tab],spec=tables[tab];
+    $('#paperTabs').replaceChildren(...Object.entries(labels).map(([key,text])=>{
+      const node=button(text,()=>{tab=key;records();controls(busy)});
+      node.setAttribute('aria-pressed',String(key===tab));
+      if(key==='positions')node.append(el('small',summary.positions));
+      if(key==='orders'&&summary.pending)node.append(el('small',summary.pending+' 笔待成交'));
+      return node;
+    }));
+    $('#paperCount').textContent=(tab==='orders'?'最近 100 条及全部未结委托 · ':tab==='positions'?'':'最近 100 条 · ')+'北京时间';
+    table.hidden=!rows.length;
+    $('#paperEmpty').textContent=rows.length?'':'暂无'+title+'记录。';
+    table.setAttribute('aria-label','模拟'+title);
+    const header=el('tr','');
+    for(const text of spec.columns){
+      const th=el('th',text);
+      if(text==='操作')th.className='operations';
+      header.append(th);
+    }
+    table.tHead.replaceChildren(header);
+    table.tBodies[0].replaceChildren(...rows.map(row=>{
+      const tr=el('tr','');
+      spec.cells(row).forEach(({main,more,tone},i)=>{
+        const col=spec.columns[i],td=el('td','');
+        td.dataset.field=col;
+        td.className=col==='操作'?'operations':tone;
+        if(main?.nodeType)td.append(main);
+        else td.append(el(i?'div':'strong',main));
+        if(more!=null&&more!=='')td.append(el('small',more));
+        tr.append(td);
+      });
+      return tr;
+    }));
+  }
+  function paintQuote(){
+    if(!quote)return;
+    const q=quote,unit=q.kind==='etf'?'份':'股';
+    quoteBox.replaceChildren(el('strong',q.name+' '+q.symbol),el('span','最新 '+(q.last??'—')),
+      el('span','买一 '+(q.bid??'—')),el('span','卖一 '+(q.ask??'—')),el('small',recent(q.stamp)+' 北京时间'),
+      el('small',side==='buy'?q.minimum+unit+'起，递增 '+q.step+unit:'可卖 '+available()+unit));
+    if(q.halted||!q.last)quoteBox.append(el('span',q.halted?'已停牌，暂不可委托。':'暂无有效价格，暂不可委托。'));
+  }
+  function stopLookup(){
+    clearTimeout(timer);
+    quoteRequest?.abort();
+    quoteRequest=null;
+  }
+  function updatePrice(){
+    const value=(side==='buy'?quote.ask:quote.bid)??quote.last;
+    if(automaticPrice)price.value=value??'';
+    if(!qty.value)qty.value=side==='sell'?Math.min(available(),quote.minimum)||'':quote.minimum;
+  }
+  async function lookup(){
+    const value=code();
+    if(!supported(value)||decision||busy)return;
+    stopLookup();
+    const controller=quoteRequest=new AbortController();
+    quote=null;
+    refresh.hidden=true;
+    quoteBox.textContent='正在读取行情…';
+    controls(busy);
+    try{
+      const response=await api('paper/quote?symbol='+encodeURIComponent(value),null,controller.signal);
+      if(quoteRequest!==controller)return;
+      if(!(response.symbol===value||response.symbol?.split('.')[0]===value))throw Error();
+      quote=response;
+      paintQuote();
+      if(!quote.halted)updatePrice();
+    }catch(err){
+      if(quoteRequest!==controller)return;
+      quoteBox.textContent=[400,503].includes(err.status)?err.message:'暂时无法获取行情，请刷新后再试。';
+    }finally{
+      if(quoteRequest===controller){
+        quoteRequest=null;
+        refresh.hidden=false;
+        controls(busy);
+      }
+    }
+  }
+  function setSide(next){
+    if(decision||busy||side===next)return;
+    side=next;
+    automaticPrice=true;
+    price.value=qty.value='';
+    buy.setAttribute('aria-pressed',String(side==='buy'));
+    sell.setAttribute('aria-pressed',String(side==='sell'));
+    if(quote){
+      paintQuote();
+      if(!quote.halted)updatePrice();
+    }
+    notify('');
+  }
+  function changeCode(){
+    stopLookup();
+    quote=null;
+    price.value=qty.value='';
+    automaticPrice=refresh.hidden=true;
+    notify('');
+    quoteBox.textContent=code()?'请输入沪深 6 位代码，如 600000。':'输入代码查看行情，限价可自行修改。';
+    controls(busy);
+    if(supported(code()))timer=setTimeout(lookup,350);
+  }
+  function prepareSell(position){
+    setSide('sell');
+    symbol.value=position.symbol;
+    changeCode();
+    lookup();
+    price.focus();
+  }
+  function clearDecision(){
+    decision=null;
+    review.hidden=true;
+    notify('');
+    controls(busy);
+  }
+  function resetTicket(seed=''){
+    clearDecision();
+    side='buy';
+    buy.setAttribute('aria-pressed','true');
+    sell.setAttribute('aria-pressed','false');
+    symbol.value=supported(seed)?seed:'';
+    changeCode();
+  }
+  function switchAccount(next){
+    if(next===account||busy)return;
+    account=next;
+    tab='positions';
+    resetTicket();
+    notify('正在切换模拟账户…');
+    load();
+  }
+  function showDecision(payload,title,estimate,caption){
+    decision={payload,caption};
+    $('#paperReview').textContent=summary.name+' · '+title;
+    $('#paperEstimate').textContent=estimate;
+    confirm.textContent=caption;
+    edit.textContent=payload.op==='cancel'?'返回':'返回修改';
+    review.hidden=false;
+    notify('');
+    controls(busy);
+    edit.focus({preventScroll:true});
+    review.scrollIntoView?.({block:'nearest'});
+  }
+  function reviewCancel(row){
+    showDecision({op:'cancel',account,id:row.id},'撤销模拟委托 #'+row.id+' · '+row.symbol,
+      '仅撤销剩余的 '+(row.qty-row.filled)+' 股 / 份，已成交部分保留。','确认撤单');
+    decision.filled=row.filled;
+  }
+  function reviewOrder(){
+    if(decision||!quote?.last||quote.halted||busy)return;
+    const q=quote,value=price.value.trim(),amount=Number(qty.value),selling=side==='sell';
+    if(!/^\d{1,7}(?:\.\d+)?$/.test(value)||Number(value)<=0||Number(value)>1000000||(value.split('.')[1]||'').length>q.digits){
+      notify('限价须大于零，最多保留 '+q.digits+' 位小数。',true);
+      price.focus();
+      return;
+    }
+    const oddLot=selling&&(amount===available()||q.step===100&&(available()-amount)%100===0);
+    if(!/^\d+$/.test(qty.value)||!Number.isSafeInteger(amount)||amount<=0||
+        ((amount<q.minimum||(amount-q.minimum)%q.step!==0)&&!oddLot)){
+      notify('请核对最小委托数量和递增单位。',true);
+      qty.focus();
+      return;
+    }
+    if(selling&&amount>available()){
+      notify('可卖数量不足，当前可卖 '+available()+'。',true);
+      return;
+    }
+    const maximum=q.symbol.startsWith('688')?100000:q.symbol.startsWith('30')?300000:1000000;
+    if(amount>maximum){
+      notify('单笔委托数量不能超过 '+maximum+'。',true);
+      return;
+    }
+    const limit=Number(value).toFixed(q.digits);
+    // Use integer milli-yuan and round each estimated charge to cents.
+    const gross=BigInt(Math.round(Number(limit)*1000))*BigInt(amount);
+    const charge=rate=>Number((gross*rate+50000n)/100000n);
+    const fees=Math.max(500,charge(3n))+(selling&&q.kind==='stock'?charge(5n):0);
+    const total=Number((gross+5n)/10n);
+    if(selling&&total<=fees){
+      notify('卖出金额不足以支付模拟费用。',true);
+      return;
+    }
+    if(!selling&&total+fees>Math.round(Number(summary.available)*100)){
+      notify('可用资金不足，含费用预计需冻结 '+money((total+fees)/100)+' 元。',true);
+      return;
+    }
+    const day=data.session.day;
+    if(!day){
+      notify('暂未取得可用的交易日，请刷新后重试。',true);
+      return;
+    }
+    const title='模拟'+types[side]+' '+q.name+' '+q.symbol+' · '+limit+' 元 × '+amount+(q.kind==='etf'?' 份':' 股');
+    const estimate='委托交易日 '+day+' · 按限价全部成交估算，费用 '+money(fees/100)+' 元，'+
+      (selling?'预计到账 '+money((total-fees)/100):'预计冻结 '+money((total+fees)/100))+' 元。实际成交以模拟撮合为准。';
+    showDecision({op:'place',account,side,symbol:q.symbol,price:limit,qty:amount,day,requestId:crypto.randomUUID()},
+      title,estimate,'确认模拟'+types[side]);
+  }
+  function validateDecision(){
+    if(!decision)return;
+    const {payload:p}=decision;
+    if(p.op==='place'&&data.session.day!==p.day){
+      clearDecision();
+      notify('委托交易日已变化，请重新预览。',true);
+    }else if(p.op==='cancel'&&!data.orders.some(o=>o.id===p.id&&o.filled===decision.filled&&['open','partial'].includes(o.status))){
+      clearDecision();
+      notify('委托状态已变化，请核对记录。');
+    }
+  }
+  function render(response,post){
+    const next=response.accounts.find(item=>item.id===account);
+    if(response.account!==account||!next)throw Error();
+    const switched=account!==data?.account;
+    summary=next;
+    data=response;
+    if(switched)notify('');
+    if(post){
+      tab='orders';
+      resetTicket();
+      notify(response.message||(post.op==='place'?'模拟委托已提交。':'已撤销剩余模拟委托。'));
+    }else validateDecision();
+    overview();
+    records();
+    paintQuote();
+    return '仅模拟 · '+stamp(data.now).slice(11)+' 更新';
+  }
+  function readFailed(){
+    if(data&&data.account!==account){
+      account=data.account;
+      records();
+      notify('切换失败，仍显示原模拟账户。',true);
+    }
+  }
+  function failure(err){
+    if([400,409,422].includes(err.status)){
+      clearDecision();
+      notify(err.message||'委托状态已变化，请刷新核对。',true);
+      return;
+    }
+    notify((err.status===503?err.message:'未收到结果，请先刷新并核对委托。')+'重试沿用同一委托编号。',true);
+    if(decision)confirm.textContent='重试'+decision.caption.replace('确认','');
+  }
+  function leave(){
+    stopLookup();
+    clearDecision();
+  }
+  function reset(){
+    busy=false;
+    account='free';
+    tab='positions';
+    data=summary=null;
+    resetTicket();
+    $('#paperRules').open=false;
+    accounts.replaceChildren();
+    table.tBodies[0].replaceChildren();
+  }
+  buy.onclick=()=>setSide('buy');
+  sell.onclick=()=>setSide('sell');
+  symbol.oninput=changeCode;
+  symbol.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)lookup()};
+  refresh.onclick=lookup;
+  price.oninput=()=>{automaticPrice=false;notify('')};
+  qty.oninput=()=>notify('');
+  preview.onclick=reviewOrder;
+  edit.onclick=clearDecision;
+  confirm.onclick=()=>{
+    if(!decision||busy||decision.payload.account!==data?.account)return;
+    notify('正在提交…');
+    load(decision.payload);
+  };
+  return {get path(){return 'paper?account='+account},render,controls,readFailed,failure,reset,leave,enter:resetTicket,
+    loaded:()=>!!data,pending:()=>summary?.pending,escape:()=>{if(!decision)return false;if(!busy)clearDecision();return true}};
+};
+</script>

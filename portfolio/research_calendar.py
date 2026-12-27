@@ -1,4 +1,4 @@
-"""Offline regular sessions used only by the three proactive research windows.
+"""Offline regular sessions for proactive research and simulated trading.
 
 The exchange notices are linked in the portfolio README. Missing years fail
 closed so a stale calendar cannot silently spend the user's model budget.
