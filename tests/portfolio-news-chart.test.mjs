@@ -4,11 +4,11 @@ import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
 
-const html = ['news_time', 'news_returns', 'news_chart', 'news'].map(name =>
+const html = ['news_time', 'news_returns', 'news_review_days', 'news_review', 'news_chart', 'news'].map(name =>
   readFileSync(new URL(`../portfolio/${name}.html`, import.meta.url), 'utf8')).join('\n')
 const cn = '600000.XSHG'
 const time = (day, clock = '15:00') => Date.parse(`2026-05-${day}T${clock}+08:00`) / 1000
-const candle = time => ({ time, open: 10, close: 10.2, high: 10.4, low: 9.9 })
+const candle = time => ({ time, volume: 10000, open: 10, close: 10.2, high: 10.4, low: 9.9 })
 
 function article(id, title, time, high = false) {
   return {
@@ -23,7 +23,7 @@ function fixture(t, symbol = cn, benchmarks = null) {
     <div id="viewScroll"><div id="viewContent">
       <section id="chartWorkspacePanel">
         <div id="toolbarActions"><div class="toolbar-primary"></div></div>
-        <div class="chart-wrap"><div id="klineChart"></div></div>
+        <div class="chart-wrap"><div id="klineChart"></div><div id="rangeBanner"><div class="selection-banner-actions"></div></div></div>
         <div id="canvasResizer"></div>
       </section>
       <section id="newsWorkspacePanel" hidden></section>
@@ -398,4 +398,221 @@ test('a daily request cannot overwrite intraday prices after changing interval',
   assert.match(find('.nr-summary').textContent,/后15分.*150.00%.*持平/)
   find('[data-nc-close]').click()
   assert.equal(find('.nc-returns').hidden,true)
+})
+
+function reviewReply(request, extra={}) {
+  const {symbol,mode,rows,refs}=request.args
+  const days=rows.map(r=>({...r,date:new Date(r.time*1000).toISOString().slice(0,10),change:1}))
+  const report={summary:'市场观察',stages:[{date:days.at(-1).date,text:'发布后走势',refs:refs.length?[1]:[]}],
+    caution:'资料不足',watch:'后续公告'}
+  return {ok:true,symbol,mode,days,stats:{index:1,spread:2},model:'test',source:'行情',benchmark:'沪深300',
+    report,evidence:refs.map((ref,i)=>({n:i+1,ref,chars:260,host:'news.example.org'})),...extra}
+}
+
+test('review from an article uses its assigned trading day and only sends a public price snapshot on click',async t=>{
+  const {w,requests,find,respond}=fixture(t)
+  Object.assign(w.sourceCandles[1],{holding:900,account:'private',cost:3})
+  await respond([article(1,'前一日收盘后',time(11,'17:05')),article(2,'下一日',time(12,'16:00'))])
+  find('[data-nc-marker]').click()
+  find('[data-nc-day]').click()
+  await setImmediate()
+  assert.equal(find('[data-nv-date=end]').value,'1')
+  assert.match(find('.nv-sources').textContent,/前一日收盘后/)
+  assert.doesNotMatch(find('.nv-sources').textContent,/下一日/)
+  assert.equal(requests.length,1)
+  assert.equal(find('.nc-band').hidden,false)
+  find('[data-nv-run]').click()
+  find('[data-nv-run]').click()
+  assert.equal(requests.length,2)
+  const r=requests.at(-1)
+  assert.equal(r.name,'news_review')
+  assert.deepEqual(structuredClone(r.args),{symbol:cn,mode:'day',adjust:'none',
+    previous:candle(time(11)),rows:[candle(time(12))],refs:['longbridge-1']})
+  const result=reviewReply(r)
+  result.report.watch='<img src=bad>'
+  r.resolve(result)
+  await setImmediate()
+  assert.equal(find('.nv-content img'),null)
+  assert.match(find('.nv-content').textContent,/市场观察.*<img src=bad>/)
+  find('[data-nv-cite]').click()
+  assert.equal(w.document.activeElement,find('.nv-source'))
+  find('[data-nv-close]').click()
+  assert.equal(find('.nc-dock').hidden,false)
+  assert.equal(find('.nc-dock h3').textContent,'前一日收盘后')
+})
+
+test('native range selection, trading-day shortcuts, no-news fallback and late results after changing symbols',async t=>{
+  const {w,find,respond,requests}=fixture(t)
+  w.currentSelection={symbol:cn,interval:'day',kind:'range',range:{start_time:time(12),end_time:time(13)}}
+  await respond([])
+  find('[data-nc-pick]').click()
+  await setImmediate()
+  assert.equal(find('[data-nv-mode=range]').getAttribute('aria-pressed'),'true')
+  assert.equal(find('[data-nv-days]').disabled,true)
+  assert.match(find('.nv-sources').textContent,/没有匹配/)
+  find('[data-nv-run]').click()
+  const r=requests.at(-1)
+  assert.deepEqual(structuredClone(r.args),{symbol:cn,mode:'range',adjust:'none',rows:[candle(time(12)),candle(time(13))],
+    previous:candle(time(11)),refs:[]})
+  w.currentSymbol='000001.XSHE'
+  w.setSecurityTab('chart')
+  await respond([])
+  r.resolve(reviewReply(r))
+  await setImmediate()
+  assert.equal(find('.nc-dock').hidden,true)
+  assert.equal(find('.nv-panel').textContent,'')
+  find('[data-nc-pick]').click()
+  await setImmediate()
+  assert.equal(find('[data-nv-run]').disabled,true)
+  assert.match(find('.nv-panel').textContent,/重新选取/)
+})
+
+test('review edits keep the chosen end, cap full reads, and never bill for a prices-only fallback implicitly',async t=>{
+  const {w,find,all,requests,respond}=fixture(t)
+  w.sourceCandles=[4,5,6,7,8,11,12,13,14].map(d=>candle(time(String(d).padStart(2,'0'))))
+  w.currentSelection={symbol:cn,interval:'day',kind:'candle',candle:{time:time(12)}}
+  await respond(Array.from({length:8},(_,i)=>article(i,'报道 '+i,time(12,'10:00')+i)))
+  find('[data-nc-review]').click()
+  await setImmediate()
+  assert.equal(all('[data-nv-choice]:checked').length,6)
+  find('[data-nv-choice]:checked').click()
+  assert.equal(all('[data-nv-choice]:checked').length,5)
+  find('[data-nv-mode=range]').click()
+  find('[data-nv-days="5"]').click()
+  assert.equal(find('[data-nv-days="10"]').disabled,true)
+  assert.equal(find('[data-nv-date=end]').value,'6')
+  find('[data-nv-run]').click()
+  const r=requests.at(-1)
+  assert.equal(r.args.rows.length,5)
+  assert.equal(r.args.rows.at(-1).time,time(12))
+  assert.equal(r.args.refs.length,6)
+  r.resolve({ok:false,error:'no_full_text',evidence:r.args.refs.map((ref,i)=>({ref,n:i+1,error:'restricted'}))})
+  await setImmediate()
+  assert.match(find('.nv-content').textContent,/未调用模型/)
+  assert.match(find('.nv-source').textContent,/来源限制访问/)
+  assert.equal(requests.length,2)
+  find('[data-nv-none]').click()
+  assert.equal(requests.length,2)
+  assert.equal(all('[data-nv-choice]:checked').length,0)
+  find('[data-nv-run]').click()
+  const next=requests.at(-1)
+  assert.equal(next.args.refs.length,0)
+  next.resolve(reviewReply(next))
+  await setImmediate()
+  assert.match(find('.nv-content').textContent,/仅行情/)
+  w.currentRangeKey='1y'
+  w.portfolioNewsChart.paint()
+  assert.equal(find('.nc-dock').hidden,true)
+})
+
+test('switching chart period discards a pending review, and expired selection is never submitted',async t=>{
+  const {w,requests,respond,find}=fixture(t)
+  await respond([])
+  w.currentSelection={symbol:cn,interval:'day',kind:'candle',candle:{time:time(14)}}
+  w.localChartDataMeta={updated_at:time(14,'13:00')}
+  find('[data-nc-review]').click()
+  await setImmediate()
+  assert.equal(find('[data-nv-run]').disabled,true)
+  find('[data-nv-last]').click()
+  find('[data-nv-run]').click()
+  const r=requests.at(-1)
+  assert.equal(r.args.rows.at(-1).time,time(13))
+  w.currentInterval='week'
+  w.portfolioNewsChart.paint()
+  r.resolve(reviewReply(r))
+  await setImmediate()
+  assert.equal(find('.nc-dock').hidden,true)
+  assert.doesNotMatch(find('.nc-dock').textContent,/市场观察/)
+})
+
+test('a single report on a weekly chart highlights the containing candle but sends one daily bar',async t=>{
+  const {w,requests,find,respond}=fixture(t)
+  w.currentCandles=[w.sourceCandles.at(-1)]
+  w.currentInterval='week'
+  await respond([article(1,'周中公告',time(12,'09:45'))])
+  find('[data-nc-marker]').click()
+  find('[data-nc-day]').click()
+  await setImmediate()
+  assert.equal(find('.nc-band').hidden,false)
+  find('[data-nv-run]').click()
+  const request=requests.at(-1)
+  assert.equal(request.args.mode,'day')
+  assert.equal(request.args.rows.length,1)
+  assert.equal(request.args.rows[0].time,time(12))
+  request.resolve({ok:false,error:'busy'})
+  await setImmediate()
+  assert.match(find('.nv-content').textContent,/正在进行/)
+})
+
+test('review failures explain the specific problem without an automatic retry or raw diagnostics',async t=>{
+  const {find,requests,respond}=fixture(t)
+  await respond([])
+  find('[data-nc-review]').click()
+  await setImmediate()
+  for (const [error,reason] of [
+    ['review_refs',/尚未发布的新闻/],['review_date',/日期.*顺序/],['review_fields',/缺少必要内容/],
+    ['review_format',/格式有误或内容被截断/],['review_input',/刷新行情后重新选择/],
+    ['review_content',/不允许的链接/],['invalid',/分析结果不完整/],['private-debug',/模型暂时不可用/],
+  ]) {
+    const count=requests.length
+    find('[data-nv-run]').click()
+    requests.at(-1).resolve({ok:false,error})
+    await setImmediate()
+    assert.match(find('.nv-content [role=status]').textContent,reason)
+    assert.doesNotMatch(find('.nv-panel').textContent,/private-debug/)
+    assert.equal(find('[data-nv-run]').textContent,'重试')
+    assert.equal(find('[data-nv-run]').disabled,false)
+    assert.equal(requests.length,count+1)
+  }
+})
+
+test('article checks survive a failed model call and get replaced on a manual retry',async t=>{
+  const {find,all,requests,respond}=fixture(t)
+  await respond(Array.from({length:6},(_,i)=>article(i,'新闻 '+i,time(14,'10:00')+i)))
+  find('[data-nc-review]').click()
+  await setImmediate()
+  find('[data-nv-run]').click()
+  const request=requests.at(-1)
+  const errors=[null,'timeout','incomplete','missing_table','article_unavailable','<img>private-debug']
+  const evidence=request.args.refs.map((ref,i)=>errors[i]?{ref,n:i+1,error:errors[i]}:
+    {ref,n:1,chars:312,host:'example.org'})
+  request.resolve({ok:false,error:'review_refs',evidence:evidence.reverse()})
+  await setImmediate()
+  assert.match(find('.nv-content').textContent,/引用了未提供/)
+  assert.match(find('.nv-content').textContent,/已核验全文 1\/6/)
+  const sources=all('.nv-source')
+  assert.match(sources[0].textContent,/example.org · 312 字/)
+  assert.match(sources[1].textContent,/读取全文超时/)
+  assert.match(sources[2].textContent,/正文或表格不完整/)
+  assert.match(sources[3].textContent,/缺少原文表格/)
+  assert.match(sources[4].textContent,/原文来源暂不可用/)
+  assert.match(sources[5].textContent,/无法核验全文/)
+  assert.doesNotMatch(find('.nv-panel').textContent,/private-debug|未纳入/)
+  assert.equal(find('.nv-source img'),null)
+  assert.equal(requests.length,2)
+  find('[data-nv-run]').click()
+  assert.deepEqual(requests.at(-1).args,request.args)
+  requests.at(-1).resolve(reviewReply(request))
+  await setImmediate()
+  assert.equal(find('.nv-source .nv-alert'),null)
+  assert.match(find('.nv-content').textContent,/市场观察/)
+  assert.equal(requests.length,3)
+})
+
+test('reviews reject a different symbol, trading date or close with a chart-specific message',async t=>{
+  const {find,requests,respond}=fixture(t)
+  await respond([])
+  find('[data-nc-review]').click()
+  await setImmediate()
+  for (const bad of [{date:'2026-05-13'},{close:123},{symbol:'000001.XSHE'}]) {
+    find('[data-nv-run]').click()
+    const request=requests.at(-1)
+    const reply=reviewReply(request)
+    Object.assign(bad.symbol?reply:reply.days[0],bad)
+    request.resolve(reply)
+    await setImmediate()
+    assert.match(find('.nv-content [role=status]').textContent,bad.symbol?/标的或复盘类型/:/交易日或收盘价/)
+    assert.doesNotMatch(find('.nv-content').textContent,/市场观察/)
+    assert.equal(find('[data-nv-run]').disabled,false)
+  }
 })

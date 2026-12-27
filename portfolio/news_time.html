@@ -120,6 +120,6 @@ window.portfolioNewsTime = (() => {
       return {...result,index:bar.index,phase,target:target.date};
     });
   }
-  return {map,exchange,firstMatch,local:(symbol,stamp)=>localTime(markets[exchange(symbol)],stamp)};
+  return {map,exchange,firstMatch,period,local:(symbol,stamp)=>localTime(markets[exchange(symbol)],stamp)};
 })();
 </script>

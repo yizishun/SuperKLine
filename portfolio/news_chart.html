@@ -103,6 +103,21 @@ window.portfolioNewsChart=(()=>{
       aside:$(".nc-aside"),status:$(".nc-status"),list:dock.querySelector(".pn-list"),reader:dock.querySelector(".pn-reader")};
     ui.band=layer.querySelector(".nc-band");
     ui.returns=window.portfolioNewsReturns.mount(dock.querySelector(".nc-returns"),fitReader,paint);
+    ui.reviewButton=document.createElement("button");
+    ui.reviewButton.className="btn";
+    ui.reviewButton.dataset.ncReview="";
+    controls.append(ui.reviewButton);
+    ui.day=document.createElement("button");
+    ui.day.className="pn-plain";
+    ui.day.dataset.ncDay="";
+    dock.querySelector("[data-nc-locate]").before(ui.day);
+    ui.pick=document.createElement("button");
+    ui.pick.dataset.ncPick="";
+    $("#rangeBanner .selection-banner-actions")?.before(ui.pick);
+    ui.pick.onclick=()=>review(null,true);
+    const panel=create("nv-panel",dock);
+    panel.hidden=true;
+    ui.review=window.portfolioNewsReview.mount(panel,{resize:fitReader,paint,close:leaveReview});
     for (const el of [controls,strip,layer,dock]) el.onclick=click;
     for (const el of [strip,layer]) {
       el.onpointerover=el.onfocusin=preview;
@@ -112,6 +127,7 @@ window.portfolioNewsChart=(()=>{
     document.addEventListener("keydown",e=>{
       if (!feed || e.key!=="Escape") return;
       if (!ui.menu.hidden) menu(false);
+      else if (ui.review.active) leaveReview();
       else if (selected) close();
     });
     $("#viewScroll").addEventListener("scroll",()=>hint.hidden=true,{passive:true});
@@ -176,6 +192,10 @@ window.portfolioNewsChart=(()=>{
       ui.menu.innerHTML+=option('data-nc-source="'+id+'"',title,(filter.provider||"")===id);
     }
     ui.controls.hidden=false;
+    ui.reviewButton.hidden=ui.pick.hidden=ui.day.hidden=!feed.data?.model;
+    ui.reviewButton.textContent=ui.pick.textContent=label("AI 复盘","AI review");
+    ui.day.textContent=label("AI 单日复盘","AI day review");
+    ui.reviewButton.title=label("复盘选中的 K 线或最近收盘日","Review selected candles or the latest completed session");
     ui.strip.hidden=ui.layer.hidden=!enabled;
     $(".nc-grip").title=label("拖动调整阅读区高度，双击恢复","Drag to resize, double-click to reset");
     $(".nc-grip").setAttribute("aria-label",$(".nc-grip").title);
@@ -228,6 +248,9 @@ window.portfolioNewsChart=(()=>{
     selected=rowKey="";
     picked=null;
     focusNext=false;
+    ui.review.clear();
+    ui.back=null;
+    ui.reviewButton.setAttribute("aria-pressed","false");
     ui.returns.clear();
     ui.dock.hidden=ui.band.hidden=ui.guide.hidden=ui.hint.hidden=true;
     ui.list.replaceChildren();
@@ -236,6 +259,29 @@ window.portfolioNewsChart=(()=>{
     savedScroll=null;
     if (wasOpen) fitReader();
     if (repaint) paint();
+  }
+  function review(item=null,requireSelection=false) {
+    if (!feed?.data?.model || feed.symbol!==currentSymbol) return;
+    if (!enabled) {
+      enabled=true;
+      toolbar();
+      api.schedule();
+    }
+    const stories=feed.data.items.map(g=>api.groupMatches(g,"",filter)?.main).filter(Boolean);
+    close(false);
+    ui.back=item && {key:key(item),scope:window.portfolioReviewDays.key()};
+    ui.reviewButton.setAttribute("aria-pressed","true");
+    ui.review.open({symbol:feed.symbol,model:feed.data.model,articles:stories,item,api,requireSelection});
+    paint();
+  }
+  function leaveReview() {
+    const back=ui.back;
+    close(false);
+    if (back && back.scope===window.portfolioReviewDays.key() && mapped.some(i=>key(i)===back.key)) {
+      selected=back.key;
+      read();
+    }
+    paint();
   }
   function reveal() {
     const scroll=$("#viewScroll");
@@ -260,6 +306,7 @@ window.portfolioNewsChart=(()=>{
   function paint() {
     if (!feed || !enabled || feed.symbol!==currentSymbol || activeSecurityTab!=="chart") return;
     const rows=currentCandles;
+    if (ui.review.active) ui.review.refresh();
     const interval=sourceCandleInterval==="minute"?"minute":currentInterval;
     const minutes=interval==="minute"?Number(sourceCandleIntervalValue)||(currentRangeKey==="1d"?1:5):0;
     const last=rows.at(-1);
@@ -305,7 +352,21 @@ window.portfolioNewsChart=(()=>{
     // cannot represent a pair of daily closes inside the same week.
     const range=ui.returns.range;
     ui.band.hidden=true;
-    if (range && kchart && (interval==="day" || interval==="minute")) {
+    if (ui.review.active && kchart) {
+      const bounds=ui.review.bounds(rows);
+      if (bounds) {
+        const [first,last]=bounds;
+        const x=i=>chartPointForCandle(rows[i])?.x;
+        const a=x(first),b=x(last),neighbor=first?x(first-1):rows.length>1?x(1):null;
+        const pad=Number.isFinite(neighbor)?Math.max(2,Math.abs(neighbor-a)/2):4;
+        const start=Math.max(left,a+left-pad),end=Math.min(plot,b+left+pad);
+        if (end>start) {
+          ui.band.style.left=start+"px";
+          ui.band.style.width=(end-start)+"px";
+          ui.band.hidden=false;
+        }
+      }
+    } else if (range && kchart && (interval==="day" || interval==="minute")) {
       const ends=[range.a,range.b].map(r=>{
         const i=window.portfolioNewsTime.firstMatch(rows,c=>c.time>=r.time);
         return rows[i]?.time===r.time ? chartPointForCandle(rows[i])?.x : null;
@@ -415,6 +476,7 @@ window.portfolioNewsChart=(()=>{
     stamp.textContent=timeLabel(item)+" · "+api.byline(item.article);
     stamp.title=stamp.textContent;
     const locate=$("[data-nc-locate]");
+    ui.day.hidden=!feed.data?.model || !item.target;
     locate.hidden=item.phase==="pending";
     locate.textContent=item.index<0?label("查看一年","View 1Y"):label("定位","Locate");
     $("[data-nc-news]").textContent=feed.groups[feed.index] && api.key(feed.groups[feed.index].main)===selected?
@@ -452,8 +514,11 @@ window.portfolioNewsChart=(()=>{
     if ("ncFilter" in d) {menu(ui.menu.hidden);return;}
     menu(false);
     ui.hint.hidden=true;
+    if ("ncReview" in d) {review();return;}
+    if ("ncDay" in d) {review(active());return;}
     const items=itemsFor(b);
     if (items?.length) {
+      if (ui.review.active) close(false);
       const item="ncHigh" in d?items.find(high):items[0];
       selected=key(item);
       picked=new Set(items.map(key));

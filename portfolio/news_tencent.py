@@ -23,11 +23,15 @@ def _render(article_id):
         result = subprocess.run(
             ["/usr/bin/swift", str(_READER), article_id],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            env={"PATH": "/usr/bin:/bin"}, cwd="/", timeout=34, check=True,
+            env={"PATH": "/usr/bin:/bin"}, cwd="/", timeout=39, check=True,
         )
         if len(result.stdout) > 32_768:
             raise ArticleError("too_long")
         return json.loads(result.stdout.decode("utf-8"))
+    except subprocess.TimeoutExpired:
+        raise ArticleError("timeout") from None
+    except subprocess.CalledProcessError as exc:
+        raise ArticleError("timeout" if exc.returncode == 124 else "article_unavailable") from None
     except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
         raise ArticleError() from None
 

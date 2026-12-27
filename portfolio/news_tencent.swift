@@ -53,13 +53,13 @@ final class Reader: NSObject, WKNavigationDelegate {
     }
 
     func start() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { exit(1) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 32) { exit(124) }
         WKContentRuleListStore.default().compileContentRuleList(
             forIdentifier: "superkline-tencent", encodedContentRuleList: rules
         ) { list, _ in
             guard let list else { exit(1) }
             self.view.configuration.userContentController.add(list)
-            self.view.load(URLRequest(url: self.url, timeoutInterval: 16))
+            self.view.load(URLRequest(url: self.url, timeoutInterval: 24))
         }
     }
 

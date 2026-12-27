@@ -523,7 +523,7 @@ window.addEventListener('message',async e=>{
       hostCapabilities:{serverTools:{}},hostContext:{portfolio:true,displayMode:'fullscreen',availableDisplayModes:['fullscreen'],theme:'light',locale:'zh-CN',platform:'desktop'},toolResult:initial
     };
     else if(method==='tools/call'&&params.name==='ft_kline_app_action'){
-      if(params.arguments.action==='news_analyze' &&
+      if(['news_analyze','news_review'].includes(params.arguments.action) &&
          (navigator.userActivation?.isActive===false || params.arguments.arguments.symbol!==active)){
         return answer({result:{structuredContent:{ok:false,error:'stale'}}});
       }

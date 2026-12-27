@@ -44,13 +44,13 @@ def _longbridge(article):
     return re.sub(r"!?\[([^\]\n]*)\]\(https?://[^)\n]*\)", r"\1", body)
 
 
-def read(article):
+def read(article, *, futu_rows=None):
     """Return normalized public text and display host. Never slice a long article."""
     if article["provider"] == "longbridge":
         body = _longbridge(article)
         host = "longbridge.com"
     elif article["provider"] == "futu":
-        body, host = news_futu.read(article)
+        body, host = news_futu.read(article, rows=futu_rows)
     elif article["provider"] == "finnhub" and article.get("url"):
         url, page = news_http.download(article["url"])
         host = urlsplit(url).hostname

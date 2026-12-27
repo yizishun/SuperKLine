@@ -1,0 +1,78 @@
+<script>
+window.portfolioReviewDays=(()=>{
+  const clock=window.portfolioNewsTime;
+  const adjustment=()=>typeof currentAdjust==="undefined" || currentAdjust===""?"none":currentAdjust;
+  const customEnd=()=>currentRangeKey==="custom" && typeof customRangeEnd==="string"?customRangeEnd:"";
+  function key() {
+    // Prices and the live chart's update time change during an open session.
+    // Neither changes which closed sessions the user requested.
+    return JSON.stringify([currentSymbol,currentInterval,currentRangeKey,sourceCandleInterval,
+      typeof sourceCandleIntervalValue==="undefined"?null:sourceCandleIntervalValue,adjustment(),
+      currentRangeKey==="custom" && typeof customRangeStart==="string"?customRangeStart:"",customEnd()]);
+  }
+  function picked(symbol) {
+    const s=typeof currentSelection==="undefined"?null:currentSelection;
+    if (!s || s.symbol!==symbol || s.interval!==currentInterval) return null;
+    const from=s.kind==="candle"?s.candle?.time:s.kind==="range"?s.range?.start_time:null;
+    const to=s.kind==="range"?s.range?.end_time:from;
+    const start=clock.local(symbol,from)?.date,end=clock.local(symbol,to)?.date;
+    if (!start || !end) return null;
+    return start<=end?{start,end}:{start:end,end:start};
+  }
+  function cutoff(updated) {
+    if (updated==null) return Infinity;
+    if (!Number.isFinite(updated) || updated<=0) throw Error("Invalid quote update time");
+    return updated>=1e11?updated/1000:updated;
+  }
+  async function load(symbol) {
+    const scope=key(),market=clock.exchange(symbol),adjust=adjustment();
+    if (symbol!==currentSymbol || !["CN","HK","US"].includes(market) ||
+        !["none","forward","backward"].includes(adjust)) throw Error("Invalid chart");
+    const selection=picked(symbol);
+    const interval=sourceCandleInterval==="minute"?"minute":currentInterval;
+    const lastDate=clock.local(symbol,currentCandles.at(-1)?.time)?.date;
+    const end=customEnd();
+    let asOf=Math.min(Date.now()/1000,cutoff(typeof localChartDataMeta==="undefined"?null:localChartDataMeta?.updated_at));
+    let daily=sourceCandles;
+    if (sourceCandleInterval!=="day" || !daily.length ||
+        (typeof sourceCandleIntervalValue==="number" && sourceCandleIntervalValue!==1)) {
+      // Fetch only the daily series. Opening a symbol here would change the
+      // viewport, overwrite the chart selection and discard minute candles.
+      const result=await callMarketTool("fetch_candles",{symbol,interval:"day",interval_value:1,limit:120,adjust},1,{timeoutMs:20000});
+      const data=result?.structuredContent || result;
+      if (key()!==scope || result?.isError || !data?.ok || data.symbol!==symbol ||
+          data.interval!=="day" || data.interval_value!==1 || data.adjust!==adjust ||
+          !Array.isArray(data.rows) || !data.rows.length) throw Error("Daily history unavailable");
+      daily=data.rows;
+      asOf=Math.min(asOf,cutoff(data.updated_at));
+    }
+    const rows=[];
+    const closeAt=(market==="CN"?15:16)*3600;
+    let previous="";
+    for (const bar of daily) {
+      const local=clock.local(symbol,bar?.time);
+      if (!local || !Number.isInteger(bar.time) || local.date<=previous) throw Error("Invalid daily sequence");
+      const date=local.date;
+      previous=date;
+      // Some daily providers anchor at local midnight. Normalize before
+      // checking the cutoff so a partial close cannot enter a review.
+      const time=bar.time-local.at+closeAt;
+      if (time>asOf || (lastDate && date>lastDate) || (end && date>end)) break;
+      const {open,high,low,close,volume}=bar;
+      if (![open,high,low,close,volume].every(Number.isFinite) || volume<0 || volume>1e16 || low<=0 || high>1e10 ||
+          low>Math.min(open,close) || high<Math.max(open,close) || [0,6].includes(new Date(date).getUTCDay()))
+        throw Error("Invalid daily candle");
+      rows.push({time,open,high,low,close,volume,date});
+    }
+    // Weekly and longer candles carry their final trading date. Expand the
+    // first candle only, preserving an unclosed or unavailable end verbatim.
+    if (selection && ["week","month","quarter","year"].includes(interval)) {
+      const first=clock.period(selection.start,interval);
+      const row=rows.find(r=>clock.period(r.date,interval)===first);
+      if (row && row.date<selection.start) selection.start=row.date;
+    }
+    return {rows,adjust,selection};
+  }
+  return {load,key};
+})();
+</script>

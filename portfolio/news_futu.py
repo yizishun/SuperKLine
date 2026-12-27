@@ -166,13 +166,19 @@ def _body(raw, card):
     return body, "webapi.futunn.com"
 
 
-def read(article):
-    """Requery by the server-resolved name and bind to the exact selected edition."""
+def requery(issuer):
+    """Retrieve a fresh list for one server-resolved name, without caching its bodies."""
     try:
-        rows = futu_client.news_search(article["_issuer"])
+        return futu_client.news_search(issuer)
     except futu_client.FutuError as exc:
         raise ArticleError({401: "futu_login", 403: "restricted", 429: "article_limited"}.get(
             exc.status, "article_unavailable")) from None
+
+
+def read(article, *, rows=None):
+    """Check the selected edition, even when several readings share one fresh response."""
+    if rows is None:
+        rows = requery(article["_issuer"])
     matches = [r for r in rows if isinstance(r, dict) and "futu:" + str(r.get("news_id")) == article["id"]]
     if not matches:
         raise ArticleError("stale")

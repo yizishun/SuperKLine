@@ -89,3 +89,10 @@ class TencentTests(unittest.TestCase):
             self.run_swift.side_effect = failure
             with self.assertRaises(reader.ArticleError):
                 reader.read(URL, TITLE)
+
+    def test_renderer_timeouts_have_an_explicit_public_code(self):
+        for failure in (subprocess.TimeoutExpired("swift", 39),subprocess.CalledProcessError(124,"swift")):
+            self.run_swift.side_effect = failure
+            with self.assertRaises(reader.ArticleError) as error:
+                reader.read(URL, TITLE)
+            self.assertEqual(error.exception.code, "timeout")

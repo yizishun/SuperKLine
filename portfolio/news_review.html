@@ -1,0 +1,373 @@
+<style>
+  .nc-tools [data-nc-review] { margin-left:6px; padding-inline:8px; }
+  .nc-dock .nc-head [data-nc-day],#rangeBanner [data-nc-pick] { color:var(--accent); }
+  #rangeBanner [data-nc-pick] { display:none; height:23px; border:0; background:none; font:inherit; cursor:pointer; white-space:nowrap; padding:0 2px; }
+  #rangeBanner:is([data-selection-kind=candle],[data-selection-kind=range]) [data-nc-pick]:not([hidden]) { display:block; }
+  #rangeBanner[data-selection-kind=candle] [data-nc-pick] { margin-right:20px; }
+  .nc-dock.nc-reviewing { min-height:clamp(285px,48vh,470px); }
+  .nc-dock.nc-reviewing > :is(.nc-head,.nc-returns,.pn-body) { display:none; }
+  .nv-panel { display:flex; flex-direction:column; min-height:0; flex:1; color:var(--text); }
+  .nv-panel button { background:none; padding:0; border:0; cursor:pointer; color:inherit; font:inherit; white-space:nowrap; }
+  .nv-panel button:disabled { cursor:default; opacity:.56; }
+  .nv-panel :is(button:not(:disabled):hover,button[aria-pressed=true],.nv-link) { color:var(--accent); }
+  .nv-head,.nv-tools,.nv-line,.nv-actions { display:flex; align-items:center; gap:10px; }
+  .nv-head { min-height:37px; flex-wrap:wrap; padding-block:2px; gap:4px 14px; border-bottom:1px solid var(--border); }
+  .nv-head [data-nv-mode] { padding:7px 0; border-bottom:2px solid transparent; }
+  .nv-head [data-nv-mode][aria-pressed=true] { border-color:var(--accent); font-weight:600; }
+  .nv-head .nv-tools { gap:6px; }
+  .nv-head select { font:inherit; font-variant-numeric:tabular-nums; background:var(--bg); color:var(--text); border:1px solid var(--border); padding:3px; border-radius:3px; }
+  .nv-head .nv-actions { margin-left:auto; }
+  .nv-head [data-nv-run] { padding:4px 10px; border:1px solid var(--border); border-radius:4px; background:var(--bg-soft); color:var(--accent); }
+  .nv-head [data-nv-close] { font-size:18px; color:var(--text-soft); padding-inline:6px; }
+  .nv-presets { display:flex; gap:8px; color:var(--text-soft); }
+  .nv-line { padding:6px 0; gap:4px 15px; font-size:11px; flex-wrap:wrap; color:var(--text-soft); border-bottom:1px solid var(--border); }
+  .nv-line span { white-space:nowrap; }
+  .nv-line b { font-weight:550; color:var(--text); }
+  .nv-panel .nv-up { color:var(--up); }
+  .nv-panel .nv-down { color:var(--down); }
+  .nv-grid { display:grid; grid-template-columns:clamp(245px,34%,420px) minmax(0,1fr); flex:1; min-height:0; }
+  .nv-grid > div { min-width:0; overflow:auto; scrollbar-width:thin; scrollbar-color:var(--border) transparent; }
+  .nv-sources { border-right:1px solid var(--border); }
+  .nv-bar { display:flex; align-items:center; gap:10px; position:sticky; top:0; z-index:1; background:var(--bg); border-bottom:1px solid var(--border); }
+  .nv-bar,.nv-panel .nv-note { font-size:11px; color:var(--text-soft); line-height:1.6; padding:7px 10px 7px 0; }
+  .nv-bar span { flex:1; }
+  .nv-source { display:flex; align-items:flex-start; gap:8px; padding:8px 9px 8px 3px; line-height:1.55; border-bottom:1px solid var(--border); }
+  .nv-source label { cursor:pointer; overflow-wrap:anywhere; flex:1; }
+  .nv-source input { width:13px; height:13px; padding:0; margin:3px 0 0; accent-color:var(--accent); }
+  .nv-source:focus-within,.nv-source:hover { background:var(--bg-soft); }
+  .nv-source:focus { outline:none; box-shadow:inset 2px 0 var(--accent); background:color-mix(in srgb,var(--accent) 6%,var(--bg)); }
+  .nv-by { color:var(--text-soft); display:block; font-size:11px; margin-top:3px; }
+  .nv-source .nv-link { padding:0 3px; }
+  .nv-panel .nv-alert { color:var(--warn); }
+  .nv-content { padding:9px 12px 16px 16px; line-height:1.75; font-size:13px; overflow-wrap:anywhere; }
+  .nv-content p { margin:0 0 8px; }
+  .nv-content h4 { font-size:12px; font-weight:600; margin:0 0 4px; }
+  .nv-stage { padding:8px 0; border-top:1px solid var(--border); }
+  .nv-stage .nv-link { font-size:11px; padding:0 3px; }
+  .nv-content .nv-note { padding-top:0; }
+  .nv-content .nv-caption { color:var(--text-soft); font-size:12px; margin-right:8px; }
+  .nv-panel table { width:100%; font-size:12px; border-collapse:collapse; text-align:right; }
+  .nv-panel :is(th,td) { padding:4px 3px; border-bottom:1px solid var(--border); white-space:nowrap; }
+  .nv-panel th { color:var(--text-soft); font-weight:400; }
+  .nv-panel :is(th,td):first-child { text-align:left; }
+  .nv-panel [data-nv-switch] { display:none; }
+  @container (max-width:740px) {
+    .nv-head { column-gap:10px; }
+    .nv-head .nv-tools { order:2; width:100%; padding-bottom:4px; }
+    .nv-presets { margin-left:auto; }
+    .nv-content { padding-inline:10px 4px; }
+    .nv-grid { grid-template-columns:38% minmax(0,1fr); }
+  }
+  @container (max-width:575px) {
+    .nv-grid { display:flex; flex-direction:column; }
+    .nv-grid > div { flex:1; border:0; padding-inline:2px; }
+    .nv-grid.showing-news .nv-content,.nv-grid:not(.showing-news) .nv-sources { display:none; }
+    .nv-panel [data-nv-switch] { display:block; color:var(--accent); }
+    .nv-head .nv-actions { gap:6px; }
+    .nv-head,.nv-head select { font-size:11px; }
+    .nv-line { gap:2px 9px; }
+    .nc-dock.nc-reviewing { min-height:clamp(325px,56vh,480px); }
+  }
+</style>
+<script>
+window.portfolioNewsReview=(()=>{
+  const clock=window.portfolioNewsTime, daily=window.portfolioReviewDays;
+  const esc=v=>escapeHtml(String(v));
+  const pct=(v,unit="%")=>Number.isFinite(v)?
+    '<span class="'+(v>=.005?'nv-up':v<=-.005?'nv-down':'')+'">'+(Math.abs(v)<.005?'0.00':(v>0?'+':'−')+Math.abs(v).toFixed(2))+unit+'</span>':'—';
+  const price=n=>typeof fmt==="function"?fmt(n):n.toFixed(2);
+  const move=(a,b)=>a?(b/a-1)*100:null;
+  const MAX=60, LIMIT=6;
+  const bar=({time,open,high,low,close,volume})=>({time,open,high,low,close,volume});
+  function mount(host,{resize,paint,close}) {
+    const dock=host.closest(".nc-dock");
+    let state=null;
+    const current=s=>s===state && s.key===daily.key();
+    function clear() {
+      state=null;
+      host.hidden=true;
+      dock.classList.remove("nc-reviewing");
+      host.replaceChildren();
+    }
+    function refresh() {
+      if (state && !current(state)) close();
+    }
+    function pending(s,error=false) {
+      const t=s.api.text;
+      host.innerHTML='<div class="nv-head"><strong>'+t("AI 复盘","AI review")+'</strong><div class="nv-actions"><button data-nv-close aria-label="'+t("关闭","Close")+'">×</button></div></div>'+
+        '<div class="nv-note" role="status">'+(error?t("没有可用的完整日线，请检查行情或切换至日线后再试。","No completed daily bars. Check quotes or switch to a daily chart."):
+          t("正在整理已收盘的交易日…","Loading completed sessions…"))+'</div>';
+      resize();
+    }
+    async function open(options) {
+      const s=state={...options,key:daily.key(),newsView:false};
+      dock.hidden=host.hidden=false;
+      dock.classList.add("nc-reviewing");
+      pending(s);
+      let response;
+      try { response=await daily.load(s.symbol); } catch {}
+      if (!current(s)) return;
+      if (!response?.rows.length) {pending(s,true);return;}
+      const {rows,selection,adjust}=response;
+      s.rows=rows;
+      s.adjust=adjust;
+      s.positions=new Map(rows.map((row,i)=>[row.date,i]));
+      const anchor=s.item;
+      const wanted=anchor?{start:anchor.target,end:anchor.target}:selection;
+      const latest=rows.length-1;
+      s.end=wanted?s.positions.get(wanted.end):latest;
+      s.start=wanted?s.positions.get(wanted.start):latest;
+      if (s.start==null || s.end==null || (s.requireSelection && !selection)) {
+        s.start=s.end=latest;
+        s.unavailable=true;
+      }
+      s.mode=s.start===s.end?"day":"range";
+      s.stories=clock.map({symbol:s.symbol,rows,articles:s.articles}).filter(i=>i.index>=0 && i.article.ref);
+      reset(s);
+      resize();
+    }
+    function automatic(s) {
+      // Retain a clicked article, then give distinct trading days a turn.
+      const strength=i=>Math.abs(move(s.rows[i-1]?.close,s.rows[i].close)||0);
+      const priority=a=>a.article.ref===s.item?.article.ref?2:a.article.ai?.importance==="high"?1:0;
+      const candidates=s.pool.slice().sort((a,b)=>priority(b)-priority(a)||strength(b.index)-strength(a.index)||b.article.time-a.article.time);
+      const dates=new Set(),refs=new Set();
+      for (const i of candidates) if (!dates.has(i.target) && refs.size<LIMIT) {
+        dates.add(i.target); refs.add(i.article.ref);
+      }
+      for (const i of candidates) if (refs.size<LIMIT) refs.add(i.article.ref);
+      return refs;
+    }
+    function reset(s) {
+      const n=s.end-s.start+1;
+      s.invalid=s.unavailable || n>MAX || (s.mode==="range" && n<2);
+      s.pool=s.invalid?[]:s.stories.filter(i=>i.index>=s.start && i.index<=s.end).sort((a,b)=>b.article.time-a.article.time);
+      s.refs=automatic(s);
+      s.error=s.result=null;
+      s.newsView=false;
+      render(s);
+      paint();
+    }
+    function head(s) {
+      const t=s.api.text,range=s.mode==="range",lock=s.busy?" disabled":"";
+      const select=(name,index,caption)=>'<select data-nv-date="'+name+'" aria-label="'+caption+'"'+lock+'>'+
+        s.rows.map((r,i)=>'<option value="'+i+'"'+(index===i?" selected":"")+'>'+r.date+'</option>').reverse().join("")+'</select>';
+      const tab=(mode,caption)=>'<button data-nv-mode="'+mode+'" aria-pressed="'+(s.mode===mode)+'"'+lock+'>'+caption+'</button>';
+      const controls=range?select("start",s.start,t("开始日期","Start date"))+'<span>–</span>':"";
+      const presets=range?'<div class="nv-presets">'+[5,10,20].map(n=>
+        '<button data-nv-days="'+n+'" aria-pressed="'+(s.end-s.start+1===n)+'"'+(s.end+1<n?' disabled':lock)+'>'+n+t("日","d")+'</button>').join("")+'</div>':"";
+      return '<div class="nv-head">'+tab("day",t("单日复盘","Day"))+tab("range",t("区间复盘","Range"))+
+        '<div class="nv-tools">'+controls+select("end",s.end,range?t("结束日期","End date"):t("交易日","Session"))+presets+'</div>'+
+        '<div class="nv-actions"><button class="nv-link" data-nv-switch>'+(s.newsView?t("复盘","Review"):t("资讯 ","News ")+s.refs.size)+'</button>'+
+        '<button type="button" data-nv-run'+(s.invalid||s.busy||s.result?.ok?' disabled':'')+'>'+
+        (s.busy?t("复盘中…","Working…"):s.result?.ok?t("已生成","Ready"):s.error?t("重试","Retry"):t("生成复盘","Generate"))+
+        '</button><button data-nv-close aria-label="'+t("关闭","Close")+'">×</button></div></div>';
+    }
+    function metrics(s) {
+      const t=s.api.text, data=s.result?.ok?s.result:null;
+      const start=s.rows[s.start-1]?.close??s.rows[s.start].open, end=s.rows[s.end].close;
+      const adjust={none:t("不复权","Raw"),forward:t("前复权","Forward adjusted"),backward:t("后复权","Backward adjusted")}[s.adjust];
+      return '<div class="nv-line"><span>'+esc(s.symbol)+' · '+(s.end-s.start+1)+t(" 个交易日"," sessions")+'</span>'+
+        '<span>'+(s.start?t("前收 ","Prev. "):t("首日开盘 ","First open "))+price(start)+' → '+price(end)+' · '+adjust+'</span>'+
+        '<span>'+t("标的 ","Asset ")+pct(move(start,end))+'</span>'+
+        (data?'<span>'+esc(data.benchmark)+' '+pct(data.stats.index)+'</span><span>'+t("相对 ","Relative ")+pct(data.stats.spread,t(" 个百分点"," pp"))+'</span>':
+          '<span>'+t("已选全文 ","Selected ")+s.refs.size+' / '+s.pool.length+'</span>')+'</div>';
+    }
+    function reviewError(s) {
+      const t=s.api.text;
+      switch (s.error) {
+        case "no_full_text": return t("所选新闻均未能核验全文，未调用模型。可重新选取或点「只看行情」。","No complete articles. No model call made. Select other stories or prices only.");
+        case "review_refs": return t("复盘引用了未提供或当时尚未发布的新闻，请重试。","The review cites news that was unavailable or published later. Try again.");
+        case "review_date": return t("复盘中的日期超出所选交易日或顺序有误，请重试。","Review dates fall outside the selected sessions or are out of order. Try again.");
+        case "review_fields": return t("复盘缺少必要内容或关键节点数量有误，请重试。","The review is missing details or has the wrong number of events. Try again.");
+        case "review_format": return t("模型返回的复盘格式有误或内容被截断，请重试。","The model response was malformed or cut short. Try again.");
+        case "review_input": return t("所选行情或复盘参数有误，请刷新行情后重新选择。","Invalid prices or review settings. Refresh the chart and select again.");
+        case "review_content": return t("复盘中有异常内容或不允许的链接，请重试。","The review contains unexpected content or a blocked link. Try again.");
+        case "review_selection": return t("返回的标的或复盘类型与选择不符，请重新选择。","The symbol or review type does not match. Select again.");
+        case "review_prices": return t("返回的交易日或收盘价与所选行情不一致，请刷新行情后重试。","The trading dates or closing prices do not match. Refresh the chart and try again.");
+        default: return s.api.analysisError(s.error);
+      }
+    }
+    function articleError(code,t) {
+      switch (code) {
+        case "timeout": return t("读取全文超时","Article timed out");
+        case "restricted": return t("来源限制访问","Access restricted");
+        case "article_limited": return t("来源限制访问频率","Publisher rate limit");
+        case "article_unavailable": return t("原文来源暂不可用","Source unavailable");
+        case "missing_table": case "table_missing": return t("缺少原文表格","Missing article table");
+        case "incomplete": return t("正文或表格不完整","Incomplete article or table");
+        case "mismatch": return t("原文与报道不符","Original does not match");
+        case "too_long": return t("全文超出处理上限","Full text exceeds the limit");
+        case "stale": return t("报道已更新，请刷新资讯","Article changed. Refresh news");
+        case "futu_login": return t("需重新登录富途","Sign in to Futu again");
+        default: return t("无法核验全文","Full text could not be verified");
+      }
+    }
+    const verified=r=>!r?.error && Number.isInteger(r?.chars) && r.chars>0;
+    function sources(s) {
+      const t=s.api.text, evidence=s.result?.evidence||[], lock=s.busy?" disabled":"";
+      const header='<div class="nv-bar"><span>'+t("相关资讯","News")+' · '+s.refs.size+' / '+LIMIT+'</span>'+
+        (s.pool.length?'<button data-nv-auto'+lock+'>'+t("自动选取","Auto")+'</button><button data-nv-none'+lock+'>'+t("只看行情","Prices only")+'</button>':"")+'</div>';
+      if (!s.pool.length) return header+'<p class="nv-note">'+t("当前来源和筛选条件下，所选日期没有匹配的报道。资讯仅覆盖近期收录的内容。","No matching reports in the recent feed with these filters.")+'</p>';
+      return header+s.pool.map((item,i)=>{
+        const a=item.article,r=evidence.find(e=>e?.ref===a.ref);
+        const read=verified(r);
+        const host=read && typeof r.host==="string" && /^[a-z0-9.-]{1,253}$/i.test(r.host)?esc(r.host)+" · ":"";
+        const status=r?(read?host+r.chars+t(" 字"," chars"):
+          '<span class="nv-alert">'+articleError(r.error,t)+'</span>'):"";
+        const checked=s.refs.has(a.ref);
+        return '<div class="nv-source" tabindex="-1" data-nv-source="'+i+'">'+
+          '<input type="checkbox" id="nv-choice-'+i+'" data-nv-choice="'+i+'"'+(checked?' checked':'')+(s.busy||(!checked&&s.refs.size>=LIMIT)?' disabled':'')+'>'+
+          '<label for="nv-choice-'+i+'">'+(Number.isInteger(r?.n)?'['+r.n+'] ':"")+esc(a.ai?.title||s.api.title(a))+
+          '<span class="nv-by">'+item.date.slice(5)+' '+item.clock+' · '+esc(s.api.byline(a))+(status?' · '+status:"")+'</span></label>'+
+          (a.url?'<button data-news-open="'+esc(a.url)+'" class="nv-link" title="'+t("查看原文","Open original")+'">↗</button>':"")+'</div>';
+      }).join("");
+    }
+    function preview(s) {
+      const t=s.api.text, evidence=s.result?.evidence;
+      const heading=evidence?.length?t("已核验全文 ","Verified articles ")+evidence.filter(verified).length+"/"+evidence.length+
+        t("，详情见「相关资讯」"," · See News for details"):
+        s.refs.size?t("将核验所选新闻全文","Selected articles will be checked in full"):t("仅复盘行情","Prices only");
+      const hint=t("点击生成后，将证券代码、公开行情及核验通过的新闻全文发送至 ","Generate sends the symbol, prices and verified full articles to ")+esc(s.model)+
+        t("。不含持仓、成本或交易。时间按交易所当地显示，盘后新闻归入下一交易日。"," without account or trading data. Local exchange times. After-close news rolls forward.");
+      const cols=[t("交易日","Date"),t("开盘","Open"),t("最高","High"),t("最低","Low"),t("收盘","Close"),t("涨跌","Move")];
+      return '<h4>'+heading+'</h4><div class="nv-note">'+hint+'</div><table><thead><tr>'+cols.map(c=>'<th>'+c+'</th>').join("")+'</tr></thead><tbody>'+
+        s.rows.slice(s.start,s.end+1).map((r,i)=>'<tr><td>'+r.date+'</td>'+[r.open,r.high,r.low,r.close].map(v=>'<td>'+price(v)+'</td>').join("")+
+        '<td>'+pct(move(s.rows[s.start+i-1]?.close,r.close))+'</td></tr>').reverse().join("")+'</tbody></table>';
+    }
+    function report(s) {
+      const t=s.api.text,{report:r,model,evidence,days,source,intraday}=s.result;
+      const read=evidence.filter(verified).length;
+      const info=[esc(model),r.cached?t("已缓存","Cached"):"",intraday?t("日线及 5 分钟收盘价","Daily and 5m closes"):t("日线","Daily bars"),
+        source?esc(source):"",read?t("已读全文 ","Read ")+read+"/"+evidence.length:t("仅行情","Prices only")];
+      const stage=a=>{
+        const d=days.find(d=>d.date===a.date);
+        return '<div class="nv-stage"><h4>'+a.date+'　'+pct(d?.change)+'</h4>'+esc(a.text)+a.refs.map(n=>
+          '<button class="nv-link" data-nv-cite="'+n+'" title="'+t("查看引用","Show source")+'">['+n+']</button>').join("")+'</div>';
+      };
+      return '<div class="nv-note">'+info.filter(Boolean).join(" · ")+'</div>'+
+        (read<evidence.length?'<div class="nv-note nv-alert">'+t("部分全文无法核验或超出长度限制，已排除。","Unverified or oversized articles were excluded.")+'</div>':"")+
+        '<p><strong>'+esc(r.summary)+'</strong></p>'+r.stages.map(stage).join("")+
+        '<p><span class="nv-caption">'+t("证据局限","Limitations")+'</span>'+esc(r.caution)+'</p>'+
+        '<p><span class="nv-caption">'+t("后续核对","Watch")+'</span>'+esc(r.watch)+'</p>'+
+        '<div class="nv-note">'+t("AI 生成，引用可点开核对。价格和新闻时间接近不能证明因果。","AI-generated. Check the cited sources. Timing does not establish causation.")+'</div>';
+    }
+    function render(s) {
+      const t=s.api.text;
+      if (s.invalid) {
+        const problem=s.unavailable?t("所选日期尚未收盘或不在当前周期，请重新选取。","No completed bar for this selection. Pick again in this chart."):
+          t("请选择 2 至 60 个连续交易日。","Choose between 2 and 60 trading days.");
+        host.innerHTML=head(s)+'<p class="nv-note">'+problem+' <button class="nv-link" data-nv-last>'+t("使用最近收盘日","Use latest close")+'</button></p>';
+        return;
+      }
+      const old=host.querySelector(".nv-sources")?.scrollTop||0;
+      const msg=s.error?reviewError(s):s.busy?t("正在核对行情、读取全文并生成复盘…","Checking prices, reading news and generating the review…"):"";
+      host.innerHTML=head(s)+metrics(s)+'<div class="nv-grid'+(s.newsView?' showing-news':'')+'"><div class="nv-sources">'+sources(s)+'</div>'+
+        '<div class="nv-content" tabindex="0">'+(msg?'<div class="nv-note'+(s.error?' nv-alert':'')+'" role="status">'+esc(msg)+'</div>':"")+
+        (s.result?.ok?report(s):preview(s))+'</div></div>';
+      host.querySelector(".nv-sources").scrollTop=old;
+    }
+    async function generate(s) {
+      if (s.invalid || s.busy || s.result?.ok) return;
+      const {symbol,mode,adjust,start,end,rows}=s;
+      const refs=s.pool.filter(i=>s.refs.has(i.article.ref)).map(i=>i.article.ref);
+      const args={symbol,mode,adjust,refs,previous:start?bar(rows[start-1]):null,rows:rows.slice(start,end+1).map(bar)};
+      s.busy=true;
+      s.newsView=false;
+      s.error=s.result=null;
+      render(s);
+      let r;
+      try {r=await window.__FT_KLINE_APP__.action("news_review",args,110000);}
+      catch {r={ok:false,error:"unavailable"};}
+      if (!current(s)) return;
+      s.busy=false;
+      if (!r?.ok) {
+        s.error=r?.error||"invalid";
+        // Article verification precedes generation. Keep those outcomes on a model error.
+        if (Array.isArray(r?.evidence)) s.result={evidence:r.evidence};
+      } else if (r.symbol!==symbol || r.mode!==mode) {
+        s.error="review_selection";
+      } else if (!Array.isArray(r.days) || r.days.length!==args.rows.length ||
+                 !r.days.every((d,i)=>d?.date===rows[start+i].date && d.close===rows[start+i].close)) {
+        s.error="review_prices";
+      } else if (!Array.isArray(r.report?.stages) || !r.report.stages.length || !r.stats || !Array.isArray(r.evidence)) {
+        s.error="review_fields";
+      } else s.result=r;
+      render(s);
+      resize();
+    }
+    host.onchange=e=>{
+      const s=state,d=e.target.dataset;
+      if (!s || !current(s) || s.busy || !s.rows) return;
+      if ("nvChoice" in d) {
+        const ref=s.pool[Number(d.nvChoice)].article.ref;
+        if (!e.target.checked) s.refs.delete(ref);
+        else if (s.refs.size<LIMIT) s.refs.add(ref);
+        s.error=s.result=null;
+        render(s);
+        host.querySelector('[data-nv-choice="'+d.nvChoice+'"]')?.focus({preventScroll:true});
+      } else if (d.nvDate) {
+        s[d.nvDate]=Number(e.target.value);
+        if (s.mode==="day") s.start=s.end;
+        s.unavailable=false;
+        reset(s);
+      }
+    };
+    host.onclick=e=>{
+      const button=e.target.closest("button"),s=state;
+      if (!button || !s) return;
+      e.stopPropagation();
+      const d=button.dataset;
+      if ("nvClose" in d) {close();return;}
+      if (!current(s) || !s.rows) return;
+      if (d.newsOpen) {s.api.onClick(e);return;}
+      if ("nvSwitch" in d || d.nvCite) {
+        s.newsView=d.nvCite?true:!s.newsView;
+        render(s);
+        if (d.nvCite) {
+          const ref=s.result.evidence.find(i=>i.n===Number(d.nvCite))?.ref;
+          const i=s.pool.findIndex(item=>item.article.ref===ref);
+          const row=host.querySelector('[data-nv-source="'+i+'"]');
+          row?.focus({preventScroll:true});
+          row?.scrollIntoView({block:"nearest"});
+        }
+        return;
+      }
+      if (s.busy) return;
+      if ("nvRun" in d) {generate(s);return;}
+      if ("nvNone" in d || "nvAuto" in d) {
+        s.refs="nvNone" in d?new Set():automatic(s);
+        s.result=s.error=null;
+        s.newsView=false;
+        render(s);
+        return;
+      }
+      if (d.nvMode) {
+        if (s.mode===d.nvMode) return;
+        s.mode=d.nvMode;
+        s.start=s.mode==="range"?Math.max(0,s.end-4):s.end;
+      } else if (d.nvDays) {
+        const n=Number(d.nvDays);
+        if (n>s.end+1) return;
+        s.start=s.end-n+1;
+      } else if ("nvLast" in d) {
+        s.start=s.end=s.rows.length-1;
+        s.mode="day";
+      } else return;
+      s.unavailable=false;
+      reset(s);
+    };
+    function bounds(rows) {
+      if (!state?.rows || state.invalid || !rows.length) return null;
+      const {symbol,rows:days,start,end}=state;
+      const period=date=>clock.period(date,sourceCandleInterval==="minute"?"minute":currentInterval);
+      const date=r=>period(clock.local(symbol,r.time)?.date);
+      const a=clock.firstMatch(rows,r=>date(r)>=period(days[start].date));
+      const b=clock.firstMatch(rows,r=>date(r)>period(days[end].date))-1;
+      return a<=b?[a,b]:null;
+    }
+    return {open,clear,refresh,bounds,get active(){return !!state;}};
+  }
+  return {mount};
+})();
+</script>
