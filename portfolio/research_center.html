@@ -151,18 +151,19 @@
         <div class="tools lookup">
           <input type="search" id="researchSymbol" aria-label="含交易所的证券代码" placeholder="如 600000.SH、AAPL.US" maxlength="30" autocapitalize="characters">
           <button class="btn" id="researchLookup">查记录</button>
-          <button class="btn action" id="researchRun" aria-describedby="researchCost">立即研究</button>
+          <button class="btn action" id="researchRun" aria-describedby="researchCost researchPaperHint">立即研究</button>
         </div>
       </div>
       <button id="researchScope" hidden></button>
       <small id="researchCost"></small>
+      <p class="help" id="researchPaperHint"></p>
       <div id="researchFeedback" role="status"></div>
       <table id="researchTable" aria-label="研究记录" hidden>
         <thead><tr><th>证券 / 市场</th><th>时间 / 来源</th><th>状态</th><th>研究结论或原因</th><th>操作</th></tr></thead>
         <tbody></tbody>
       </table>
       <div id="researchEmpty" role="status"></div>
-      <p class="help">在全部记录中筛选，最多显示 100 条。点击证券可查同一标的的历史研究。研究报告仅供核对，不推送、不交易。</p>
+      <p class="help">在全部记录中筛选，最多显示 100 条。点击证券可查同一标的的历史研究。研究报告不推送，不执行实盘交易。</p>
     </div>
     <div id="researchDetail" hidden>
       <div class="barline">
@@ -196,7 +197,7 @@ window.portfolioResearch=(()=>{
     ...window.createResearchWatch({load,selectDetail,selectScope,stamp,metricGrid})};
   const plan={tab:$('#researchScheduleTab'),view:$('#researchSchedule'),path:'research?schedule=1',
     ...window.createResearchSchedule({load,selectDetail,scheduledRecords,stamp,metricGrid,statuses,pending,taskRow})};
-  const paper=Object.assign(window.createPaperTrading({load,stamp,metricGrid}),{
+  const paper=Object.assign(window.createPaperTrading({load,stamp,metricGrid,selectDetail}),{
     tab:$('#researchSimulation'),view:$('#paperTrading'),postPath:'paper'});
   const sections=[watch,plan,paper];
   let timer,request,writing,data,detail,base,conflict,scope='',id=0,offset=0,section=null;
@@ -228,6 +229,10 @@ window.portfolioResearch=(()=>{
       !data.stats.normalRemaining?'今日普通额度已用完。':'';
     run.disabled=!!writing||!!blocked;
     $('#researchCost').textContent=blocked||'手动研究启动时占用 1 次普通额度，同一标的的任务可能合并。';
+    const hint=$('#researchPaperHint');
+    hint.classList.toggle('warning',!!data.paperActive);
+    hint.textContent=(data.paperActive?'Codex 自动模拟已开启，':'开启 Codex 自动模拟后，')+
+      '新的沪深研究（含立即研究和主动研究）可能产生模拟委托，不额外调用模型，不涉及真实资金。';
   }
   function applySettings(){
     base={settings:data.settings,revision:data.revision};
@@ -361,6 +366,11 @@ window.portfolioResearch=(()=>{
         open.onclick=()=>selectTab(watch);
         lines.push(el('h4','AI 观察'),changes,open);
       }
+      if(detail.paperPending||detail.decisions?.length){
+        lines.push(el('h4','Codex 自动模拟'));
+        if(detail.paperPending)lines.push(el('small','正在核对模拟决策，结果会自动更新。'));
+        if(detail.decisions?.length)lines.push(...detail.decisions.map(row=>paper.decisionRow(row,true)));
+      }
       if(report.sources?.length){
         const links=el('ul','');
         links.append(...report.sources.map(sourceLink));
@@ -392,7 +402,8 @@ window.portfolioResearch=(()=>{
 
   function schedule(){
     clearTimeout(timer);
-    if(panel.hidden||document.hidden||id&&detail&&!pending(detail.item))return;
+    if(panel.hidden||document.hidden||id&&detail&&!pending(detail.item)&&!detail.paperPending&&
+      !detail.decisions?.some(r=>['open','partial'].includes(r.status)))return;
     const active=id||(section?section.pending?.():data?.stats.running||data?.stats.queued||data?.items.some(pending));
     timer=setTimeout(()=>load(),active?5000:30000);
   }
@@ -420,12 +431,14 @@ window.portfolioResearch=(()=>{
       if(id){
         if(response.item?.id!==id)throw Error();
         detail=response;
+        error.textContent=detail.paperError||'';
         state.textContent='任务 #'+id+' · '+statuses[detail.item.status];
         showDetail();
         return;
       }
       if(section){
         state.textContent=section.render(response,post,reload);
+        if(section===paper&&response.auto&&data)data.paperActive=response.auto.active;
         error.textContent=response.error||'';
         section.view.hidden=false;
         return;
@@ -452,7 +465,7 @@ window.portfolioResearch=(()=>{
       }
       if(writing==='run')data.items=data.items.filter(item=>item.symbol===scope);
       state.textContent=[data.status,'Codex 中等思考',stamp(data.now).slice(11)+' 更新'].filter(Boolean).join(' · ');
-      error.textContent=data.error||'';
+      error.textContent=[data.error,data.paperError].filter(Boolean).join(' ');
       listView.hidden=false;
       metrics();
     }catch(err){

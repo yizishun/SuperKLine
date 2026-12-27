@@ -602,27 +602,43 @@ test('market schedule drafts survive polls and validate each exchange before a r
 
 const quote={symbol:code,name:'模拟证券',last:'10.00',stamp:now-86400,bid:'9.99',ask:'10.01',halted:false,kind:'stock',
   digits:2,minimum:100,step:100}
+const paperPolicy={enabled:false,accounts:{free:true,event:true,value:true,trend:true},maxBuyPct:10,maxPositionPct:25,dailyBuys:6}
+const paperAuto={revision:0,settings:paperPolicy,active:false,status:'已关闭',buysToday:0}
+const paperChoice={id:1,jobId:10,account:'free',symbol:code,action:'buy',operation:'加仓',sizePct:3,limit:'10.00',
+  days:7,reason:'订单持续增长，等待交付验证。',invalidIf:'交付量连续两期下滑。',stamp:now-60,status:'partial',
+  note:'等待新盘口',orderId:9,qty:300,filled:250,expires:now+35700,reference:'9.99'}
+const hold={...paperChoice,id:2,jobId:9,symbol:'000001.XSHE',action:'hold',operation:'观望',sizePct:0,limit:null,days:3,
+  reason:'缺少最新公告。',invalidIf:'公司发布业绩预告。',status:'hold',note:'',orderId:null,qty:0,filled:0,expires:0,reference:null}
+const blocked={...hold,id:3,jobId:8,symbol:'600001.XSHG',action:'buy',operation:'买入',sizePct:10,
+  reason:'新增订单已披露。',invalidIf:'履约进度推迟。',status:'blocked',note:'达到单股仓位上限，未提交模拟委托。'}
 const simulated={now,account:'free',accounts:['free','event','value','trend'].map((id,i)=>({id,
   name:['Codex 自由投资','事件驱动','中长期投资','趋势投资'][i],initial:'100000.00',cash:'97495.00',frozen:'500.00',
   available:'96995.00',marketValue:'2500.00',equity:'99995.00',pnl:'-5.00',realized:'0.00',unrealized:'-5.00',
   returnPct:'-0.01',positions:1,pending:1})),
   session:{day:'2026-02-02',opens:now+33900,closes:now+53520,live:false},message:'',error:'',
+  auto:paperAuto,decisions:[],
   positions:[{symbol:code,name:quote.name,qty:250,available:150,today:100,frozen:0,cost:'10.02',last:'10.00',
     value:'2500.00',pnl:'-5.00',asOf:now-86400}],
   orders:[{id:9,symbol:code,name:quote.name,side:'buy',price:'10.00',qty:300,filled:250,average:'10.00',
-    fees:'5.00',frozen:'500.00',status:'partial',day:'2026-02-02',created:now-60,updated:now,note:'等待新盘口'}],
-  fills:[{id:2,orderId:9,symbol:code,name:quote.name,side:'buy',price:'10.00',qty:250,amount:'2500.00',fees:'5.00',stamp:now}],
+    fees:'5.00',frozen:'500.00',status:'partial',day:'2026-02-02',created:now-60,updated:now,note:'等待新盘口',
+    source:'manual',jobId:null,expires:0}],
+  fills:[{id:2,orderId:9,symbol:code,name:quote.name,side:'buy',price:'10.00',qty:250,amount:'2500.00',fees:'5.00',stamp:now,
+    source:'manual',jobId:null}],
   ledger:[{id:2,orderId:9,symbol:code,type:'buy',delta:'-2505.00',cash:'97495.00',frozen:'500.00',stamp:now},
     {id:1,orderId:null,symbol:'',type:'initial',delta:'100000.00',cash:'100000.00',frozen:'0.00',stamp:now}]}
 
-async function paperApp(t,seed=''){
+const automated={...simulated,auto:{revision:1,settings:{...paperPolicy,enabled:true},active:true,status:'运行中',buysToday:1},
+  orders:[{...simulated.orders[0],source:'codex',jobId:10,expires:paperChoice.expires}],
+  fills:[{...simulated.fills[0],source:'codex',jobId:10}],decisions:[paperChoice,hold,blocked]}
+
+async function paperApp(t,seed='',fixture=simulated){
   const a=app(t)
   a.w.portfolioResearch.open(seed)
   a.find('#researchSimulation').click()
   assert.equal(a.requests[1].path,'paper?account=free')
   assert.equal(a.requests[1].body,null)
   assert.ok(a.requests[0].signal.aborted)
-  a.requests[1].reply(simulated)
+  a.requests[1].reply(fixture)
   await setImmediate()
   return a
 }
@@ -803,4 +819,179 @@ test('paper trading shows missing-calendar and quote errors and invalidates a ca
   assert.equal(find('#paperTrading').hidden,true)
   assert.equal(find('#researchWatch').hidden,false)
   assert.ok(requests.every(r=>!r.body))
+})
+
+test('Codex simulation stays off until a revisioned save, checks all limits and leaves the manual ticket alone',async t=>{
+  const {find,requests,change,tick}=await paperApp(t)
+  const panel=find('#paperAuto'),save=find('#paperAutoSave'),enabled=find('#paperAutoEnabled')
+  const status=find('#paperAutoStatus'),notice=find('#paperAutoNotice')
+  assert.ok(!panel.hidden&&!panel.open&&!enabled.checked&&save.disabled)
+  assert.match(status.textContent,/已关闭/)
+  panel.open=true
+  assert.match(panel.textContent,/撤销.*手动委托不受影响/)
+  change('#paperPrice','9.96')
+  enabled.click()
+  for(const id of ['free','event','value','trend'])find('#paperAuto-'+id).click()
+  save.click()
+  assert.match(notice.textContent,/至少选择一个账户/)
+  find('#paperAuto-value').click()
+  for(const [field,max] of [['#paperMaxBuyPct',30],['#paperMaxPositionPct',100],['#paperDailyBuys',50]]){
+    for(const bad of [0,1.5,max+1,'']){
+      change(field,bad)
+      save.click()
+      assert.match(notice.textContent,/须为 .*整数/)
+    }
+    change(field,max)
+  }
+  change('#paperMaxPositionPct',29)
+  save.click()
+  assert.match(notice.textContent,/不能低于/)
+  assert.equal(requests.length,2)
+  change('#paperMaxPositionPct',30)
+  tick(5000)
+  requests[2].reply(simulated)
+  await setImmediate()
+  assert.match(status.textContent,/已关闭/)
+  assert.equal(find('#paperDailyBuys').value,'50')
+  assert.ok(!find('#paperAuto-free').checked&&enabled.checked)
+  save.click()
+  save.click()
+  assert.ok(enabled.disabled&&find('#paperBuy').disabled)
+  const settings={enabled:true,accounts:{free:false,event:false,value:true,trend:false},maxBuyPct:30,maxPositionPct:30,dailyBuys:50}
+  assert.equal(requests.length,4)
+  assert.equal(requests[3].path,'paper')
+  assert.deepEqual(requests[3].body,{op:'autoSettings',revision:0,account:'free',settings})
+  requests[3].reply({...simulated,auto:{...automated.auto,settings,active:false,status:'已暂停 · 沪深市场关闭'}})
+  await setImmediate()
+  assert.match(status.textContent,/暂停.*沪深市场关闭.*1 个账户.*当前账户未启用/)
+  assert.match(notice.textContent,/设置已保存/)
+  assert.equal(find('#paperPrice').value,'9.96')
+  assert.equal(find('#paperTabs button[aria-pressed=true]').textContent,'持仓1')
+  assert.ok(save.disabled&&!enabled.disabled)
+})
+
+test('automated policy protects drafts on stale polls and 409s, and shows cancellation count only after saving',async t=>{
+  const {find,requests,change,tick}=await paperApp(t,'',automated)
+  const save=find('#paperAutoSave'),reload=find('#paperAutoReset'),notice=find('#paperAutoNotice')
+  assert.match(find('#paperAutoStatus').textContent,/运行中.*1 \/ 6 笔/)
+  change('#paperDailyBuys',8)
+  tick(5000)
+  const changed={...automated,auto:{...automated.auto,revision:2,settings:{...automated.auto.settings,dailyBuys:4}}}
+  requests[2].reply(changed)
+  await setImmediate()
+  assert.match(notice.textContent,/重载/)
+  assert.equal(find('#paperDailyBuys').value,'8')
+  assert.ok(save.disabled&&!reload.hidden)
+  reload.click()
+  requests[3].reply(changed)
+  await setImmediate()
+  assert.equal(find('#paperDailyBuys').value,'4')
+  find('#paperAutoEnabled').click()
+  save.click()
+  assert.equal(requests[4].body.revision,2)
+  requests[4].reject({status:409})
+  await setImmediate()
+  assert.ok(save.disabled&&!reload.hidden)
+  assert.match(notice.textContent,/重载/)
+  reload.click()
+  requests[5].reply({...automated,auto:{...automated.auto,revision:3}})
+  await setImmediate()
+  find('#paperAutoEnabled').click()
+  save.click()
+  assert.deepEqual(requests[6].body,{op:'autoSettings',account:'free',revision:3,settings:paperPolicy})
+  requests[6].reply({...simulated,auto:{...paperAuto,revision:4},message:'自动模拟设置已保存。已撤销 1 笔未结自动委托。'})
+  await setImmediate()
+  assert.match(notice.textContent,/已撤销 1 笔/)
+  assert.ok(requests.every(r=>!r.body||r.body.op==='autoSettings'))
+})
+
+test('decision journal shows linked paper execution, follows updates in the report and switches accounts without a write',async t=>{
+  const {find,requests,tick,jobs}=await paperApp(t,'',automated)
+  const rows=find('#paperDecisions'),table=find('#paperTable')
+  find('#paperTabs button:nth-child(2)').click()
+  assert.match(table.textContent,/#9 · Codex.*10:00:00 到期/)
+  find('#paperTabs button:nth-child(3)').click()
+  assert.match(table.textContent,/#9 · Codex/)
+  find('#paperTabs button:nth-child(5)').click()
+  assert.ok(table.hidden&&!rows.hidden)
+  assert.match(rows.textContent,/加仓.*委托 #9.*部分成交.*250 \/ 300.*10:00 到期/)
+  assert.match(rows.textContent,/3%.*限价 10.00 元.*参考价 9.99 元.*跟踪 7 天.*决策依据.*交付验证.*失效条件.*交付量/)
+  assert.match(rows.textContent,/观望.*缺少最新公告.*买入.*已拦截.*达到单股仓位上限/)
+  find('#paperDecisions button').click()
+  assert.equal(requests[2].path,'research?id=10')
+  const sell={...paperChoice,account:'event',action:'sell',operation:'减仓',sizePct:50,status:'expired',
+    reason:'风险 <img src=x>',invalidIf:'<script>',filled:0,orderId:11,note:'已到期'}
+  requests[2].reply({...detail,decisions:[paperChoice,sell]})
+  await setImmediate()
+  const article=find('#researchArticle')
+  assert.match(article.textContent,/Codex 自动模拟.*Codex 自由投资.*250 \/ 300.*减仓.*事件驱动.*已到期.*可卖量的 50%/)
+  assert.match(article.textContent,/风险 <img src=x>/)
+  assert.equal(article.querySelector('img,script'),null)
+  assert.match(find('#researchBack').textContent,/返回 模拟投资/)
+  tick(5000)
+  assert.equal(requests[3].path,'research?id=10')
+  const filled={...paperChoice,status:'filled',filled:300,note:'已全部成交'}
+  requests[3].reply({...detail,decisions:[filled,sell]})
+  await setImmediate()
+  assert.match(article.textContent,/已成交.*300 \/ 300/)
+  assert.equal(jobs.size,0)
+  find('#researchBack').click()
+  requests[4].reply({...automated,decisions:[filled]})
+  await setImmediate()
+  assert.match(rows.textContent,/已全部成交/)
+  find('#paperAccounts button:nth-child(2)').click()
+  assert.equal(requests[5].path,'paper?account=event')
+  requests[5].reply({...automated,account:'event',decisions:[sell]})
+  await setImmediate()
+  assert.ok(!rows.hidden&&table.hidden)
+  assert.match(rows.textContent,/减仓.*已到期/)
+  assert.doesNotMatch(rows.textContent,/加仓/)
+  assert.equal(rows.querySelector('img,script'),null)
+  find('#paperAccounts button:nth-child(4)').click()
+  requests[6].reply({...simulated,account:'trend'})
+  await setImmediate()
+  assert.equal(rows.children.length,0)
+  assert.match(find('#paperEmpty').textContent,/暂无 Codex 模拟决策/)
+  find('#paperTabs button:nth-child(3)').click()
+  assert.match(table.textContent,/#9 · 手动/)
+  find('#paperTabs button:nth-child(2)').click()
+  assert.match(table.textContent,/#9 · 手动/)
+  assert.ok(requests.every(r=>!r.body))
+})
+
+test('immediate research describes paper consequences without starting research or placing orders',async t=>{
+  const {find,requests}=app(t)
+  find('#researchToggle').click()
+  requests[0].reply({paperActive:false})
+  await setImmediate()
+  const hint=find('#researchPaperHint')
+  assert.match(find('#researchRun').getAttribute('aria-describedby'),/researchPaperHint/)
+  assert.match(hint.textContent,/开启 Codex 自动模拟后.*立即研究和主动研究.*不额外调用模型.*不涉及真实资金/)
+  find('#researchRefresh').click()
+  requests[1].reply({paperActive:true})
+  await setImmediate()
+  assert.match(hint.textContent,/自动模拟已开启/)
+  assert.ok(hint.classList.contains('warning'))
+  assert.ok(requests.every(r=>!r.body&&r.path==='research'))
+})
+
+test('a completed report keeps polling only until the journal is ready and stays readable when the ledger is unavailable',async t=>{
+  const {w,find,requests,tick,jobs}=app(t)
+  w.portfolioResearch.open('',done.id)
+  requests[0].reply({...detail,paperPending:true,decisions:[]})
+  await setImmediate()
+  const article=find('#researchArticle')
+  assert.match(article.textContent,/正在核对模拟决策/)
+  tick(5000)
+  requests[1].reply({...detail,paperPending:false,decisions:[{...blocked,operation:'已拦截'}]})
+  await setImmediate()
+  assert.match(article.textContent,/已拦截.*拟买入净值的 10%.*达到单股仓位上限/)
+  assert.doesNotMatch(article.textContent,/正在核对模拟决策/)
+  assert.equal(jobs.size,0)
+  find('#researchRefresh').click()
+  requests[2].reply({...detail,paperError:'本机模拟记录暂不可用。'})
+  await setImmediate()
+  assert.match(find('#researchError').textContent,/模拟记录暂不可用/)
+  assert.match(article.textContent,/测试摘要/)
+  assert.ok(requests.every(r=>!r.body&&r.path==='research?id=10'))
 })

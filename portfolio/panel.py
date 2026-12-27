@@ -52,6 +52,7 @@ import news_events
 import news_event_worker
 import news_review
 import overview
+import paper_auto
 import paper_store
 import paper_worker
 import performance
@@ -555,6 +556,10 @@ def research_action(body, code, identity, status, kind, watch=False, schedule=Fa
         research_worker.wake(cancel=body["op"] == "settings" and not body["settings"]["enabled"])
         code, identity, status, kind = "", 0, "", ""
     data = research_store.snapshot(code=code,identity=identity,selected=selected,status=status,kind=kind)
+    try:
+        paper_auto.annotate(data,identity)
+    except (sqlite3.Error, OSError, ValueError):
+        data["paperError"] = "本机模拟记录暂不可用。"
     if not identity:
         data["error"] = research_worker.health()
     return data
@@ -599,7 +604,7 @@ async def paper(request):
             body = await request.json()
             if not isinstance(body,dict):
                 return error("模拟委托请求无效。")
-        data = await asyncio.to_thread(paper_store.handle, body, account=request.query_params.get("account","free"))
+        data = await asyncio.to_thread(paper_auto.handle, body, account=request.query_params.get("account","free"))
         if body is not None:
             paper_worker.wake()
         data["error"] = data["error"] or paper_worker.health()

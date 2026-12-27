@@ -43,6 +43,8 @@ CREATE TABLE IF NOT EXISTS batches (
 CREATE TABLE IF NOT EXISTS screening_jobs (
  job INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
  batch INTEGER REFERENCES batches(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS paper_queue (
+ job INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, payload TEXT NOT NULL);
 PRAGMA user_version=2;
 """
 FIELDS = ("id,symbol,name,market,priority,kind,status,reason,message,created,started,finished,"
@@ -62,12 +64,12 @@ def transaction(write=False):
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] < 4:
+        if db.execute("PRAGMA user_version").fetchone()[0] < 5:
             import research_schedule
             import research_watch
             import research_watch_news
             db.executescript("BEGIN IMMEDIATE;" + SCHEMA + research_watch.SCHEMA
-                             + research_watch_news.SCHEMA + research_schedule.SCHEMA + "PRAGMA user_version=4;")
+                             + research_watch_news.SCHEMA + research_schedule.SCHEMA + "PRAGMA user_version=5;")
             db.execute("INSERT OR IGNORE INTO control(id,settings) VALUES(1,?)", (json.dumps(DEFAULTS),))
             db.execute("INSERT OR IGNORE INTO watch_control(id,settings) VALUES(1,?)",
                        (json.dumps(research_watch.DEFAULTS),))

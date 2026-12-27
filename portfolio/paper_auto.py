@@ -1,0 +1,355 @@
+"""Apply verified, local research results to independent SIMULATED accounts only.
+
+The research outbox is committed with the report. The order, decision and
+reservation are committed together in the paper database, then acknowledged
+in research. A crash between commits can only replay a journaled decision.
+"""
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+import sqlite3
+import time
+
+import paper_market as market
+import paper_records as records
+import paper_risk as risk
+import paper_store as store
+import research_store as research
+import scan_store
+
+_MAX_DELAY = 120
+_COOLDOWN = 1800
+
+
+def _status(settings):
+    if not settings["enabled"]:
+        return False, "自动模拟已关闭"
+    if not research.overview()["enabled"]:
+        return False, "已暂停，请先开启自动研究"
+    if "CN" not in scan_store.market_scope():
+        return False, "已暂停，请先在盯盘中开启 A 股"
+    return True, "自动模拟已开启"
+
+
+def handle(body, *, account="free"):
+    data = store.handle(body, account=account)
+    state = data["auto"]
+    try:
+        state["active"], state["status"] = _status(state["settings"])
+        if state["active"] and not data["session"]["day"]:
+            state.update(active=False, status="已暂停，请检查交易日历")
+    except (OSError, sqlite3.Error, ValueError):
+        state.update(active=False, status="无法核对研究状态")
+    return data
+
+
+def annotate(data, identity):
+    """Add private projections to the panel only. Read-only MCP stays unchanged."""
+    data["decisions" if identity else "paperActive"] = [] if identity else False
+    if identity:
+        with research.transaction() as db:
+            data["paperPending"] = bool(
+                db.execute("SELECT 1 FROM paper_queue WHERE job=?", (identity,)).fetchone()
+            )
+    if store.path().is_file():
+        with store.transaction(data.get("now", int(time.time()))) as db:
+            if identity:
+                data["decisions"] = records.decisions(db, job=identity)
+            else:
+                settings = records.config(db)["settings"]
+        if not identity:
+            data["paperActive"] = _status(settings)[0]
+
+
+def _equity(db, account, symbol="", last=0):
+    return db.execute(
+        """SELECT cash + coalesce((SELECT sum(CASE WHEN p.symbol=? THEN p.qty*?
+               ELSE coalesce(m.price*p.qty,p.basis) END) FROM positions p LEFT JOIN marks m USING(symbol)
+               WHERE p.account=a.id),0) FROM accounts a WHERE a.id=?""",
+        (symbol, last, account),
+    ).fetchone()[0]
+
+
+def _inventory(db, account, symbol, day, ts):
+    # Manual securities are never listed for the model. A purchase made through
+    # the manual ticket also ends management of a previously automatic position.
+    managed = {r[0] for r in db.execute("SELECT symbol FROM managed WHERE account=?", (account,))}
+    pending = {
+        r[0]
+        for r in db.execute(
+            """SELECT d.symbol FROM decisions d JOIN orders o ON d.order_id=o.id
+                            WHERE d.account=? AND o.status IN ('open','partial')""",
+            (account,),
+        )
+    }
+    codes = managed | pending
+    if symbol:
+        codes &= {symbol}
+    result = []
+    equity = _equity(db, account)
+    for code in sorted(codes):
+        available, _ = store._shares(db, account, code, day)
+        row = db.execute(
+            """SELECT coalesce(m.price*p.qty,p.basis) FROM positions p LEFT JOIN marks m USING(symbol)
+                            WHERE p.account=? AND p.symbol=?""",
+            (account, code),
+        ).fetchone()
+        weight = round(100 * row[0] / equity, 2) if row and equity else 0
+        pos = dict(symbol=code, weightPct=weight, sellable=available > 0, pending=code in pending)
+        if code in managed:
+            thesis = db.execute(
+                """SELECT d.* FROM decisions d JOIN orders o ON o.id=d.order_id
+                WHERE d.account=? AND d.symbol=? AND d.action='buy' AND o.filled>0 ORDER BY d.id DESC LIMIT 1""",
+                (account, code),
+            ).fetchone()
+            if thesis:
+                left = thesis["days"] - (research.day_start(ts) - research.day_start(thesis["stamp"])) // 86400
+                pos.update(thesis=thesis["reason"], invalidIf=thesis["invalid_if"], daysLeft=max(0, left))
+        result.append(pos)
+    return sorted(result, key=lambda p: p.get("daysLeft", 366))[:30]
+
+
+def prepare(task, job, ts, revision, scope):
+    """Called once before starting an already registered research job."""
+    if task["market"] != "CN" or "CN" not in scope or not store.path().is_file():
+        return None
+    if task["symbol"]:
+        try:
+            if market.normalize(task["symbol"]) != task["symbol"]:
+                return None
+        except ValueError:
+            return None
+    with store.transaction(ts) as db:
+        state = records.config(db)
+        policy = state["settings"]
+        if not policy["enabled"] or job["created"] < max(scope["CN"], state["changed"]):
+            return None
+        day = market.session(ts)["day"]
+        store.expire(db, ts)
+        accounts = [
+            dict(id=a, positions=_inventory(db, a, task["symbol"], day, ts))
+            for a in records.ACCOUNTS
+            if policy["accounts"][a]
+        ]
+        ledger = db.execute("SELECT coalesce(max(id),0) FROM ledger").fetchone()[0]
+        task["paper"] = dict(
+            accounts=accounts,
+            maxBuyPct=policy["maxBuyPct"],
+            maxPositionPct=policy["maxPositionPct"],
+            dailyBuys=policy["dailyBuys"],
+        )
+        return dict(
+            revision=state["revision"],
+            research=revision,
+            resumed=scope["CN"],
+            day=day,
+            ledger=ledger,
+            policy=policy,
+            version=records.STRATEGY_VERSION,
+        )
+
+
+def stage(db, identity, guard, report, stopped):
+    """The browser can configure policy but cannot post an investment decision."""
+    decisions = report.pop("decisions", [])
+    rejected = report.pop("paperRejected", [])
+    if not guard or not (decisions or rejected):
+        return
+    payload = dict(guard, stopped=stopped, decisions=decisions, rejected=rejected)
+    db.execute(
+        "INSERT INTO paper_queue(job,payload) VALUES(?,?)",
+        (identity, json.dumps(payload, ensure_ascii=False, allow_nan=False)),
+    )
+
+
+def _blocked(db, job, guard, ts):
+    if job["market"] != "CN" or job["status"] != "done" or not 0 < job["started"] <= job["finished"] <= ts:
+        return "没有可核验的已完成沪深研究任务"
+    if guard["stopped"] or job["message"]:
+        return "原研究已失效，仅保留研究记录"
+    state = research.config(db)
+    if not state["settings"]["enabled"] or state["revision"] != guard["research"]:
+        return "研究设置已经变化"
+    if scan_store.market_scope().get("CN") != guard["resumed"]:
+        return "A 股研究已暂停或重新开启"
+    try:
+        day = market.session(ts)["day"]
+    except ValueError:
+        return "无法核对委托交易日，不补单"
+    if (
+        ts - job["finished"] > _MAX_DELAY
+        or ts - job["started"] > 360
+        or ts >= job["expires"]
+        or guard["day"] != day
+    ):
+        return "研究已超时或跨委托交易日，不补单"
+    report = json.loads(job["report"])
+    if not (
+        report.get("webSearches", 0) > 0
+        and any(s.get("url", "").startswith("https://") for s in report.get("sources", []))
+    ):
+        return "缺少本次联网查证记录或公开原文来源"
+    return ""
+
+
+def _book(code):
+    try:
+        return store._fetch(code)
+    except store.Unavailable:
+        return None
+
+
+def _place(db, job, guard, proposal, book, ts, limit):
+    account, code, action = proposal["account"], proposal["symbol"], proposal["action"]
+    policy = guard["policy"]
+    if job["symbol"] and code != job["symbol"] or not job["symbol"] and job["kind"] != "scheduled":
+        raise ValueError("标的超出研究范围")
+    if not policy["accounts"][account]:
+        raise ValueError("该策略未开启")
+    if db.execute(
+        """SELECT 1 FROM ledger WHERE id>? AND account=? AND symbol=?""", (guard["ledger"], account, code)
+    ).fetchone():
+        raise ValueError("研究期间该标的的委托或持仓已变化")
+    if db.execute(
+        """SELECT 1 FROM orders WHERE account=? AND symbol=? AND status IN ('open','partial')""", (account, code)
+    ).fetchone():
+        raise ValueError("该标的已有未结委托")
+    holding = db.execute(
+        """SELECT p.qty,m.account managed FROM positions p LEFT JOIN managed m USING(account,symbol)
+                            WHERE p.account=? AND p.symbol=?""",
+        (account, code),
+    ).fetchone()
+    if holding and not holding["managed"]:
+        raise ValueError("该持仓包含手动买入，由你管理")
+    held = holding["qty"] if holding else 0
+    day = guard["day"]
+    if action == "buy":
+        if records.buy_count(db, account, day) >= policy["dailyBuys"]:
+            raise ValueError("委托日自动买入笔数已达上限")
+        if db.execute(
+            """SELECT 1 FROM decisions WHERE order_id IS NOT NULL AND action='buy'
+                        AND account=? AND symbol=? AND stamp>?""",
+            (account, code, ts - _COOLDOWN),
+        ).fetchone():
+            raise ValueError("同一标的自动买入间隔不足 30 分钟")
+    if not book or book["symbol"] != code:
+        raise ValueError("未取得该标的可核对的盘口")
+    risk.check_book(book, ts, limit)
+    cash, frozen = store._balance(db, account)
+    sellable, _ = store._shares(db, account, code, day)
+    qty = risk.quantity(
+        code,
+        action,
+        limit,
+        proposal["sizePct"],
+        equity=_equity(db, account, code, book["last"]),
+        cash=cash - frozen,
+        held=held,
+        sellable=sellable,
+        last=book["last"],
+        max_buy_pct=policy["maxBuyPct"],
+        max_position_pct=policy["maxPositionPct"],
+    )
+    # The colon-separated internal namespace cannot be supplied by a manual order.
+    req = dict(
+        account=account,
+        symbol=code,
+        side=action,
+        price=limit,
+        qty=qty,
+        day=day,
+        request=f"codex:{job['id']}:{account}:{code}",
+        fingerprint="internal",
+    )
+    deadline = risk.deadline(job["finished"])
+    if ts >= deadline:
+        raise ValueError("已超过自动委托有效期")
+    order = store._place(db, req, book, ts, deadline=deadline)
+    operation = ("加仓" if held else "买入") if action == "buy" else ("卖出" if qty == held else "减仓")
+    return order, operation
+
+
+def _record(db, job, guard, proposal, book, ts, blocked):
+    code, account = proposal["symbol"], proposal["account"]
+    if db.execute(
+        "SELECT 1 FROM decisions WHERE job=? AND account=? AND symbol=?", (job["id"], account, code)
+    ).fetchone():
+        return
+    action = proposal.get("action", "blocked")
+    order = price = None
+    operation = {"buy": "买入", "sell": "卖出"}.get(action, "已拦截")
+    if action == "hold":
+        operation, blocked = "观望", ""
+    elif action == "blocked":
+        blocked = proposal["reason"]
+    else:
+        try:
+            limit = store._parse_price(code, str(proposal["limit"]))
+            price = store._price(code, limit)
+            if not blocked:
+                order, operation = _place(db, job, guard, proposal, book, ts, limit)
+        except ValueError as exc:
+            blocked = str(exc)
+    db.execute(
+        """INSERT INTO decisions(job,account,symbol,action,operation,size_pct,price,days,reason,invalid_if,
+               stamp,note,reference,quote_stamp,version,policy,order_id)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            job["id"],
+            account,
+            code,
+            action,
+            operation,
+            proposal.get("sizePct", 0),
+            price,
+            proposal.get("days", 0),
+            proposal["reason"] if action != "blocked" else "",
+            proposal.get("invalidIf", ""),
+            job["finished"],
+            blocked,
+            store._price(code, book["last"]) if book else None,
+            book["stamp"] if book else None,
+            guard["version"],
+            json.dumps(guard["policy"]),
+            order,
+        ),
+    )
+
+
+def drain(now=time.time):
+    """Retry persisted work after restart. Never reinterpret earlier free-text reports."""
+    with research.transaction() as db:
+        job = db.execute(
+            """SELECT j.*,q.payload FROM paper_queue q JOIN jobs j ON j.id=q.job
+                          ORDER BY q.job LIMIT 1"""
+        ).fetchone()
+        if not job:
+            return False
+        guard = json.loads(job["payload"])
+        blocked = _blocked(db, job, guard, int(now()))
+    # Do not hold either file open for writes while waiting for external quotes.
+    codes = {p["symbol"] for p in guard["decisions"] if p["action"] in ("buy", "sell")}
+    books = {}
+    if codes and not blocked:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            books = dict(zip(sorted(codes), pool.map(_book, sorted(codes))))
+    # Always take the research lock before the simulation lock.
+    with research.transaction(True) as db:
+        if not db.execute("SELECT 1 FROM paper_queue WHERE job=?", (job["id"],)).fetchone():
+            return False
+        with store.transaction(int(now())) as ledger:
+            ts = int(now())
+            store.expire(ledger, ts)
+            state = records.config(ledger)
+            blocked = blocked or _blocked(db, job, guard, ts)
+            if (
+                state["revision"] != guard["revision"]
+                or state["settings"] != guard["policy"]
+                or not guard["policy"]["enabled"]
+                or guard["version"] != records.STRATEGY_VERSION
+            ):
+                blocked = "自动模拟设置已变化"
+            for proposal in guard["decisions"] + guard["rejected"]:
+                _record(ledger, job, guard, proposal, books.get(proposal["symbol"]), ts, blocked)
+        db.execute("DELETE FROM paper_queue WHERE job=?", (job["id"],))
+    return True

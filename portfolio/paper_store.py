@@ -13,8 +13,9 @@ from decimal import Decimal, ROUND_HALF_UP
 
 import holdings
 import paper_market as market
+import paper_records as records
 
-ACCOUNTS = {"free": "Codex 自由投资", "event": "事件驱动", "value": "中长期投资", "trend": "趋势投资"}
+ACCOUNTS = records.ACCOUNTS
 INITIAL = 100_000 * 1000
 OPEN = ("open", "partial")
 _SCHEMA = """
@@ -74,10 +75,15 @@ def transaction(ts):
     with closing(sqlite3.connect(file, timeout=5)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] == 0:
-            db.executescript("BEGIN IMMEDIATE;" + _SCHEMA)
+        if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+            db.executescript("BEGIN IMMEDIATE;" + _SCHEMA + records.SCHEMA)
+            db.execute(
+                "INSERT OR IGNORE INTO auto_control(id,settings) VALUES(1,?)", (json.dumps(records.DEFAULTS),)
+            )
             for account in ACCOUNTS:
-                if db.execute("INSERT OR IGNORE INTO accounts(id,cash) VALUES(?,?)", (account, INITIAL)).rowcount:
+                if db.execute(
+                    "INSERT OR IGNORE INTO accounts(id,cash) VALUES(?,?)", (account, INITIAL)
+                ).rowcount:
                     _record(db, account, "initial", INITIAL, ts)
             db.commit()
         db.execute("BEGIN IMMEDIATE")
@@ -132,12 +138,23 @@ def _record(db, account, kind, delta, ts, order=None):
     db.execute(
         """INSERT INTO ledger(order_id,account,symbol,type,delta,cash,frozen,stamp)
                   VALUES(?,?,?,?,?,?,?,?)""",
-        (order["id"] if order else None, account, order["symbol"] if order else "", kind, delta, cash, locked, ts),
+        (
+            order["id"] if order else None,
+            account,
+            order["symbol"] if order else "",
+            kind,
+            delta,
+            cash,
+            locked,
+            ts,
+        ),
     )
 
 
 def _close(db, order, ts, status, note):
-    db.execute("UPDATE orders SET status=?,frozen=0,updated=?,note=? WHERE id=?", (status, ts, note, order["id"]))
+    db.execute(
+        "UPDATE orders SET status=?,frozen=0,updated=?,note=? WHERE id=?", (status, ts, note, order["id"])
+    )
     _record(db, order["account"], "release", 0, ts, order)
 
 
@@ -238,7 +255,7 @@ def mark(db, book):
         )
 
 
-def _place(db, req, book, ts):
+def _place(db, req, book, ts, *, deadline=None):
     account, code, side = req["account"], req["symbol"], req["side"]
     price, qty = req["price"], req["qty"]
     session = market.session(ts)
@@ -251,6 +268,15 @@ def _place(db, req, book, ts):
     if book["stamp"] >= session["opens"] and not market.in_band(book, price):
         low, high = book["band"]
         raise ValueError(f"限价超出当日行情范围（{_price(code,low)} 至 {_price(code,high)} 元）。")
+    if (
+        deadline is None
+        and db.execute(
+            """SELECT 1 FROM decisions d JOIN orders o ON o.id=d.order_id
+                WHERE o.account=? AND o.symbol=? AND o.status IN ('open','partial')""",
+            (account, code),
+        ).fetchone()
+    ):
+        raise Conflict("该证券有未完成的 Codex 模拟委托，请先撤单或等待成交。")
     gross = price * qty
     frozen = 0
     cash, locked = _balance(db, account)
@@ -281,7 +307,7 @@ def _place(db, req, book, ts):
             frozen,
             session["day"],
             session["opens"],
-            session["closes"],
+            deadline if deadline is not None else session["closes"],
             ts,
             ts,
             max(ts, book["stamp"]),
@@ -307,9 +333,30 @@ def _cancel(db, body, ts):
     return "已撤销剩余委托，冻结的资金或证券已释放。"
 
 
+def _configure(db, body, ts):
+    settings = records.validate(body)
+    state = records.config(db)
+    if state["revision"] != body["revision"]:
+        raise Conflict("自动模拟设置已变更，请刷新后重试。")
+    if settings == state["settings"]:
+        return "自动模拟设置已保存。"
+    db.execute(
+        "UPDATE auto_control SET revision=revision+1,settings=?,changed=? WHERE id=1", (json.dumps(settings), ts)
+    )
+    cancelled = 0
+    for order in db.execute(
+        """SELECT o.* FROM orders o JOIN decisions d ON d.order_id=o.id
+                               WHERE o.status IN ('open','partial')"""
+    ).fetchall():
+        if not settings["enabled"] or not settings["accounts"][order["account"]]:
+            _close(db, order, ts, "cancelled", "已关闭自动模拟，剩余委托已撤销")
+            cancelled += 1
+    return "自动模拟设置已保存。" + (f"已撤销 {cancelled} 笔未结自动委托。" if cancelled else "")
+
+
 def handle(body, ts=None, *, account="free"):
     if body is not None:
-        if not isinstance(body, dict) or body.get("op") not in ("place", "cancel"):
+        if not isinstance(body, dict) or body.get("op") not in ("place", "cancel", "autoSettings"):
             raise ValueError("请检查模拟投资操作。")
         account = body.get("account")
     if not isinstance(account, str) or account not in ACCOUNTS:
@@ -336,7 +383,9 @@ def handle(body, ts=None, *, account="free"):
                 identity = _place(db, req, book, current)
                 message = f"模拟委托 #{identity} 已登记。"
         elif body:
-            message = _cancel(db, body, current)
+            message = (
+                _configure(db, body, current) if body["op"] == "autoSettings" else _cancel(db, body, current)
+            )
         return snapshot(db, account, current, message)
 
 
@@ -360,6 +409,12 @@ def _fill(db, order, price, qty, stamp, ts):
                       qty=positions.qty+excluded.qty,basis=positions.basis+excluded.basis""",
             (account, code, order["name"], qty, -delta),
         )
+        # A manual purchase always puts the whole position under manual control
+        # until fully closed. Existing 5.4.1 holdings start unmanaged.
+        if db.execute("SELECT 1 FROM decisions WHERE order_id=?", (order["id"],)).fetchone():
+            db.execute("INSERT OR IGNORE INTO managed VALUES(?,?)", (account, code))
+        else:
+            db.execute("DELETE FROM managed WHERE account=? AND symbol=?", (account, code))
     else:
         delta = amount - charge
         if delta < 0:
@@ -433,14 +488,20 @@ def process(book, ts):
         ).rowcount:
             return
         rows = db.execute(
-            """SELECT * FROM orders WHERE symbol=? AND status IN ('open','partial')
-            AND after_stamp<? AND opens<=? AND closes>? ORDER BY account,side,
-            CASE WHEN side='buy' THEN -price ELSE price END,created,id""",
+            """SELECT o.*,d.reference FROM orders o LEFT JOIN decisions d ON d.order_id=o.id
+            WHERE o.symbol=? AND o.status IN ('open','partial')
+            AND after_stamp<? AND opens<=? AND closes>? ORDER BY o.account,side,
+            CASE WHEN side='buy' THEN -o.price ELSE o.price END,created,o.id""",
             (code, stamp, stamp, stamp),
         ).fetchall()
         # Strategies run independently. Only orders in the same account share depth.
         previous = None
         for row in rows:
+            if row["reference"]:
+                reference = _parse_price(code, row["reference"])
+                if abs(book["last"] - reference) * 100 > reference * 3:
+                    _close(db, row, ts, "cancelled", "最新价偏离决策参考价超过 3%，已撤单")
+                    continue
             if not market.in_band(book, row["price"]):
                 _close(db, row, ts, "cancelled", "超出当日价格范围，已自动撤单")
                 continue
@@ -536,6 +597,9 @@ def _order(row):
         day=row["day"],
         created=row["created"],
         updated=row["updated"],
+        source="codex" if row["job"] else "manual",
+        jobId=row["job"],
+        expires=row["closes"] if row["job"] else 0,
         note=row["note"],
     )
 
@@ -556,9 +620,9 @@ def snapshot(db, account, ts, message):
     orders = [
         _order(r)
         for r in db.execute(
-            """SELECT * FROM orders WHERE account=? AND
-        (status IN ('open','partial') OR id IN (SELECT id FROM orders WHERE account=? ORDER BY id DESC LIMIT 100))
-        ORDER BY id DESC""",
+            """SELECT o.*,d.job FROM orders o LEFT JOIN decisions d ON d.order_id=o.id
+        WHERE o.account=? AND (o.status IN ('open','partial') OR o.id IN
+        (SELECT id FROM orders WHERE account=? ORDER BY id DESC LIMIT 100)) ORDER BY o.id DESC""",
             (account, account),
         )
     ]
@@ -566,6 +630,8 @@ def snapshot(db, account, ts, message):
         dict(
             id=r["id"],
             orderId=r["order_id"],
+            source="codex" if r["job"] else "manual",
+            jobId=r["job"],
             symbol=r["symbol"],
             name=r["name"],
             side=r["side"],
@@ -575,7 +641,11 @@ def snapshot(db, account, ts, message):
             fees=_money(r["fees"]),
             stamp=r["stamp"],
         )
-        for r in db.execute("SELECT * FROM fills WHERE account=? ORDER BY id DESC LIMIT 100", (account,))
+        for r in db.execute(
+            """SELECT f.*,d.job FROM fills f LEFT JOIN decisions d ON d.order_id=f.order_id
+                            WHERE f.account=? ORDER BY f.id DESC LIMIT 100""",
+            (account,),
+        )
     ]
     ledger = [
         dict(
@@ -599,6 +669,8 @@ def snapshot(db, account, ts, message):
         orders=orders,
         fills=fills,
         ledger=ledger,
+        auto=records.summary(db, account, session["day"]),
+        decisions=records.decisions(db, account=account),
         message=message,
         error=error,
     )

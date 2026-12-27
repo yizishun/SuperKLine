@@ -5,6 +5,8 @@ import threading
 import time
 from contextlib import asynccontextmanager
 
+import paper_auto
+import paper_worker
 import research_brief
 import research_codex as codex
 import research_conditions as conditions
@@ -349,6 +351,15 @@ def dispatch(stop):
         guard = watch.prepare(db, task, ts)
         _CANCEL.clear()
 
+    # Research remains usable if the experimental paper store is offline.
+    try:
+        paper = paper_auto.prepare(task,row,ts,revision,scope)
+        _ERRORS.discard("paperContext")
+    except Exception:
+        paper = None
+        task.pop("paper",None)
+        _ERRORS.add("paperContext")
+
     def started():
         with store.transaction(True) as db:
             db.execute("UPDATE jobs SET started=? WHERE id=? AND started=0",(now(),identity))
@@ -372,6 +383,7 @@ def dispatch(stop):
         if report:
             if scheduled and not schedule.permitted(db, items[0], finished, finishing=True):
                 message = "研究期间设置已变化，仅供回顾"
+            paper_auto.stage(db,identity,paper,report,stop.is_set() or _CANCEL.is_set())
             db.execute("UPDATE control SET backoff=0")
             db.execute("""UPDATE jobs SET status='done',message=?,finished=?,summary=?,conclusion=?,report=?
                           WHERE id=?""", (message,finished,report["summary"],report["conclusion"],
@@ -404,6 +416,13 @@ def _poll(name, stop):
             break
         try:
             if name == "codex":
+                # Only entries committed with a new report can reach the ledger.
+                try:
+                    while not stop.is_set() and paper_auto.drain(now):
+                        paper_worker.wake_from_thread()
+                    _ERRORS.discard("paper")
+                except Exception:
+                    _ERRORS.add("paper")
                 delay = 1 if dispatch(stop) else 6
             elif name == "ingest":
                 ingest()
@@ -434,7 +453,7 @@ def _poll(name, stop):
 def health():
     warnings = {"ingest":"接收线索","news":"读取新闻","priority":"读取重点名单","market":"读取行情",
                 "screen":"全市场筛选","codex":"调度 Codex","watch":"复核观察条件","watch_news":"追踪观察新闻",
-                "schedule":"主动研究调度"}
+                "schedule":"主动研究调度","paperContext":"模拟账户读取","paper":"模拟决策登记"}
     parts = [label for key,label in warnings.items() if key in _ERRORS]
     return "、".join(parts) + "暂时异常，正在重试。" if parts else ""
 

@@ -8,12 +8,19 @@ import paper_market
 import paper_store
 
 _signal = None
+_loop_owner = None
 _error = ""
 
 
 def wake():
     if _signal is not None:
         _signal.set()
+
+
+def wake_from_thread():
+    owner = _loop_owner
+    if owner is not None and not owner.is_closed():
+        owner.call_soon_threadsafe(wake)
 
 
 def health():
@@ -75,12 +82,14 @@ async def _loop(signal):
 
 @asynccontextmanager
 async def lifespan(app):
-    global _signal, _error
+    global _signal, _error, _loop_owner
+    _loop_owner = asyncio.get_running_loop()
     _signal, _error = asyncio.Event(), ""
     task = asyncio.create_task(_loop(_signal))
     try:
         yield
     finally:
+        _loop_owner = None
         _signal = None
         task.cancel()
         with suppress(asyncio.CancelledError):
