@@ -1,0 +1,438 @@
+<style>
+  .pe-nav,.pe-row,.pe-buttons,.pe-dialog footer,.pe-dialog header { display:flex; align-items:center; gap:12px; }
+  .pe-nav { flex:none; gap:19px; border-bottom:1px solid var(--border); }
+  .pe-nav .security-nav-tab { height:37px; }
+  .pe-nav .pe-buttons { margin-left:auto; gap:9px; }
+  .pe-nav .btn { padding:3px 8px; }
+  .portfolio-news.pe-active > :is(.pn-bar,.pn-notice,.pn-body,.pn-empty) { display:none !important; }
+  .pe-work { display:grid; grid-template-columns:clamp(210px,29%,360px) minmax(0,1fr); grid-template-rows:minmax(0,1fr);
+    flex:1; min-height:0; }
+  .pe-list,.pe-reader,.pe-choices,.pe-dialog { min-width:0; overflow-y:auto; overflow-wrap:anywhere;
+    scrollbar-color:color-mix(in srgb,var(--text-soft) 30%,transparent) transparent; scrollbar-width:thin; }
+  .pe-list { border-right:1px solid var(--border); }
+  .pe-reader { padding:15px clamp(14px,2.2cqw,28px) 30px; }
+  .pe-reader h3 { font-size:17px; line-height:1.5; margin:8px 0; }
+  .pe-row,.pe-buttons { flex-wrap:wrap; gap:6px 12px; }
+  .pe-row { color:var(--text-soft); font-size:11px; }
+  .pe-row .pe-buttons { font-size:12px; margin-left:auto; }
+  .pe-focus { font-size:13px; white-space:pre-line; line-height:1.65; margin:7px 0; }
+  .pe-focus span { font-size:12px; color:var(--text-soft); margin-right:8px; }
+  .pe-prices { padding:10px 0; margin-top:13px; border-block:1px solid var(--border); font-size:12px; color:var(--text-soft); }
+  .pe-prices > div { display:flex; gap:4px 20px; flex-wrap:wrap; margin-bottom:3px; }
+  .pe-prices b { font-size:14px; font-weight:600; margin-left:5px; }
+  .pe-up { color:var(--up); }
+  .pe-down { color:var(--down); }
+  .pe-reader h4 { font-size:13px; margin:17px 0 14px; }
+  .pe-reader h4 small { color:var(--text-soft); font-weight:400; margin-left:10px; }
+  .pe-reader .pe-node { position:relative; max-width:none; margin:0 0 0 4px; padding:0 0 20px 16px; border-left:1px solid var(--border); }
+  .pe-node:last-child { border-color:transparent; }
+  .pe-node::before { content:""; position:absolute; top:5px; left:-4px; width:7px; height:7px; border-radius:50%; background:var(--text-soft); }
+  .pe-node:first-of-type::before { background:var(--accent); }
+  .pe-node strong { display:block; font-size:14px; font-weight:600; line-height:1.6; margin:4px 0; }
+  .pe-node p { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden;
+    font-size:13px; line-height:1.65; margin:4px 0; }
+  .pe-node .pe-buttons { color:var(--text-soft); margin-top:6px; }
+  .portfolio-news .pe-work .pe-link { color:var(--accent); }
+  .pe-work .pe-back { display:none; }
+  .pe-empty { text-align:center; margin:auto; line-height:1.9; padding:28px 6px; color:var(--text-soft); grid-column:1/-1; }
+  .pe-dialog { color:var(--text); background:var(--bg); font:inherit; font-size:12px; padding:16px 19px;
+    border:1px solid var(--border); border-radius:6px; width:min(492px,94vw); max-height:92dvh; }
+  .pe-dialog::backdrop { background:rgba(20,27,36,.28); }
+  .pe-dialog header { font-size:15px; font-weight:650; margin-bottom:11px; }
+  .pe-dialog header span,.pe-dialog small { font-size:11px; font-weight:400; color:var(--text-soft); }
+  .pe-dialog .pe-field { display:block; margin-bottom:12px; }
+  .pe-dialog :is(input:not([type=checkbox]),textarea,select) { font:inherit; color:var(--text); background:var(--bg);
+    padding:7px 8px; margin-top:5px; border:1px solid var(--border); width:100%; border-radius:4px; }
+  .pe-dialog textarea { resize:vertical; line-height:1.6; vertical-align:top; }
+  .pe-dialog input[type=checkbox] { accent-color:var(--accent); margin:3px 0 0; }
+  .pe-dialog [hidden] { display:none !important; }
+  .pe-dialog footer { justify-content:flex-end; margin-top:13px; }
+  .pe-dialog [role=alert] { color:var(--warn); margin-right:auto; }
+  .pe-dialog [data-save] { color:var(--accent); border-color:var(--accent); }
+  .pe-dialog [data-save]:disabled { opacity:.5; cursor:default; }
+  .pe-choices { border-block:1px solid var(--border); max-height:30dvh; margin-top:6px; }
+  .pe-choices label { display:flex; align-items:flex-start; gap:8px; line-height:1.6; padding:7px 2px; cursor:pointer; }
+  .pe-choices label+label { border-top:1px solid var(--border); }
+  .pe-choices label:hover { background:var(--bg-soft); }
+  .pe-choices small { display:block; }
+  @container (max-width:600px) {
+    .pe-nav { gap:12px; }
+    .pe-work { grid-template-columns:minmax(0,1fr); }
+    .pe-list { border-right:0; }
+    .pe-reader { padding:10px 3px; }
+    .pe-work .pe-back { display:inline; color:var(--accent); }
+    .pe-work.reading .pe-list,.pe-work:not(.reading) .pe-reader { display:none; }
+    .pe-nav .workspace-reload span { display:none; }
+  }
+</style>
+<script>
+window.portfolioEvents=(()=>{
+  let state, modal, navigation=0;
+  const esc=v=>escapeHtml(v??"");
+  const t=(zh,en)=>state.api.text(zh,en);
+  const action=args=>window.__FT_KLINE_APP__.action("news_events",args,30000)
+    .catch(()=>({ok:false,error:"connection"}));
+  // A delayed bridge reply can time out after SQLite has already committed.
+  // Read back the expected state without resending the write.
+  async function verifyWrite(args) {
+    let id=args.id;
+    if (args.op==="create") {
+      const list=await action({op:"list",symbol:args.symbol});
+      id=list?.events?.find(row=>row.title===args.title && !row.archived)?.id;
+    }
+    if (!id) return null;
+    const result=await action({op:"get",id});
+    const item=result?.event;
+    if (!result?.ok || item?.symbol!==args.symbol || item.id!==id) return null;
+    if (args.op==="archive") return item.archived===args.archived?result:null;
+    if (item.archived) return null;
+    if (args.op==="create" || args.op==="edit") {
+      if (["title","note","keywords"].some(key=>item[key]!==args[key])) return null;
+    }
+    const linked=new Set(item.articles.map(a=>a.id));
+    return (args.articles||[]).every(key=>linked.has(key)===(args.op!=="unlink"))?result:null;
+  }
+  const pct=(v,unit="%")=>Number.isFinite(v)?
+    `<b class="${v>=.005?"pe-up":v<=-.005?"pe-down":""}">${Math.abs(v)<.005?"0.00":(v>0?"+":"−")+Math.abs(v).toFixed(2)}${unit}</b>`:"—";
+  function error(code) {
+    switch(code) {
+      case "duplicate":return t("同名事件已存在，请检查追踪中和已归档列表。","An event with this name already exists. Check the archive too.");
+      case "archived":return t("事件已归档，请先恢复。","Restore the event first.");
+      case "not_found":return t("找不到事件，请刷新。","Event unavailable. Please refresh.");
+      case "stale":return t("资讯或股票已变更，请刷新后重试。","News or symbol changed. Please refresh.");
+      case "invalid":return t("请检查事件名称和股票代码。","Check the event title and symbol.");
+      case "limit":return t("内容过长，请缩短后重试。","Text too long. Please shorten it.");
+      case "connection":return t("未收到本机回复，请刷新重试。","No response from the local panel. Please refresh.");
+      case "unconfirmed":return t("还无法确认是否保存，请先到事件中心核对。","Save unconfirmed. Check the event center before retrying.");
+      default:return t("本机事件库暂时不可用，请重试。","Local events unavailable. Please retry.");
+    }
+  }
+  function stamp(seconds) {
+    const time=window.portfolioNewsTime.local(state.feed.symbol,seconds);
+    return time?time.date+" "+time.clock:"—";
+  }
+  function dismiss(){
+    modal?.remove();
+    modal=null;
+  }
+  function detach(){
+    dismiss();
+    state=null;
+  }
+  function attach(root,feed,api) {
+    detach();
+    const nav=document.createElement("div"),work=document.createElement("div");
+    nav.className="pe-nav";
+    work.className="pe-work";
+    work.hidden=true;
+    state={feed,root,api,nav,work,mode:"news",version:0};
+    nav.innerHTML=`<button class="security-nav-tab active" data-pe-tab="news">${t("全部资讯","News")}</button>
+      <button class="security-nav-tab" data-pe-tab="active">${t("事件追踪","Tracking")}</button>
+      <button class="security-nav-tab" data-pe-tab="archive">${t("已归档","Archive")}</button>
+      <span class="pe-buttons"><button class="btn" data-pe-new>＋ ${t("新建事件","New event")}</button>
+      <button class="btn workspace-reload" data-pe-refresh hidden aria-label="${t("刷新事件","Reload events")}">${reloadIconMarkup()}<span>${t("刷新","Refresh")}</span></button></span>`;
+    root.prepend(nav);
+    root.append(work);
+    nav.onclick=work.onclick=onClick;
+  }
+  function mode(value) {
+    const s=state;
+    s.version++;
+    s.mode=value;
+    s.work.hidden=value==="news";
+    s.root.classList.toggle("pe-active",!s.work.hidden);
+    s.nav.querySelector("[data-pe-refresh]").hidden=s.work.hidden;
+    for(const tab of s.nav.querySelectorAll("[data-pe-tab]")){
+      tab.classList.toggle("active",tab.dataset.peTab===value);
+      tab.setAttribute("aria-pressed",String(tab.dataset.peTab===value));
+    }
+  }
+  function showNews(){if(state)mode("news");}
+  function empty(message,cta="") {
+    state.work.innerHTML=`<div class="pe-empty" role="status">${esc(message)}${cta}</div>`;
+  }
+  async function refresh(id=state?.selected?.id,read=state?.work.classList.contains("reading"),chart=false) {
+    const s=state;
+    if (!s || s.mode==="news") return;
+    const version=++s.version;
+    empty(t("正在读取事件…","Loading events…"));
+    const result=await action({op:"list",symbol:s.feed.symbol});
+    if (s!==state || version!==s.version) return;
+    if (!result.ok) return empty(error(result.error));
+    const wanted=result.events.find(row=>row.id===id);
+    if (wanted) mode(wanted.archived?"archive":"active");
+    const archived=s.mode==="archive";
+    const list=result.events.filter(row=>row.archived===archived);
+    s.selected=null;
+    if (read && id && !wanted) return empty(error("not_found"));
+    if (!list.length) return empty(archived?t("还没有已归档的事件。","No archived events."):
+      t("从一篇报道开始追踪，或先记下你想关注的问题。","Track a news story or start with a question."),
+      archived?"":`<br><button class="pn-plain pe-link" data-pe-new>＋ ${t("新建事件","New event")}</button>`);
+    s.work.innerHTML=`<div class="pe-list" aria-label="${t("事件列表","Events")}">${list.map(row=>`<button class="pn-item" data-pe-id="${esc(row.id)}">
+      <span class="pn-headline">${esc(row.title)}</span><span class="pn-meta"><span class="pn-by">${row.count} ${t("篇报道","reports")}</span>
+      <time>${stamp(row.last||row.updated).slice(0,10)}</time></span></button>`).join("")}</div>
+      <div class="pe-reader" tabindex="0"></div>`;
+    await select(wanted?.id||list[0].id,read,chart);
+  }
+  async function select(id,read,chart=false) {
+    const s=state,version=++s.version,reader=s.work.querySelector(".pe-reader");
+    s.work.classList.toggle("reading",!!read);
+    for(const row of s.work.querySelectorAll("[data-pe-id]")){
+      row.setAttribute("aria-current",String(row.dataset.peId===id));
+    }
+    reader.textContent=t("正在读取时间线…","Loading timeline…");
+    const result=await action({op:"get",id});
+    if (s!==state || version!==s.version) return;
+    const item=result.event;
+    if (!result.ok || item?.symbol!==s.feed.symbol) {
+      reader.innerHTML='<button class="pn-plain pe-back" data-pe-back>‹ '+t("列表","Back")+'</button> '+esc(error(result.error||"not_found"));
+      return;
+    }
+    s.selected=item;
+    reader.innerHTML=detail(item);
+    reader.scrollTop=0;
+    if (chart && item.count && viewChart(item)) return;
+    if (item.count) await prices(s,item,reader,version);
+  }
+  function viewChart(item,articleId) {
+    setSecurityTab("chart");
+    if (window.portfolioNewsChart?.showEvent(item,articleId)) return true;
+    setSecurityTab("news");
+    return false;
+  }
+  function detail(item) {
+    const {api,feed}=state;
+    const zone=feed.symbol.endsWith(".US")?t("美东时间","ET"):t("北京时间","UTC+8");
+    return `<div class="pe-row"><button class="pn-plain pe-back" data-pe-back>‹ ${t("列表","Back")}</button>
+      <span>${esc(feed.name||item.name)} · ${esc(item.symbol)}</span>
+      <div class="pe-buttons">
+      ${item.archived?"":`<button class="pn-plain" data-pe-edit>${t("编辑","Edit")}</button>`}
+      <button class="pn-plain" data-pe-archive>${item.archived?t("恢复追踪","Restore"):t("归档","Archive")}</button>
+      ${item.archived?"":`<button class="btn" data-pe-link>${t("关联新闻","Link news")}</button>`}
+      ${item.count?`<button class="btn" data-pe-chart="">${t("查看 K 线","View chart")}</button>`:""}
+      </div></div>
+      <h3>${esc(item.title)}</h3>
+      ${item.note?`<div class="pe-focus"><span>${t("关注问题","Watch")}</span>${esc(item.note)}</div>`:""}
+      ${item.keywords?`<div class="pe-row">${t("关键词","Keywords")}　${esc(item.keywords)}</div>`:""}
+      ${item.count?`<div class="pe-prices">${t("正在读取同期行情…","Loading prices…")}</div>`:""}
+      <h4>${t("事件时间线","Timeline")} · ${item.count}<small>${zone}</small></h4>
+      ${!item.count?`<div class="pe-empty">${item.archived?t("暂无关联报道","No linked reports"):
+        t("还没有报道。点击「关联新闻」选择近期资讯。","No reports yet. Choose Link news to add one.")}</div>`:""}
+      ${item.articles.slice().reverse().map(a=>`<article class="pe-node">
+        <div class="pe-row"><time>${stamp(a.time)}</time><span>${esc(api.byline(a))}</span><span data-pe-point="${esc(a.id)}"></span></div>
+        <strong>${esc(api.title(a))}</strong>
+        ${a.summary && a.summary!==a.title?`<p>${esc(a.summary)}</p>`:""}
+        <div class="pe-buttons">
+          <button class="pn-plain pe-link" data-pe-chart="${esc(a.id)}">${t("定位 K 线","Show on chart")}</button>
+          ${a.url?`<button class="pn-plain" data-news-open="${esc(a.url)}">${t("原文","Original")} ↗</button>`:""}
+          ${item.archived?"":`<button class="pn-plain" data-pe-unlink="${esc(a.id)}">${t("移除","Unlink")}</button>`}
+        </div></article>`).join("")}`;
+  }
+  async function prices(s,item,reader,version) {
+    const result=await window.portfolioEventReturns.load(item.symbol,item.articles).catch(()=>null);
+    if (s!==state || s.version!==version) return;
+    const target=reader.querySelector(".pe-prices");
+    if (result?.start && result.end) {
+      target.innerHTML=`<div><span>${t("区间涨跌","Return")}${pct(result.change)}</span>
+        <span>${esc(result.benchmark)}${pct(result.index)}</span><span>${t("相对大盘","Relative")}${pct(result.spread,t(" 个百分点"," pp"))}</span></div>
+        <span class="pn-note">${esc(result.start)} — ${esc(result.end)}</span>
+        <span>${t("首篇报道对应交易日的前收至最近收盘，不复权","Prior close of the first report’s session to latest close, unadjusted")}</span>`;
+    } else target.textContent=t("缺少完整收盘数据，暂不计算区间涨跌。","Not enough closing prices for this period.");
+    for (const el of reader.querySelectorAll("[data-pe-point]")) {
+      const point=result?.points[el.dataset.pePoint];
+      if (point?.date) el.innerHTML=esc(point.date.slice(5))+" "+t("日涨跌 ","return ")+pct(point.change);
+    }
+  }
+
+  // Keep the draft out of the chart and news DOM. A feed repaint must not
+  // discard the user's text, call a model or silently change the selected IDs.
+  function dialog(label,body,submit,saveLabel) {
+    const s=state;
+    dismiss();
+    const d=modal=document.createElement("dialog");
+    d.className="pe-dialog";
+    d.setAttribute("aria-label",label);
+    // The chart runs in a scripts-only sandbox. Never rely on a native
+    // form submission reaching a submit handler in the embedded browser.
+    d.innerHTML=`<header>${label}<span>${esc(s.feed.name)} · ${esc(s.feed.symbol)}</span></header>${body}
+      <footer><span role="alert"></span><button class="btn" type="button" data-cancel>${t("取消","Cancel")}</button>
+      <button class="btn" type="button" data-save>${saveLabel||t("保存","Save")}</button></footer>`;
+    document.body.append(d);
+    const button=d.querySelector("[data-save]"),caption=button.textContent;
+    const alert=d.querySelector("[role=alert]"),subject=d.querySelector('[name="subject"]');
+    const cancel=d.querySelector("[data-cancel]");
+    cancel.onclick=dismiss;
+    d.oncancel=e=>{e.preventDefault();if (!cancel.disabled) dismiss();};
+    d.onkeydown=e=>{
+      e.stopPropagation();
+      if (e.key==="Enter" && !e.isComposing && e.keyCode!==229 && !e.repeat &&
+          e.target.matches('input[name="subject"],input[name="keywords"]')) {
+        e.preventDefault();
+        button.click();
+      }
+    };
+    button.onclick=async()=>{
+      if (cancel.disabled || button.disabled || s!==state || d!==modal) return;
+      if (subject?.required && !subject.value.trim()) {
+        alert.textContent=t("请填写事件名称。","Enter an event name.");
+        subject.focus();
+        return;
+      }
+      const args=submit(d);
+      if (!args) return;
+      alert.textContent="";
+      button.textContent=t("保存中…","Saving…");
+      cancel.disabled=button.disabled=true;
+      const request={...args,symbol:s.feed.symbol};
+      let result=await action(request);
+      if (s!==state || d!==modal) return;
+      if (!result || result.error==="connection") {
+        button.textContent=t("核对中…","Checking…");
+        result=await verifyWrite(request) || {ok:false,error:"unconfirmed"};
+      }
+      if (s!==state || d!==modal) return;
+      if (!result?.ok || !result.event?.id) {
+        alert.textContent=error(result?.error);
+        button.textContent=caption;
+        cancel.disabled=button.disabled=false;
+        return;
+      }
+      dismiss();
+      openTimeline(result.event.id);
+    };
+    if (d.showModal) d.showModal();
+    else d.setAttribute("open","");
+    return d;
+  }
+  function choices(items,checked) {
+    return `<div class="pe-choices">${items.map(a=>`<label>
+      <input type="checkbox" name="article" value="${esc(a.id)}" ${checked?"checked":""}>
+      <span>${esc(a.ai?.title||state.api.title(a))}<small>${stamp(a.time)} · ${esc(state.api.byline(a))}</small></span></label>`).join("")}</div>`;
+  }
+  const ids=dialog=>Array.from(dialog.querySelectorAll('[name="article"]:checked'),input=>input.value);
+  function editor(item,items=[],draft={}) {
+    const a=items[0],s=state;
+    const title=item?.title??(items.length===1?a.ai?.title||s.api.title(a):"");
+    const note=item?.note??draft.note??a?.ai?.watch??"";
+    const fields=`${items.length?`<label class="pe-field" hidden>${t("加入事件","Add to")}
+        <select name="event"><option value="">${t("新建事件","New event")}</option></select></label>`:""}
+      <div class="pe-inputs">
+        <label class="pe-field">${t("事件名称","Event name")}<input name="subject" maxlength="120" required autofocus
+          placeholder="${t("如 新产品量产进度","e.g. Production milestones")}" value="${esc(title.slice(0,120))}"></label>
+        <label class="pe-field">${t("关注问题","What to watch")} <small>${!item && note?t("沿用 AI 解读，可修改","AI draft, editable"):t("选填","Optional")}</small>
+          <textarea name="note" rows="3" maxlength="2000">${esc(note.slice(0,2000))}</textarea></label>
+        <label class="pe-field">${t("关键词","Keywords")} <small>${t("选填，用于事件中心搜索","Optional, for searching events")}</small>
+          <input name="keywords" maxlength="240" value="${esc(item?.keywords)}"></label>
+      </div>
+      ${items.length?t("关联报道","Linked reports")+choices(items,true):""}`;
+    const d=dialog(item?t("编辑事件","Edit event"):items.length?t("追踪事件","Track event"):t("新建事件","New event"),fields,root=>{
+      const value=name=>root.querySelector('[name="'+name+'"]')?.value.trim();
+      const id=value("event");
+      if (id) return {op:"link",id,articles:ids(root)};
+      const values={title:value("subject"),note:value("note"),keywords:value("keywords")};
+      return item?{op:"edit",id:item.id,...values}:
+        {op:"create",...values,name:s.feed.name||"",articles:ids(root)};
+    });
+    if (!items.length) return;
+    const select=d.querySelector("select");
+    function update() {
+      d.querySelector(".pe-inputs").hidden=!!select.value;
+      d.querySelector('[name="subject"]').required=!select.value;
+      d.querySelector("[data-save]").disabled=!!select.value && !ids(d).length;
+    }
+    d.onchange=update;
+    action({op:"list",symbol:s.feed.symbol}).then(result=>{
+      if (d!==modal || !result.ok) return;
+      for (const row of result.events) if (!row.archived) select.add(new Option(row.title,row.id));
+      select.parentElement.hidden=select.options.length<2;
+    });
+  }
+  function track(input,draft) {
+    if (!state || !input) return;
+    editor(null,Array.isArray(input)?input:[input],draft);
+  }
+  function link(item) {
+    const {feed}=state;
+    const known=new Set(item.articles.map(a=>a.id));
+    const items=(feed.data?.items||[]).flatMap(a=>[a,...(a.related||[])]).filter(a=>{
+      if (known.has(a.id)) return false;
+      known.add(a.id);
+      return true;
+    });
+    const label=t("关联新闻","Link news");
+    const d=dialog(label,`<div>${esc(item.title)}</div>
+      <label class="pe-field"><input type="search" autofocus placeholder="${t("搜索当前股票的近期报道","Search recent news")}" aria-label="${t("搜索近期报道","Search news")}"></label>
+      ${choices(items,false)}<div class="pe-empty" hidden></div>`,root=>({op:"link",id:item.id,articles:ids(root)}),label);
+    const rows=d.querySelectorAll(".pe-choices label"),search=d.querySelector("input[type=search]"),save=d.querySelector("[data-save]");
+    function filter() {
+      const q=search.value.trim().toLowerCase();
+      let shown=0;
+      rows.forEach((el,i)=>{
+        el.hidden=!(el.textContent+items[i].title+items[i].summary).toLowerCase().includes(q);
+        if (!el.hidden) shown++;
+      });
+      const hint=d.querySelector(".pe-empty");
+      hint.hidden=!!shown;
+      hint.textContent=feed.busy?t("资讯加载中，请稍后重新打开。","News loading. Reopen in a moment."):
+        t("没有可关联的报道，请检查筛选或刷新全部资讯。","No matching reports. Check filters or refresh News.");
+      const count=ids(d).length;
+      save.disabled=!count;
+      save.textContent=label+(count?" ("+count+")":"");
+    }
+    search.oninput=d.onchange=filter;
+    filter();
+  }
+  function onClick(e) {
+    e.stopPropagation();
+    const button=e.target.closest("button");
+    if (!button) return;
+    const d=button.dataset,s=state,item=s.selected;
+    if ("newsOpen" in d) return s.api.onClick(e);
+    if ("peNew" in d) return editor(null);
+    if (d.peTab) {
+      mode(d.peTab);
+      if (d.peTab!=="news") refresh(null,false);
+      return;
+    }
+    if ("peRefresh" in d) return refresh();
+    if ("peBack" in d) return s.work.classList.remove("reading");
+    if (d.peId) return select(d.peId,true);
+    if (!item) return;
+    if ("peChart" in d) return viewChart(item,d.peChart||null);
+    if ("peEdit" in d) return editor(item);
+    if ("peLink" in d) return link(item);
+    if ("peArchive" in d) {
+      const label=item.archived?t("恢复追踪","Restore"):t("归档事件","Archive event");
+      dialog(label,`<strong>${esc(item.title)}</strong><p>${item.archived?t("恢复后可继续关联报道。","Restore to link more news."):
+        t("归档后保留所有报道和时间线，可随时恢复。","All reports and history are kept. You can restore this event anytime.")}</p>`,
+        ()=>({op:"archive",id:item.id,archived:!item.archived}),label);
+    }
+    if (d.peUnlink) {
+      const article=item.articles.find(a=>a.id===d.peUnlink);
+      dialog(t("移除报道","Unlink report"),`<strong>${esc(article.title)}</strong><p>${t("将从当前时间线移除。如果报道已离开近期资讯，可能无法重新关联。","Remove from this timeline. Older reports may no longer be available to link again.")}</p>`,
+        ()=>({op:"unlink",id:item.id,articles:[article.id]}),t("移除","Remove"));
+    }
+  }
+  function openTimeline(id,chart=false) {
+    setSecurityTab("news");
+    if (!state) return;
+    mode("active");
+    return refresh(id,true,chart);
+  }
+  window.addEventListener("message",async e=>{
+    if (e.source!==parent || e.data?.method!=="portfolio/open-event") return;
+    const {symbol,name,id,chart}=e.data.params||{};
+    if (!symbol || !/^[a-f0-9]{32}$/.test(id)) return;
+    const request=++navigation;
+    try {
+      if (currentSymbol!==symbol) await openTickerSymbolChart(symbol,name);
+      if (request!==navigation) return;
+      if (currentSymbol!==symbol) throw Error();
+      await openTimeline(id,chart===true);
+    } catch {
+      if (request===navigation) parent.postMessage({method:"portfolio/notice",message:"暂时无法打开该事件，请检查行情连接后重试。"},"*");
+    }
+  });
+  return {attach,detach,track,showNews,refresh,returnFromChart:openTimeline,get visible(){return !!state && !state.feed.chart && state.mode!=="news";}};
+})();
+</script>

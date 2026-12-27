@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
 
-const html = ['news_time', 'news_returns', 'news_review_days', 'news_review', 'news_chart', 'news'].map(name =>
+const html = ['news_time', 'news_returns', 'news_event_returns', 'news_events', 'news_review_days', 'news_review', 'news_chart', 'news'].map(name =>
   readFileSync(new URL(`../portfolio/${name}.html`, import.meta.url), 'utf8')).join('\n')
 const cn = '600000.XSHG'
 const time = (day, clock = '15:00') => Date.parse(`2026-05-${day}T${clock}+08:00`) / 1000
@@ -127,6 +127,146 @@ test('importance filtering and hiding the overlay use only the existing feed', a
   find('[data-nc-toggle]').click()
   assert.equal(all('[data-nc-marker]').length, 1)
   assert.deepEqual(requests.map(req => req.name), ['news_feed'])
+})
+
+test('event markers and the selected snapshot are available before the feed and survive its refresh', async t => {
+  const { w, find, all, requests, respond } = fixture(t)
+  const calls = [], messages = []
+  w.portfolioEvents.returnFromChart = id => calls.push(id)
+  w.postMessage = msg => messages.push(msg)
+  w.focusAutoPreview = times => calls.push(times[0])
+  const articles = [
+    article(9, '最初公告', time(11, '10:30')),
+    article(10, '最新进展 <img>', time(13, '10:30'), true),
+  ]
+  const event = { id: 'evt', symbol: cn, title: '重组 <img>', articles }
+  assert.equal(w.portfolioNewsChart.showEvent(event, articles[1].id), true)
+  assert.deepEqual(calls, [time(13)])
+  assert.equal(find('.nc-event').hidden, false)
+  assert.match(find('.nc-event').textContent, /重组 <img>/)
+  assert.equal(find('.nc-event img, .nc-dock img'), null)
+  assert.equal(find('.nc-dock h3').textContent, articles[1].title)
+  assert.equal(find('.nc-returns').hidden, false)
+  assert.equal(all('[data-nc-marker]').length, 2)
+  assert.equal(all('[data-nc-row]').length, 2)
+  assert.equal(find('.nc-tools').hidden, true)
+  await respond([article(1, '一般资讯', time(12, '10:30'), true)])
+  assert.equal(find('.nc-dock h3').textContent, articles[1].title)
+  assert.equal(all('[data-nc-marker]').length, 2)
+  assert.equal(find('.nc-dock [data-news-analyze], .nc-dock [data-news-track]'), null)
+  assert.equal(find('[data-nc-day]').hidden, true)
+  assert.equal(find('[data-nc-news]').hidden, true)
+  find('.nc-dock [data-news-open]').click()
+  assert.equal(messages.at(-1).params.url, articles[1].url)
+  find('[data-nc-row]').click()
+  assert.equal(find('.nc-dock h3').textContent, articles[0].title)
+  assert.equal(calls.at(-1), time(11))
+  find('[data-nc-return]').click()
+  assert.equal(calls.at(-1), 'evt')
+  assert.equal(find('.nc-dock').hidden, true)
+  assert.equal(find('.nc-event').hidden, true)
+  assert.equal(find('.nc-tools').hidden, false)
+  assert.equal(all('[data-nc-marker]').length, 1)
+  assert.match(find('[data-nc-marker]').getAttribute('aria-label'), /一般资讯/)
+  assert.deepEqual(requests.map(req => req.name), ['news_feed'])
+})
+
+test('tracking from a chart article uses the selected report and restores hidden and filtered news on exit', async t => {
+  const { w, find, all, respond } = fixture(t)
+  let tracked
+  w.portfolioEvents.track = report => { tracked = report }
+  const main = article(1, '重点', time(13, '09:31'), true)
+  await respond([main, article(2, '普通', time(12, '09:31'))])
+  find('[data-nc-important]').click()
+  find('[data-nc-marker]').click()
+  find('.nc-dock [data-news-track]').click()
+  assert.equal(tracked.id, main.id)
+  find('[data-nc-toggle]').click()
+  let space = 19, offset = 34, focus
+  Object.assign(w.kchart, {
+    getBarSpace: () => space, getOffsetRightDistance: () => offset,
+    setBarSpace: n => { space = n }, setOffsetRightDistance: n => { offset = n },
+  })
+  w.focusAutoPreview = times => { focus = times[0]; offset = 0 }
+  const event = { id:'evt', symbol:cn, title:'新产品', articles:[
+    article(5, '预告', time(11, '09:35')), article(6, '发布', time(13, '13:00')),
+  ] }
+  w.portfolioNewsChart.showEvent(event)
+  assert.equal(focus, time(12))
+  assert.equal(find('.nc-dock').hidden, true)
+  assert.equal(all('[data-nc-marker]').length, 2)
+  find('.nc-flag').click()
+  assert.equal(find('.nc-dock h3').textContent, '预告')
+  find('[data-nc-exit]').click()
+  assert.equal(space, 19)
+  assert.equal(offset, 34)
+  assert.equal(find('.nc-strip').hidden, true)
+  find('[data-nc-toggle]').click()
+  assert.equal(all('[data-nc-marker]').length, 1)
+  assert.match(find('[data-nc-marker]').getAttribute('aria-label'), /重点/)
+})
+
+test('an event outside the view offers a wider range and never follows a symbol change', async t => {
+  const { w, find, all, respond } = fixture(t)
+  const event = { id:'evt', symbol:cn, title:'历史进展', articles:[article(9, '年报', time(10, '10:00'))] }
+  const ranges = []
+  const initial = w.currentCandles
+  w.setRange = range => {
+    ranges.push(range)
+    w.currentRangeKey = range
+    w.currentCandles = w.sourceCandles = range === '1y' ? [candle(time(10)), ...initial] : initial
+    w.portfolioNewsChart.paint()
+  }
+  await respond([])
+  w.portfolioNewsChart.showEvent(event)
+  assert.equal(all('[data-nc-marker]').length, 0)
+  assert.match(find('[data-nc-fit]').textContent, /查看一年/)
+  find('[data-nc-fit]').click()
+  assert.equal(all('[data-nc-marker]').length, 1)
+  await w.portfolioNewsChart.clearEvent()
+  assert.deepEqual(ranges, ['1y', '30d'])
+  w.portfolioNewsChart.showEvent(event, event.articles[0].id)
+  assert.match(find('.nc-time').textContent, /超出当前范围/)
+  w.currentSymbol = '000001.XSHE'
+  w.setSecurityTab('chart')
+  assert.equal(w.portfolioNewsChart.showEvent(event), false)
+  assert.equal(find('.nc-event').hidden, true)
+  assert.equal(find('.nc-dock').hidden, true)
+  await respond([article(2, '新标的新闻', time(12, '10:30'))])
+  assert.match(find('[data-nc-marker]').getAttribute('aria-label'), /新标的新闻/)
+})
+
+test('a late event range change never focuses a different symbol or silently overwrites custom dates', async t => {
+  const { w, find, respond } = fixture(t)
+  const event = { id:'evt', symbol:cn, title:'签约', articles:[
+    article(1, '签约预告', time(10, '10:30')), article(2, '签约', time(12, '11:00')),
+  ] }
+  const calls = []
+  let finishRange
+  w.currentRangeKey = 'custom'
+  w.setRange = key => {
+    calls.push(key)
+    if (key === 'custom') return
+    w.currentRangeKey = key
+    return new Promise(resolve => { finishRange = resolve })
+  }
+  w.portfolioNewsChart.showEvent(event)
+  assert.equal(find('[data-nc-fit]').textContent, '调整日期')
+  find('[data-nc-fit]').click()
+  await w.portfolioNewsChart.clearEvent()
+  assert.deepEqual(calls, ['custom'])
+  w.currentRangeKey = '30d'
+  w.portfolioNewsChart.showEvent(event)
+  find('[data-nc-fit]').click()
+  w.currentSymbol = '000001.XSHE'
+  w.setSecurityTab('chart')
+  w.focusAutoPreview = () => calls.push('focus')
+  await respond([article(3, '另一家公司', time(12, '10:00'))])
+  finishRange()
+  await setImmediate()
+  assert.deepEqual(calls, ['custom', '1y'])
+  assert.equal(find('.nc-event').hidden, true)
+  assert.match(find('[data-nc-marker]').getAttribute('aria-label'), /另一家公司/)
 })
 
 test('late news for the previous symbol never replaces current markers or a selected article', async t => {
@@ -615,4 +755,244 @@ test('reviews reject a different symbol, trading date or close with a chart-spec
     assert.doesNotMatch(find('.nv-content').textContent,/市场观察/)
     assert.equal(find('[data-nv-run]').disabled,false)
   }
+})
+
+// Exercise the actual feed → event → chart bridge, including changing tabs,
+// rather than only testing each component in isolation.
+async function eventApp(t) {
+  const app=fixture(t)
+  const {w,find,respond}=app
+  const first=article(1,'一期试产 <img>',time(12,'10:30'),true)
+  first.ai.watch='产能释放？'
+  const second=article(2,'二期进度',time(13,'17:20'))
+  second.related=[article(3,'补充公告',time(13,'18:00'))]
+  await respond([first,second])
+  const calls=[],pool=[first,second,...second.related],id='a'.repeat(32)
+  let event
+  w.portfolioEventReturns.load=async()=>({start:'2026-05-11',end:'2026-05-14',
+    change:2,index:1.2,spread:0.8,benchmark:'沪深300',points:{[first.id]:{date:'2026-05-12',change:-2}}})
+  w.__FT_KLINE_APP__.action=async(name,args)=>{
+    if(name==='news_benchmark')return {ok:false}
+    assert.equal(name,'news_events')
+    calls.push(structuredClone(args))
+    const {op}=args
+    if(op==='list')return {ok:true,events:event?[event]:[]}
+    if(op==='create'){
+      if(event)return {ok:false,error:'duplicate'}
+      event={id,symbol:cn,title:args.title,note:args.note,keywords:args.keywords,articles:[],archived:false}
+    }
+    if(op==='link'||op==='create')event.articles.push(...pool.filter(a=>args.articles.includes(a.id)))
+    if(op==='unlink')event.articles=event.articles.filter(a=>!args.articles.includes(a.id))
+    if(op==='edit')Object.assign(event,args)
+    if(op==='archive')event.archived=args.archived
+    event.count=event.articles.length
+    event.last=event.articles.at(-1)?.time||null
+    return {ok:true,event:structuredClone(event)}
+  }
+  w.setSecurityTab('news')
+  const save=async()=>{
+    find('.pe-dialog [data-save]').click()
+    await setImmediate()
+  }
+  const create=async()=>{
+    find('[data-news-index="1"]').click()
+    find('.pn-reader [data-news-track]').click()
+    await setImmediate()
+    assert.equal(find('.pe-dialog textarea').value,first.ai.watch)
+    find('.pe-dialog [name=subject]').value='项目进度 <img>'
+    await save()
+  }
+  return {...app,calls,save,create,first,second,id}
+}
+
+test('tracking a report saves once in a chart sandbox that blocks form submission',async t=>{
+  const {w,find,calls,first}=await eventApp(t)
+  w.document.addEventListener('submit',e=>{
+    e.preventDefault()
+    e.stopImmediatePropagation()
+  },true)
+  find('[data-news-index="1"]').click()
+  find('.pn-reader [data-news-track]').click()
+  await setImmediate()
+  const button=find('.pe-dialog [data-save]')
+  assert.equal(button.type,'button')
+  button.click()
+  button.click()
+  await setImmediate()
+  const creates=calls.filter(c=>c.op==='create')
+  assert.equal(creates.length,1)
+  assert.deepEqual(creates[0].articles,[first.id])
+  assert.equal(find('.pe-dialog'),null)
+  assert.equal(find('.pe-reader h3').textContent,first.title)
+})
+
+test('blank event titles show a warning and Enter saves after IME composition ends',async t=>{
+  const {w,find,calls,save}=await eventApp(t)
+  find('[data-pe-new]').click()
+  const title=find('.pe-dialog [name=subject]')
+  title.value='   '
+  await save()
+  assert.match(find('.pe-dialog [role=alert]').textContent,/事件名称/)
+  const enter=isComposing=>title.dispatchEvent(new w.KeyboardEvent('keydown',
+    {key:'Enter',bubbles:true,cancelable:true,isComposing}))
+  title.value='量产进度'
+  title.dispatchEvent(new w.Event('input',{bubbles:true}))
+  enter(true)
+  await setImmediate()
+  assert.equal(calls.some(c=>c.op==='create'),false)
+  enter(false)
+  await setImmediate()
+  assert.deepEqual(calls.filter(c=>c.op==='create').map(c=>c.title),['量产进度'])
+  assert.equal(find('.pe-reader h3').textContent,'量产进度')
+})
+
+test('track from news, link selected reports, edit, view a snapshot on chart and return',async t=>{
+  const {find,w,create,save,all,calls,first}=await eventApp(t)
+  await create()
+  assert.equal(w.portfolioEvents.visible,true)
+  assert.deepEqual(calls[1],{op:'create',symbol:cn,name:'示例股票',title:'项目进度 <img>',note:'产能释放？',
+    keywords:'',articles:[first.id]})
+  assert.equal(find('.pe-work img'),null)
+  assert.match(find('.pe-prices').textContent,/\+0.80 个百分点/)
+  assert.match(find('[data-pe-point]').textContent,/−2.00%/)
+  find('[data-pe-link]').click()
+  assert.equal(all('.pe-choices input').length,2)
+  find('.pe-choices input').click()
+  const search=find('.pe-dialog [type=search]')
+  search.value='补充'
+  search.dispatchEvent(new w.Event('input'))
+  assert.equal(find('.pe-choices label').hidden,true)
+  all('.pe-choices input')[1].click()
+  await save()
+  assert.deepEqual(all('.pe-node strong').map(el=>el.textContent),['补充公告','二期进度','一期试产 <img>'])
+  find('[data-pe-edit]').click()
+  find('.pe-dialog [name=subject]').value='量产'
+  await save()
+  assert.equal(find('.pe-reader h3').textContent,'量产')
+  find('.pe-node [data-pe-chart]').click()
+  assert.equal(w.activeSecurityTab,'chart')
+  assert.equal(find('.nc-dock h3').textContent,'补充公告')
+  find('[data-nc-return]').click()
+  await setImmediate()
+  assert.equal(w.activeSecurityTab,'news')
+  assert.equal(find('.pe-reader h3').textContent,'量产')
+  find('[data-pe-unlink]').click()
+  find('[data-cancel]').click()
+  assert.equal(all('.pe-node').length,3)
+  find('[data-pe-unlink]').click()
+  await save()
+  assert.equal(all('.pe-node').length,2)
+})
+
+test('archive, restore, add to an existing event and preserve the draft after a duplicate error',async t=>{
+  const {w,find,create,save,all,id,second,calls}=await eventApp(t)
+  await create()
+  find('[data-pe-archive]').click()
+  await save()
+  assert.equal(find('[data-pe-tab=archive]').classList.contains('active'),true)
+  assert.equal(find('[data-pe-link], [data-pe-edit], [data-pe-unlink]'),null)
+  find('[data-pe-archive]').click()
+  await save()
+  find('[data-pe-tab=news]').click()
+  find('[data-news-index="0"]').click()
+  find('.pn-reader [data-news-track]').click()
+  await setImmediate()
+  await save()
+  assert.match(find('.pe-dialog [role=alert]').textContent,/同名/)
+  const select=find('.pe-dialog select')
+  select.value=id
+  select.dispatchEvent(new w.Event('change',{bubbles:true}))
+  await save()
+  assert.deepEqual(calls.find(c=>c.op==='link'),{op:'link',id,symbol:cn,articles:[second.id]})
+  assert.equal(all('.pe-node').length,2)
+})
+
+test('a late list cannot reopen a previous stock or leave a writable dialog',async t=>{
+  const {w,find}=await eventApp(t)
+  let finish
+  w.__FT_KLINE_APP__.action=()=>new Promise(resolve=>{finish=resolve})
+  find('[data-pe-tab=active]').click()
+  const old=finish
+  find('[data-pe-new]').click()
+  assert.ok(find('.pe-dialog'))
+  w.currentSymbol='TEST.US'
+  w.setSecurityTab('news')
+  old({ok:true,events:[]})
+  await setImmediate()
+  assert.equal(find('.pe-dialog'),null)
+  assert.equal(w.portfolioEvents.visible,false)
+  assert.equal(find('.pe-work').textContent,'')
+})
+
+test('center navigation loads the requested symbol and event with no price data',async t=>{
+  const {w,find,create,id}=await eventApp(t)
+  await create()
+  w.currentSymbol='TEST.US'
+  w.setSecurityTab('company')
+  w.openTickerSymbolChart=async symbol=>{w.currentSymbol=symbol}
+  w.portfolioEventReturns.load=async()=>{throw Error('offline')}
+  const open=chart=>w.dispatchEvent(new w.MessageEvent('message',{source:w.parent,
+    data:{method:'portfolio/open-event',params:{symbol:cn,name:'示例股票',id,chart}}}))
+  open(false)
+  await setImmediate()
+  assert.equal(w.currentSymbol,cn)
+  assert.match(find('.pe-prices').textContent,/缺少/)
+  assert.equal(find('.pe-reader h3').textContent,'项目进度 <img>')
+  open(true)
+  await setImmediate()
+  assert.equal(w.activeSecurityTab,'chart')
+  assert.equal(find('.nc-event').hidden,false)
+})
+
+test('review follow-up only borrows verified reports and leaves the suggestion editable',async t=>{
+  const {find,respond,requests,all}=fixture(t)
+  await respond([article(1,'已核验',time(12,'10:30')),article(2,'不完整',time(12,'11:30'))])
+  find('[data-nc-marker]').click()
+  find('[data-nc-day]').click()
+  await setImmediate()
+  find('[data-nv-run]').click()
+  const r=requests.at(-1),result=reviewReply(r)
+  result.evidence.find(e=>e.ref==='longbridge-2').error='restricted'
+  r.resolve(result)
+  await setImmediate()
+  find('[data-nv-track]').click()
+  assert.equal(find('.pe-dialog textarea').value,'后续公告')
+  assert.equal(all('.pe-choices input').length,1)
+  assert.equal(find('.pe-choices input').value,'longbridge:1')
+  assert.equal(requests.at(-1).name,'news_events')
+  assert.equal(requests.at(-1).args.op,'list')
+  assert.equal(requests.filter(r=>r.name==='news_review').length,1)
+})
+
+test('a lost reply after a committed save opens the verified timeline without another write',async t=>{
+  const {w,find,create,calls}=await eventApp(t)
+  const action=w.__FT_KLINE_APP__.action
+  w.__FT_KLINE_APP__.action=async(name,args)=>{
+    const result=await action(name,args)
+    if(args.op==='create')throw Error('tools/call timed out')
+    return result
+  }
+  await create()
+  assert.equal(calls.filter(c=>c.op==='create').length,1)
+  assert.equal(find('.pe-dialog'),null)
+  assert.equal(find('.pe-reader h3').textContent,'项目进度 <img>')
+  assert.equal(find('.pe-node strong').textContent,'一期试产 <img>')
+})
+
+test('an unconfirmed save preserves the draft if a same-title event has different content',async t=>{
+  const {w,find,create,save,calls}=await eventApp(t)
+  await create()
+  find('[data-pe-new]').click()
+  find('.pe-dialog [name=subject]').value='项目进度 <img>'
+  find('.pe-dialog [name=note]').value='另一条问题'
+  const action=w.__FT_KLINE_APP__.action
+  w.__FT_KLINE_APP__.action=async(name,args)=>{
+    if(args.op==='create')throw Error('tools/call timed out')
+    return action(name,args)
+  }
+  await save()
+  assert.match(find('.pe-dialog [role=alert]').textContent,/无法确认/)
+  assert.equal(find('.pe-dialog [name=note]').value,'另一条问题')
+  assert.equal(find('.pe-dialog [data-save]').disabled,false)
+  assert.equal(calls.filter(c=>c.op==='create').length,1)
 })

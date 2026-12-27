@@ -164,6 +164,7 @@ window.portfolioNews = (() => {
       s.query=event.target.value;
       render(true);
     };
+    window.portfolioEvents?.attach(get(".portfolio-news"),s,chartActions);
   }
 
   function notices(provider=current.provider) {
@@ -411,11 +412,12 @@ window.portfolioNews = (() => {
       <div class="pn-published">
         <time class="pn-note">${fullDate(main.time)} ${text("北京时间","UTC+8")}</time>
         <span class="pn-links">
+        ${window.portfolioEvents && !main._tracked ? `<button class="pn-plain" data-news-track>${text("追踪事件","Track event")}</button>` : ""}
         ${!inChart && window.portfolioNewsChart ? `<button class="pn-plain" data-news-chart>${text("查看 K 线","View chart")}</button>` : ""}
         ${canOpen(main.url) ? `<button class="pn-plain" data-news-original data-news-open="${escapeHtml(main.url)}">${text("查看原文","Open original")} ↗</button>` : ""}
         </span>
       </div>
-      ${analysisView(main,summary)}
+      ${main._tracked?"":analysisView(main,summary)}
       <div class="pn-summary">${summary ? `<span class="pn-note">${text("来源摘要","Source summary")}</span><p>${escapeHtml(summary)}</p>`
         : `<span class="muted">${text("来源未提供单独摘要。","The source has no separate summary.")}</span>`}</div>
       ${related ? `<div class="pn-more"><strong>${text("其他报道","Other reports")}</strong>${related}</div>` : ""}
@@ -445,7 +447,8 @@ window.portfolioNews = (() => {
       const url="newsSettings" in d ? "/news/connect" : d.newsOpen;
       if ("newsSettings" in d) current.settingsOpened=true;
       if (url==="/news/connect" || canOpen(url)) parent.postMessage({method:"portfolio/news-open",params:{url}},"*");
-    } else if ("newsRefresh" in d) load(current,true);
+    } else if ("newsTrack" in d) window.portfolioEvents?.track(current.groups[current.index]?.main);
+    else if ("newsRefresh" in d) load(current,true);
     else if ("newsChart" in d) {
       current.jump=current.groups[current.index].main;
       setSecurityTab("chart");
@@ -552,6 +555,7 @@ window.portfolioNews = (() => {
     analyze:article=>analyze("detail",article),
     openNews(article) {
       const s=current;
+      window.portfolioEvents?.showNews();
       const same=article && s.groups[s.index] && key(s.groups[s.index].main)===key(article);
       if (article && !same) {
         if (s.provider && s.provider!==article.provider) s.provider="";
@@ -575,6 +579,7 @@ window.portfolioNews = (() => {
     if (current?.chart && (!chart || current.symbol!==symbol || current.panel!==panel)) window.portfolioNewsChart.detach();
     if ((tab!=="news" && !chart) || !symbol) {
       clearTimeout(current?.timer);
+      window.portfolioEvents?.detach();
       current=null;
       return false;
     }
@@ -622,6 +627,6 @@ window.portfolioNews = (() => {
       schedule();
     }
   });
-  return {sync,get active(){return !!current && !current.chart;},refresh:()=>load(current,true)};
+  return {sync,get active(){return !!current && !current.chart;},refresh:()=>window.portfolioEvents?.visible?window.portfolioEvents.refresh():load(current,true)};
 })();
 </script>

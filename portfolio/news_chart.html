@@ -1,5 +1,11 @@
 <style>
-  :is(.nc-tools,.nc-strip,.nc-layer,.nc-dock,.nc-hint)[hidden], :is(.nc-tools,.nc-layer,.nc-dock,.nc-strip) [hidden] { display:none !important; }
+  :is(.nc-tools,.nc-strip,.nc-layer,.nc-dock,.nc-hint,.nc-event)[hidden], :is(.nc-tools,.nc-layer,.nc-dock,.nc-strip) [hidden] { display:none !important; }
+  .nc-event { display:flex; align-items:center; gap:10px; min-height:29px; font-size:12px; color:var(--text-soft); border-bottom:1px solid var(--border); }
+  .nc-event strong { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:500; color:var(--text); }
+  .nc-event button { cursor:pointer; background:none; color:var(--accent); border:0; padding:4px 0; white-space:nowrap; font:inherit; }
+  .nc-event button[data-nc-exit] { color:var(--text-soft); }
+  .nc-event button:hover { text-decoration:underline; }
+  .nc-event button:disabled { color:var(--text-soft); cursor:default; text-decoration:none; }
   .nc-tools { position:relative; display:flex; flex:none; }
   .nc-tools [data-nc-toggle] { border-radius:4px 0 0 4px; padding-inline:8px; }
   .nc-tools [data-nc-filter] { border-radius:0 4px 4px 0; border-left:0; min-width:20px; padding-inline:4px; }
@@ -60,6 +66,8 @@
   .nc-grip:hover::before, .nc-grip:focus-visible::before { background:var(--accent); }
   .nc-dock [data-nc-list] { display:none; }
   @container (max-width:535px) {
+    .nc-event { gap:7px; }
+    .nc-event span { display:none; }
     .nc-dock .pn-reader { padding:8px 2px 15px; }
     .nc-dock [data-nc-list] { display:inline; }
     .nc-dock .nc-head { gap:6px; }
@@ -69,6 +77,7 @@
 <script>
 window.portfolioNewsChart=(()=>{
   let feed,api,ui,enabled=true,filter={},mapped=[],selected="",signature,focusNext=false;
+  let tracked=null;
   let paintKey="",rowKey="",savedScroll=null,clusters=[],picked=null;
   let indicatorLimit=Infinity;
   const $=selector=>document.querySelector(selector);
@@ -89,6 +98,9 @@ window.portfolioNewsChart=(()=>{
     if (!wrap || !tools) return;
     const controls=create("nc-tools",tools,'<button class="btn" data-nc-toggle></button><button class="btn" data-nc-filter aria-expanded="false"><svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" stroke="currentColor" fill="none"/></svg></button><div class="nc-menu" hidden></div>');
     const layer=create("nc-layer",wrap,'<div class="nc-band" hidden></div><div class="nc-guide" hidden></div><div class="nc-flags"></div>');
+    const eventBar=create("nc-event",wrap.parentElement,'<strong></strong><span></span><button data-nc-fit></button><button data-nc-return></button><button data-nc-exit></button>');
+    eventBar.hidden=true;
+    wrap.before(eventBar);
     const strip=create("nc-strip",wrap.parentElement,'<div class="nc-track"></div><button class="nc-status" hidden></button><button class="nc-aside"></button>');
     const dock=create("nc-dock portfolio-news",wrap.parentElement,
       '<div class="nc-grip" role="separator" aria-orientation="horizontal" tabindex="0"></div>'+
@@ -99,7 +111,7 @@ window.portfolioNewsChart=(()=>{
     wrap.after(strip,dock);
     const hint=create("nc-hint",document.body);
     hint.hidden=true;
-    ui={wrap,controls,strip,layer,dock,hint,menu:$(".nc-menu"),guide:$(".nc-guide"),flags:$(".nc-flags"),track:$(".nc-track"),
+    ui={wrap,controls,eventBar,strip,layer,dock,hint,menu:$(".nc-menu"),guide:$(".nc-guide"),flags:$(".nc-flags"),track:$(".nc-track"),
       aside:$(".nc-aside"),status:$(".nc-status"),list:dock.querySelector(".pn-list"),reader:dock.querySelector(".pn-reader")};
     ui.band=layer.querySelector(".nc-band");
     ui.returns=window.portfolioNewsReturns.mount(dock.querySelector(".nc-returns"),fitReader,paint);
@@ -118,7 +130,7 @@ window.portfolioNewsChart=(()=>{
     const panel=create("nv-panel",dock);
     panel.hidden=true;
     ui.review=window.portfolioNewsReview.mount(panel,{resize:fitReader,paint,close:leaveReview});
-    for (const el of [controls,strip,layer,dock]) el.onclick=click;
+    for (const el of [controls,eventBar,strip,layer,dock]) el.onclick=click;
     for (const el of [strip,layer]) {
       el.onpointerover=el.onfocusin=preview;
       el.onpointerleave=el.onfocusout=()=>hint.hidden=true;
@@ -129,6 +141,7 @@ window.portfolioNewsChart=(()=>{
       if (!ui.menu.hidden) menu(false);
       else if (ui.review.active) leaveReview();
       else if (selected) close();
+      else if (tracked) clearEvent();
     });
     $("#viewScroll").addEventListener("scroll",()=>hint.hidden=true,{passive:true});
     installResize($(".nc-grip"));
@@ -140,7 +153,7 @@ window.portfolioNewsChart=(()=>{
     let next=Infinity;
     if (!ui.dock.hidden && typeof visibleIndicatorPanes==="function") {
       const count=visibleIndicatorPanes().length;
-      const budget=$("#viewScroll").clientHeight-ui.dock.offsetHeight-ui.strip.offsetHeight-280;
+      const budget=$("#viewScroll").clientHeight-ui.dock.offsetHeight-ui.strip.offsetHeight-ui.eventBar.offsetHeight-280;
       if (count) next=Math.max(64,Math.floor(budget/count));
     }
     if (next!==indicatorLimit) {
@@ -191,8 +204,10 @@ window.portfolioNewsChart=(()=>{
       const title=id?api.source(id):label("全部来源","All sources");
       ui.menu.innerHTML+=option('data-nc-source="'+id+'"',title,(filter.provider||"")===id);
     }
-    ui.controls.hidden=false;
-    ui.reviewButton.hidden=ui.pick.hidden=ui.day.hidden=!feed.data?.model;
+    ui.controls.hidden=!!tracked;
+    ui.eventBar.hidden=!tracked;
+    $("[data-nc-news]").hidden=!!tracked;
+    ui.reviewButton.hidden=ui.pick.hidden=ui.day.hidden=!!tracked || !feed.data?.model;
     ui.reviewButton.textContent=ui.pick.textContent=label("AI 复盘","AI review");
     ui.day.textContent=label("AI 单日复盘","AI day review");
     ui.reviewButton.title=label("复盘选中的 K 线或最近收盘日","Review selected candles or the latest completed session");
@@ -220,7 +235,7 @@ window.portfolioNewsChart=(()=>{
       focusNext=enabled=true;
     }
     // A full reading can revise a brief. Keep the requested story open.
-    if (filter.important && active() && !high(active())) filter.important=false;
+    if (!tracked && filter.important && active() && !high(active())) filter.important=false;
     const wasHidden=ui.strip.hidden;
     toolbar();
     signature=null;
@@ -232,16 +247,105 @@ window.portfolioNewsChart=(()=>{
     menu(false);
     close(false);
     feed=null;
-    ui.strip.hidden=ui.layer.hidden=ui.controls.hidden=ui.hint.hidden=true;
+    if (tracked) {
+      enabled=tracked.enabled;
+      tracked=null;
+    }
+    ui.strip.hidden=ui.layer.hidden=ui.controls.hidden=ui.hint.hidden=ui.eventBar.hidden=true;
     clearMarkers();
   }
   function clearMarkers() {
     ui.track.replaceChildren();
     ui.flags.replaceChildren();
     ui.band.hidden=ui.guide.hidden=ui.hint.hidden=true;
+    ui.pending=[];
     paintKey="";
     mapped=clusters=[];
     signature=null;
+  }
+  // Events retain reports past the feed window. Keep a separate, read-only
+  // article set without live analysis references, including during refresh.
+  function beforeEvent() {
+    const to=kchart?.getVisibleRange?.()?.to;
+    return {enabled,range:currentRangeKey,interval:currentInterval,
+      space:kchart?.getBarSpace?.(),offset:kchart?.getOffsetRightDistance?.(),
+      // On a panned chart getOffsetRightDistance is clamped to zero.
+      right:to<currentCandles.length?currentCandles[to-1]?.time:null};
+  }
+  function showEvent(event,articleId=null) {
+    if (!feed || activeSecurityTab!=="chart" || feed.symbol!==currentSymbol ||
+        event?.symbol!==currentSymbol || !event.id || !Array.isArray(event.articles) || !event.articles.length) return false;
+    const groups=event.articles.map(({id,time,title,summary,provider,publisher,url})=>({
+      main:{id,time,title,summary,provider,publisher,url,_tracked:true},more:[]
+    }));
+    const target=groups.find(g=>g.main.id===articleId);
+    menu(false);
+    close(false);
+    clearMarkers();
+    tracked={...(tracked || beforeEvent()),id:event.id,title:event.title,groups};
+    enabled=true;
+    if (target) selected=api.key(target.main);
+    focusNext=target?true:"event";
+    toolbar();
+    paint();
+    recalcChartHeight();
+    return true;
+  }
+  async function clearEvent() {
+    if (!tracked) return;
+    const previous=tracked,s=feed;
+    tracked=null;
+    enabled=previous.enabled;
+    close(false);
+    clearMarkers();
+    toolbar();
+    paint();
+    recalcChartHeight();
+    api.schedule();
+    // Never overwrite a manual timeframe change or the next symbol's viewport.
+    if (currentSymbol!==s.symbol || previous.interval!==currentInterval) return;
+    if (previous.switched===currentRangeKey && previous.range!=="custom") await setRange(previous.range);
+    if (tracked || feed!==s || currentSymbol!==s.symbol || currentRangeKey!==previous.range || currentInterval!==previous.interval) return;
+    if (Number.isFinite(previous.space)) kchart?.setBarSpace?.(previous.space);
+    if (previous.right) kchart?.scrollToTimestamp?.(previous.right*1000);
+    else if (Number.isFinite(previous.offset)) kchart?.setOffsetRightDistance?.(previous.offset);
+  }
+  async function widenEvent(range) {
+    if (range==="custom") return setRange("custom");
+    const event=tracked,article=selected;
+    event.switched=range;
+    focusNext=false;
+    await setRange(range);
+    if (event!==tracked || selected!==article || feed?.symbol!==currentSymbol || currentRangeKey!==range) return;
+    focusNext=article?true:"event";
+    paint();
+  }
+  function updateEventBar() {
+    const title=ui.eventBar.querySelector("strong");
+    title.textContent=label("事件 · ","Event · ")+tracked.title;
+    title.title=tracked.title;
+    const count=mapped.filter(item=>item.index>=0).length;
+    const tally=count+"/"+mapped.length;
+    ui.eventBar.querySelector("span").textContent=label("已定位 ","Mapped ")+tally;
+    const outside=mapped.some(item=>item.phase==="outside");
+    const range=outside && currentRangeKey!=="5y" ? ({"1y":"5y",custom:"custom"}[currentRangeKey] || "1y") : "";
+    const fit=$("[data-nc-fit]");
+    fit.dataset.ncFit=range;
+    fit.disabled=!range && !count;
+    fit.textContent=range==="custom"?label("调整日期","Edit dates"):
+      range==="5y"?label("查看五年","View 5Y"):range?label("查看一年","View 1Y"):
+      count?label("定位全部","Fit events"):label("暂无对应 K 线","No matching candles");
+    $("[data-nc-return]").textContent=label("返回时间线","Timeline");
+    $("[data-nc-exit]").textContent=label("退出","Exit");
+  }
+  function fitEvent() {
+    const indexes=mapped.filter(item=>item.index>=0).map(item=>item.index);
+    if (!kchart || !indexes.length) return;
+    const first=Math.min(...indexes),last=Math.max(...indexes);
+    // Center a single candle to avoid replacing the chart's saved drawing.
+    const center=currentCandles[Math.round((first+last)/2)];
+    if (last>first) kchart.setBarSpace?.(Math.max(1,Math.min(38,(ui.wrap.clientWidth-155)/(last-first+16))));
+    focusAutoPreview([center.time],{adjustZoom:false});
   }
   function close(repaint=true) {
     const wasOpen=!ui.dock.hidden;
@@ -261,7 +365,7 @@ window.portfolioNewsChart=(()=>{
     if (repaint) paint();
   }
   function review(item=null,requireSelection=false) {
-    if (!feed?.data?.model || feed.symbol!==currentSymbol) return;
+    if (tracked || !feed?.data?.model || feed.symbol!==currentSymbol) return;
     if (!enabled) {
       enabled=true;
       toolbar();
@@ -291,7 +395,7 @@ window.portfolioNewsChart=(()=>{
     syncViewScrollbar();
   }
   function remap(rows,interval,minutes) {
-    const groups=(feed.data?.items||[]).map(g=>api.groupMatches(g,"",filter)).filter(Boolean).sort((a,b)=>b.main.time-a.main.time);
+    const groups=tracked?.groups || (feed.data?.items||[]).map(g=>api.groupMatches(g,"",filter)).filter(Boolean).sort((a,b)=>b.main.time-a.main.time);
     if (sourceCandleInterval==="day") feed.dailyRows=sourceCandles;
     const results=window.portfolioNewsTime.map({
       symbol:feed.symbol,rows,interval,minutes,articles:groups.map(g=>g.main),
@@ -299,6 +403,7 @@ window.portfolioNewsChart=(()=>{
       historical:currentRangeKey==="custom" && Number(sourceCandles.at(-1)?.time)>Number(rows.at(-1)?.time),
     });
     mapped=results.map((item,i)=>({...item,group:groups[i]}));
+    if (tracked) updateEventBar();
     paintKey="";
     if (selected && !active()) close(false);
     if (selected) read();
@@ -326,9 +431,12 @@ window.portfolioNewsChart=(()=>{
     const left=bounds?.left||0;
     const plot=Math.min(width-gutter,bounds?.right||width);
     const focused=active();
-    if (focusNext && focused?.index>=0 && kchart) {
-      focusAutoPreview([rows[focused.index].time],{adjustZoom:false});
+    if (focusNext==="event" && kchart && rows.length) {
       focusNext=false;
+      fitEvent();
+    } else if (focusNext && focused?.index>=0 && kchart) {
+      focusNext=false;
+      focusAutoPreview([rows[focused.index].time],{adjustZoom:false});
     }
     // Only use the chart's actual conversion. Bar spacing, padded sessions
     // and a scrolled chart cannot be reconstructed from the wall-clock time.
@@ -401,16 +509,19 @@ window.portfolioNewsChart=(()=>{
       ui.track.innerHTML=clusters.map(({x,items},i)=>{
         const tight=items.length<10 && (x-clusters[i-1]?.x<19 || clusters[i+1]?.x-x<19);
         const left=Math.min(plot-11,Math.max(11,x));
-        return '<button class="nc-mark'+(items.some(high)?" important":"")+(tight?" tight":"")+'" style="left:'+left+'px" data-nc-marker="'+i+
+        return '<button class="nc-mark'+(tracked || items.some(high)?" important":"")+(tight?" tight":"")+'" style="left:'+left+'px" data-nc-marker="'+i+
           '" aria-pressed="'+items.includes(focused)+'" aria-label="'+desc(items)+'"><span>'+(items.length>1?items.length:"")+'</span></button>';
       }).join("");
       ui.pending=pending;
-      ui.aside.textContent=pending.length?label("待更新 ","Wait ")+pending.length:label("资讯","News");
-      ui.aside.title=pending.length?label("等待开盘或下一根 K 线","Waiting for the next candle"):label("查看全部资讯","Open news");
+      ui.aside.textContent=pending.length?label("待更新 ","Wait ")+pending.length:tracked?label("事件","Event"):label("资讯","News");
+      ui.aside.title=pending.length?label("等待开盘或下一根 K 线","Waiting for the next candle"):
+        tracked?label("查看事件报道","View event articles"):label("查看全部资讯","Open news");
       ui.aside.classList.toggle("waiting",!!pending.length);
       ui.status.hidden=!!clusters.length;
       if (!clusters.length) {
-        ui.status.textContent=feed.busy && !feed.data?label("正在加载资讯…","Loading news…"):
+        ui.status.textContent=tracked ? pending.length?label("等待开盘或行情更新","Waiting for trading or new data"):
+          label("当前视图无事件标记 · 查看报道","No event markers here · View articles"):
+          feed.busy && !feed.data?label("正在加载资讯…","Loading news…"):
           feed.error || (filter.important && !mapped.length?label("暂无标为重要的资讯 · 查看全部","No high-importance stories · Show all"):
           pending.length?label("等待开盘或行情更新","Waiting for trading or new data"):
           mapped.length?label("当前区间暂无资讯","No news in view"):api.notices(filter.provider||"") || label("暂无资讯","No news"));
@@ -420,12 +531,12 @@ window.portfolioNewsChart=(()=>{
     // A price-axis change moves flags vertically without moving the time axis.
     let flags="",previous=-Infinity;
     for (const bar of visible) {
-      const item=bar.items.find(high);
+      const item=tracked?bar.items[0]:bar.items.find(high);
       if (!item || bar.x-previous<37) continue;
       const point=chartPointForCandle({...bar.candle,close:bar.candle.high});
       if (!point) continue;
       const x=Math.max(18,Math.min(plot-18,bar.x)),y=Math.max(4,Math.round(point.y)-27);
-      const caption=label("重要","High");
+      const caption=tracked?label("事件","Event"):label("重要","High");
       flags+='<button class="nc-flag" data-nc-high="'+item.index+'" aria-label="'+escapeHtml(caption+" · "+headline(item))+
         '" aria-pressed="'+bar.items.includes(focused)+'" style="left:'+x+'px;top:'+y+'px">'+caption+'</button>';
       previous=bar.x;
@@ -448,7 +559,8 @@ window.portfolioNewsChart=(()=>{
     const d=button.dataset;
     if ("ncMarker" in d) return clusters[Number(d.ncMarker)]?.items;
     if ("ncHigh" in d) return mapped.filter(i=>i.index===Number(d.ncHigh));
-    if (button===ui.aside) return ui.pending;
+    if (button===ui.aside || (tracked && button===ui.status))
+      return tracked && !ui.pending?.length ? mapped : ui.pending;
   }
   function preview(e) {
     const button=e.target.closest("button"),hint=ui.hint;
@@ -467,24 +579,24 @@ window.portfolioNewsChart=(()=>{
     if (!item) return;
     const opening=ui.dock.hidden;
     const sameBar=other=>item.index>=0 ? other.index===item.index : item.phase==="pending" && other.phase==="pending";
-    const group=mapped.filter(other=>sameBar(other) || other===item || picked?.has(key(other)));
+    const group=tracked?mapped:mapped.filter(other=>sameBar(other) || other===item || picked?.has(key(other)));
     const oldTop=rowKey===selected?ui.reader.scrollTop:0;
     const oldList=ui.list.scrollTop;
     ui.dock.hidden=false;
-    ui.dock.querySelector("strong").textContent=label("资讯 · ","News · ")+group.length;
+    ui.dock.querySelector("strong").textContent=(tracked?label("事件 · ","Event · "):label("资讯 · ","News · "))+group.length;
     const stamp=$(".nc-time");
     stamp.textContent=timeLabel(item)+" · "+api.byline(item.article);
     stamp.title=stamp.textContent;
     const locate=$("[data-nc-locate]");
-    ui.day.hidden=!feed.data?.model || !item.target;
-    locate.hidden=item.phase==="pending";
+    ui.day.hidden=!!tracked || !feed.data?.model || !item.target;
+    locate.hidden=item.phase==="pending" || (!!tracked && item.index<0);
     locate.textContent=item.index<0?label("查看一年","View 1Y"):label("定位","Locate");
     $("[data-nc-news]").textContent=feed.groups[feed.index] && api.key(feed.groups[feed.index].main)===selected?
       label("返回资讯","Back to news"):label("在资讯中查看","Open in news");
     $("[data-nc-list]").textContent=label("列表","List");
     ui.list.innerHTML=group.map(other=>'<button class="pn-item" data-nc-row="'+escapeHtml(key(other))+'" aria-current="'+(item===other)+'">'+
       '<span class="pn-headline">'+(high(other)?'<span class="pn-rank pn-high">'+label("重要","High")+'</span>':"")+escapeHtml(headline(other))+"</span>"+
-      '<span class="pn-meta"><time>'+other.date.slice(5)+" "+other.clock+'</time><span class="pn-by">'+escapeHtml(api.byline(other.article))+"</span></span></button>").join("");
+      '<span class="pn-meta"><time>'+(tracked?other.date:other.date.slice(5))+" "+other.clock+'</time><span class="pn-by">'+escapeHtml(api.byline(other.article))+"</span></span></button>").join("");
     ui.list.scrollTop=oldList;
     const row=ui.list.children[group.indexOf(item)];
     if (opening || rowKey!==selected) {
@@ -509,17 +621,32 @@ window.portfolioNewsChart=(()=>{
   }
   function click(e) {
     const b=e.target.closest("button");
-    if (!b || !feed) return;
+    if (!b || !feed || feed.symbol!==currentSymbol) return;
     const d=b.dataset;
     if ("ncFilter" in d) {menu(ui.menu.hidden);return;}
     menu(false);
     ui.hint.hidden=true;
+    if ("newsTrack" in d) {
+      if (!tracked && active()) window.portfolioEvents?.track(active().article);
+      return;
+    }
+    if (tracked && ("ncReturn" in d || "ncExit" in d)) {
+      const id=tracked.id;
+      clearEvent();
+      if ("ncReturn" in d) window.portfolioEvents?.returnFromChart(id);
+      return;
+    }
+    if (tracked && "ncFit" in d) {
+      if (d.ncFit) widenEvent(d.ncFit);
+      else fitEvent();
+      return;
+    }
     if ("ncReview" in d) {review();return;}
     if ("ncDay" in d) {review(active());return;}
     const items=itemsFor(b);
     if (items?.length) {
       if (ui.review.active) close(false);
-      const item="ncHigh" in d?items.find(high):items[0];
+      const item="ncHigh" in d && !tracked?items.find(high):items[0];
       selected=key(item);
       picked=new Set(items.map(key));
       read();
@@ -538,6 +665,7 @@ window.portfolioNewsChart=(()=>{
     else if ("ncList" in d) ui.dock.querySelector(".pn-body").classList.toggle("reading");
     else if ("ncRow" in d) {
       selected=d.ncRow;
+      if (tracked) focusNext=true;
       ui.dock.querySelector(".pn-body").classList.add("reading");
       read();
       paint();
@@ -545,10 +673,10 @@ window.portfolioNewsChart=(()=>{
       focusNext=true;
       if (active()?.index<0) setRange("1y");
       else paint();
-    } else if ("ncNews" in d || b===ui.aside || b===ui.status) api.openNews(active()?.article);
-    else if ("newsAnalyze" in d) api.analyze(active().article);
+    } else if (!tracked && ("ncNews" in d || b===ui.aside || b===ui.status)) api.openNews(active()?.article);
+    else if (!tracked && "newsAnalyze" in d) api.analyze(active().article);
     else if (d.newsOpen) api.onClick(e);
   }
-  return {update,paint,detach,get enabled(){return enabled;},get indicatorLimit(){return indicatorLimit;}};
+  return {update,paint,detach,showEvent,clearEvent,get enabled(){return enabled;},get indicatorLimit(){return indicatorLimit;}};
 })();
 </script>

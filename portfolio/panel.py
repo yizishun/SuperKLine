@@ -47,6 +47,7 @@ import market_indices
 import news_analysis
 import news_auth
 import news_benchmark
+import news_events
 import news_review
 import overview
 import performance
@@ -283,8 +284,15 @@ async def order_book(request):
 async def initial(request):
     broker = request.query_params.get("broker", DEFAULT_BROKER)
     symbol = request.query_params.get("symbol")
-    if broker not in BROKERS or symbol not in {p["symbol"] for p in snapshot(broker)["items"]}:
+    if broker not in BROKERS:
         return error("请选择当前持仓。")
+    if symbol not in {p["symbol"] for p in snapshot(broker)["items"]}:
+        # A tracked security can outlive a holding. Allow an empty workspace
+        # to reopen it only when the local event belongs to that listing.
+        event_id = request.query_params.get("event")
+        record = await asyncio.to_thread(news_events.handle, dict(op="get", id=event_id)) if event_id else {}
+        if not symbol or record.get("event", {}).get("symbol") != symbol:
+            return error("请选择当前持仓或追踪事件。")
     token = opening_broker.set(broker)
     try:
         result = await kline.analyze_kline_tool(
@@ -315,6 +323,9 @@ workbench_edit_status workbench_draw_many ack_render
 async def action(request):
     body = await request.json()
     name, args = body["action"], body["arguments"]
+    if name == "news_events":
+        data = await asyncio.to_thread(news_events.handle, args)
+        return JSONResponse({"structuredContent": data})
     if name == "news_review":
         data = await asyncio.to_thread(news_review.review, args)
         return JSONResponse({"structuredContent": data})
@@ -448,10 +459,12 @@ def application(host, root):
     views = "".join((BASE / file).read_text() for file in (
         "etf.html", "overlap.html", "foreign_funds.html", "fundamentals.html", "ownership.html", "company.html", "market.html",
         "industry_chain.html", "sector.html", "foreign_sector.html",
-        "news_time.html", "news_returns.html", "news_review_days.html", "news_review.html", "news_chart.html", "news.html",
+        "news_time.html", "news_returns.html", "news_event_returns.html", "news_events.html",
+        "news_review_days.html", "news_review.html", "news_chart.html", "news.html",
     ))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text().replace("<!-- portfolio-analysis -->", (BASE / "analysis.html").read_text(), 1)
+    page = page.replace("<!-- event-center -->", (BASE / "event_center.html").read_text(), 1)
     app = Starlette(
         routes=[
             # The public shell contains no access path or portfolio data.

@@ -250,6 +250,7 @@ window.portfolioNewsReview=(()=>{
         '<p><strong>'+esc(r.summary)+'</strong></p>'+r.stages.map(stage).join("")+
         '<p><span class="nv-caption">'+t("证据局限","Limitations")+'</span>'+esc(r.caution)+'</p>'+
         '<p><span class="nv-caption">'+t("后续核对","Watch")+'</span>'+esc(r.watch)+'</p>'+
+        (window.portfolioEvents?'<button class="nv-link" data-nv-track>'+t("持续关注","Track event")+'</button>':"")+
         '<div class="nv-note">'+t("AI 生成，引用可点开核对。价格和新闻时间接近不能证明因果。","AI-generated. Check the cited sources. Timing does not establish causation.")+'</div>';
     }
     function render(s) {
@@ -321,6 +322,12 @@ window.portfolioNewsReview=(()=>{
       if ("nvClose" in d) {close();return;}
       if (!current(s) || !s.rows) return;
       if (d.newsOpen) {s.api.onClick(e);return;}
+      if ("nvTrack" in d && s.result?.report) {
+        const refs=new Set(s.result.evidence.filter(verified).map(item=>item.ref));
+        const articles=s.pool.map(i=>i.article).filter(a=>refs.has(a.ref));
+        window.portfolioEvents.track(articles,{note:s.result.report.watch});
+        return;
+      }
       if ("nvSwitch" in d || d.nvCite) {
         s.newsView=d.nvCite?true:!s.newsView;
         render(s);

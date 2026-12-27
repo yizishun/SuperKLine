@@ -1,0 +1,79 @@
+<script>
+window.portfolioEventReturns=(()=>{
+  const clock=window.portfolioNewsTime;
+  const names={CN:"沪深300",HK:"恒生指数",US:"标普500"};
+  const valid=n=>Number.isFinite(n) && n>0;
+  const change=(a,b)=>valid(a) && valid(b)?(b/a-1)*100:null;
+  const cache=new Map();
+
+  async function daily(symbol) {
+    const result=await callMarketTool("fetch_candles",
+      {symbol,interval:"day",interval_value:1,limit:300,adjust:"none"},1,{timeoutMs:20000});
+    const data=result?.structuredContent||result;
+    if (result?.isError || !data?.ok || data.symbol!==symbol || data.interval!=="day" ||
+        data.interval_value!==1 || data.adjust!=="none" || !Array.isArray(data.rows)) return [];
+    const updated=data.updated_at??Date.now()/1000;
+    if (!valid(updated)) return [];
+    const cutoff=Math.min(Date.now()/1000,updated>=1e11?updated/1000:updated);
+    const closeAt=(clock.exchange(symbol)==="CN"?15:16)*3600;
+    const rows=[];
+    for (const row of data.rows) {
+      const local=clock.local(symbol,row?.time);
+      if (!local || !Number.isInteger(row.time) || (rows.length && local.date<=rows.at(-1).date)) return [];
+      // Normalize midnight and session-close anchors before excluding live bars.
+      const time=row.time-local.at+closeAt;
+      if (time>cutoff) break;
+      if (!valid(row.close) || [0,6].includes(new Date(local.date).getUTCDay())) return [];
+      rows.push({time,close:row.close,date:local.date});
+    }
+    return rows;
+  }
+
+  async function benchmark(symbol) {
+    const data=await window.__FT_KLINE_APP__.action("news_benchmark",{symbol,step:0},18000);
+    return window.portfolioNewsReturns.reference(symbol,0,data);
+  }
+
+  // Only share prices. A newly linked or removed article changes the start
+  // and timeline immediately, even while an earlier load is in flight.
+  function prices(symbol) {
+    const cached=cache.get(symbol);
+    if (cached && Date.now()<cached.until) return cached.request;
+    const entry={until:Infinity};
+    entry.request=Promise.all([daily(symbol).catch(()=>[]),benchmark(symbol).catch(()=>null)])
+      .then(([rows,index])=>{
+        entry.until=Date.now()+(rows.length && index?120000:10000);
+        return {rows,index};
+      });
+    cache.delete(symbol);
+    if (cache.size>=16) cache.delete(cache.keys().next().value);
+    cache.set(symbol,entry);
+    return entry.request;
+  }
+
+  async function load(symbol,articles) {
+    const market=clock.exchange(symbol);
+    const name=Object.hasOwn(names,market)?names[market]:"";
+    const result={start:null,end:null,change:null,index:null,spread:null,benchmark:name,points:{}};
+    if (!name || !Array.isArray(articles) || !articles.length) return result;
+    const items=articles.filter(a=>a?.id).map(({id,time})=>({id,time:valid(time)?time:0}))
+      .sort((a,b)=>a.time-b.time);
+    if (!items.length) return result;
+    const {rows,index}=await prices(symbol);
+    const timeline=clock.map({symbol,rows,articles:items});
+    result.points=Object.fromEntries(timeline.map(({article,index:i,phase,target})=>[
+      article.id,{date:target||null,change:change(rows[i-1]?.close,rows[i]?.close),phase}
+    ]));
+    // Never silently rebase an old event to the first *available* article.
+    const start=rows[timeline[0].index-1],end=rows.at(-1);
+    if (!start || !end) return result;
+    result.start=start.date;
+    result.end=end.date;
+    result.change=change(start.close,end.close);
+    result.index=change(index?.get(start.date),index?.get(end.date));
+    if (result.index!==null) result.spread=result.change-result.index;
+    return result;
+  }
+  return {load};
+})();
+</script>
