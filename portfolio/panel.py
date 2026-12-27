@@ -59,6 +59,7 @@ import sector_trend
 import chart_presence
 import readonly_api
 import research_store
+import research_watch
 import research_worker
 import scan_priority
 import scan_store
@@ -529,8 +530,14 @@ async def monitor(request):
         return error("本机盯盘记录暂不可用，请重试。", 503)
 
 
-def research_action(body, code, identity, status, kind):
+def research_action(body, code, identity, status, kind, watch=False):
     selected = 0
+    if watch or (body is not None and body.get("op") in ("watchSettings", "watchAction")):
+        if body is not None:
+            with research_store.transaction(True) as db:
+                research_watch.change(db, body, int(time.time()))
+            research_worker.wake()
+        return dict(research_watch.snapshot(), error=research_worker.health())
     if body is not None:
         with research_store.transaction(True) as db:
             selected = research_store.change(db, body, int(time.time()))
@@ -556,7 +563,7 @@ async def research(request):
                 return error("研究请求无效。")
         query = request.query_params
         data = await asyncio.to_thread(research_action, body, query.get("symbol",""), int(identity),
-                                       query.get("status",""), query.get("kind",""))
+                                       query.get("status",""), query.get("kind",""), query.get("watch") == "1")
         return JSONResponse(data)
     except research_store.Conflict:
         return error("其他页面已更新设置，请重新加载。", 409)
@@ -587,6 +594,7 @@ def application(host, root):
     page = page.replace("<!-- event-center -->", (BASE / "event_center.html").read_text(), 1)
     page = page.replace("<!-- monitor -->", (BASE / "monitor.html").read_text(), 1)
     page = page.replace("<!-- research-center -->", (BASE / "research_center.html").read_text(), 1)
+    page = page.replace("<!-- research-watch -->", (BASE / "research_watch.html").read_text(), 1)
     app = Starlette(
         lifespan=lifespan,
         routes=[

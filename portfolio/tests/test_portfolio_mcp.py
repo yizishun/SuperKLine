@@ -208,6 +208,13 @@ class LocalQueries(unittest.TestCase):
                 self.assertEqual((await client.get(path+"?kind=market")).json()["items"],[])
                 self.assertEqual(len((await client.get(path+"?status=queued&kind=manual")).json()["items"]),1)
                 self.assertEqual((await client.get(path+"?status=invalid")).status_code,400)
+                watch = (await client.get(path+"?watch=1")).json()
+                self.assertEqual(watch["items"], [])
+                self.assertTrue(watch["researchEnabled"])
+                body = dict(op="watchSettings", revision=watch["revision"], settings=dict(watch["settings"], news=False))
+                self.assertFalse((await client.post(path,json=body)).json()["settings"]["news"])
+                self.assertEqual((await client.post(path,json=body)).status_code,409)
+                self.assertEqual((await client.post(path,json={"op":"watchAction","action":"create"})).status_code,400)
                 return number
 
         with patch.object(research_worker,"wake"),patch.object(research_worker.codex,"run") as model:
@@ -216,6 +223,8 @@ class LocalQueries(unittest.TestCase):
             self.assertEqual(self.query("research_records").json()["stats"]["queued"],1)
             self.assertFalse(self.query("research_records",symbol="ABC.US",job_id=number).json()["ok"])
             self.assertEqual(self.query("research_records",job_id=number).json()["item"]["id"],number)
+            self.assertFalse(self.query("research_records",section="watch").json()["newsEnabled"])
+            self.assertFalse(self.query("research_records",section="watch",job_id=number).json()["ok"])
             model.assert_not_called()
 
 

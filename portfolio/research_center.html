@@ -2,7 +2,12 @@
 #researchCenter { flex:1; min-height:0; overflow:auto; background:white; font-size:12px; scrollbar-width:thin; scrollbar-color:#d7dee6 transparent; }
 #researchCenter .sheet { max-width:1440px; padding:0 20px 24px; margin:auto; }
 #researchCenter :where(.heading,.barline,.controls,.controls label,.tools,.statsLine) { display:flex; align-items:center; flex-wrap:wrap; gap:7px 12px; }
-#researchCenter .heading { min-height:45px; border-bottom:1px solid var(--border); }
+#researchCenter .heading { min-height:45px; border-bottom:1px solid var(--border); column-gap:18px; }
+#researchCenter .heading > button { align-self:stretch; min-height:38px; position:relative; font-size:13px; font-weight:600; color:var(--text-soft); white-space:nowrap; }
+#researchCenter .heading > button[aria-pressed=true] { color:var(--text); }
+#researchCenter .heading > button[aria-pressed=true]:after { content:""; position:absolute; bottom:-1px; left:0; right:0; height:2px; background:var(--accent); }
+#researchCenter .heading > button:disabled { cursor:default; opacity:.6; }
+#researchSimulation { display:flex; gap:4px; align-items:center; }
 #researchCenter .tools { margin-left:auto; gap:6px; }
 #researchCenter .btn { display:inline-flex; align-items:center; gap:5px; }
 #researchCenter svg { width:14px; height:14px; }
@@ -25,11 +30,11 @@
 #researchCenter .action:not(:disabled) { border-color:#ffbc90; background:#fff8f2; color:#b74d00; }
 #researchCenter .warning,#researchError { color:#994200; }
 #researchError:not(:empty) { margin:8px 0; }
-#researchMetrics { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); margin:4px 0; }
-#researchMetrics > div { padding-left:15px; border-left:1px solid var(--border); }
-#researchMetrics > div:first-child { border:none; padding-left:0; }
-#researchMetrics dd { margin:2px 0 0; font-size:18px; font-weight:580; line-height:1.25; }
-#researchMetrics dd small { font-size:12px; }
+#researchCenter .metrics { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); margin:4px 0; }
+#researchCenter .metrics > div { padding-left:15px; border-left:1px solid var(--border); }
+#researchCenter .metrics > div:first-child { border:none; padding-left:0; }
+#researchCenter .metrics dd { margin:2px 0 0; font-size:18px; font-weight:580; line-height:1.25; }
+#researchCenter .metrics dd small { font-size:12px; }
 #researchSymbol { width:176px; }
 #researchScope { color:#b74d00; }
 #researchCenter table { width:100%; margin-top:8px; table-layout:fixed; border-collapse:collapse; text-align:left; }
@@ -44,7 +49,8 @@
 #researchCenter td:first-child button { font-weight:600; overflow-wrap:anywhere; text-align:left; }
 #researchCenter td:last-child button { color:#b74d00; padding-block:5px; }
 #researchCenter td > span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
-#researchCenter button:not(.btn):hover,#researchCenter summary:hover,#researchCenter a:hover { color:var(--accent); }
+#researchCenter button:not(.btn):enabled:hover,#researchCenter summary:hover,#researchCenter a:hover { color:var(--accent); }
+#researchArticle button { color:#ac4800; }
 #researchEmpty:not(:empty) { padding:35px 12px; text-align:center; color:var(--text-soft); }
 #researchDetail { max-width:930px; margin:auto; }
 #researchDetail .barline { border-bottom:1px solid var(--border); padding-bottom:12px; }
@@ -61,12 +67,15 @@
   #researchCenter .controls { column-gap:9px; }
   #researchCenter input[type=number] { width:52px; }
   #researchCenter :is(th,td) { padding-inline:5px; }
-  #researchMetrics > div { padding-left:9px; }
+  #researchCenter .metrics > div { padding-left:9px; }
+  #researchCenter .heading { column-gap:12px; }
 }
 @media(max-width:680px) {
   #researchRefresh span { display:none; }
-  #researchMetrics { grid-template-columns:repeat(3,minmax(0,1fr)); row-gap:12px; }
-  #researchMetrics > div:nth-child(4) { padding-left:0; border:none; }
+  #researchCenter .metrics { grid-template-columns:repeat(3,minmax(0,1fr)); row-gap:12px; }
+  #researchCenter .metrics > div:nth-child(4) { padding-left:0; border:none; }
+  #researchCenter .heading { row-gap:0; }
+  #researchState { order:3; width:100%; padding:3px 0; }
   #researchCenter .lookup { flex:1 0 100%; }
   #researchSymbol { flex:1; width:0; }
   #researchCenter :is(table,tbody) { display:block; }
@@ -77,8 +86,8 @@
   #researchCenter td:last-child { grid-area:1/4; text-align:right; }
 }
 @media(max-width:460px) {
-  #researchCenter .heading { gap:5px; padding-block:6px; }
-  #researchState { order:3; width:100%; }
+  #researchCenter .heading { column-gap:9px; }
+  #researchSimulation svg { display:none; }
   #researchCenter .statsLine { gap:2px 10px; }
   #researchCenter .statsLine strong { width:100%; }
   #researchCenter .barline { gap:7px; }
@@ -87,20 +96,24 @@
 </style>
 <section id="researchCenter" aria-label="研究中心" hidden>
   <div class="sheet">
-    <div class="heading">
-      <h2>研究中心</h2><small id="researchState"></small>
+    <nav class="heading" aria-label="研究中心页面">
+      <button id="researchRecordsTab" aria-controls="researchList" aria-pressed="true">研究记录</button>
+      <button id="researchWatchTab" aria-controls="researchWatch" aria-pressed="false">AI 观察</button>
+      <button id="researchSimulation" disabled title="模拟投资将在后续开放" aria-label="模拟投资，后续开放">模拟投资<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg></button>
+      <small id="researchState"></small>
       <div class="tools">
         <button class="btn" id="researchRefresh" aria-label="刷新研究中心"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg><span>刷新</span></button>
         <button class="btn" id="researchClose">返回图表</button>
       </div>
-    </div>
+    </nav>
     <div id="researchError" role="status"></div>
+    <div id="researchWatch" hidden><!-- research-watch --></div>
     <div id="researchList" hidden>
       <div class="barline">
         <h2>今日统计</h2><small id="researchDate"></small>
         <span class="tools" id="researchQueue"></span>
       </div>
-      <dl id="researchMetrics"></dl>
+      <dl class="metrics" id="researchMetrics"></dl>
       <details id="researchCounts">
         <summary>查看调用明细与放弃原因</summary>
         <div id="researchBreakdown"></div>
@@ -125,7 +138,7 @@
         </select>
         <select id="researchKind" aria-label="筛选触发来源">
           <option value="">全部来源</option><option value="market">行情</option><option value="news">新闻</option>
-          <option value="mixed">多来源</option><option value="manual">手动</option>
+          <option value="watch">AI 观察</option><option value="mixed">多来源</option><option value="manual">手动</option>
         </select>
         <div class="tools lookup">
           <input type="search" id="researchSymbol" aria-label="含交易所的证券代码" placeholder="如 600000.SH、AAPL.US" maxlength="30" autocapitalize="characters">
@@ -164,13 +177,15 @@ window.portfolioResearch=(()=>{
   const fields={enabled:$('#researchEnabled'),limit:$('#researchLimit'),reserve:$('#researchReserve'),screen:$('#researchScreen'),screenLimit:$('#researchScreenLimit')};
   const table=$('#researchTable'),body=table.querySelector('tbody'),article=$('#researchArticle');
   const statuses={queued:'排队中',running:'研究中',done:'已完成',failed:'失败',dropped:'已放弃',screening:'筛选中'};
-  const kinds={market:'行情',news:'新闻',mixed:'多来源',manual:'手动'};
+  const kinds={market:'行情',news:'新闻',mixed:'多来源',manual:'手动',watch:'AI 观察'};
   const conclusions={skip:'暂不跟进',watch:'继续关注',review:'需要复核'};
   const clock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',
     hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
   const stamp=t=>t?clock.format(t*1000):'—';
   const pending=item=>['queued','running','screening'].includes(item.status);
-  let timer,request,writing,data,detail,base,conflict,scope='',id=0,offset=0;
+  const recordsTab=$('#researchRecordsTab'),watchTab=$('#researchWatchTab'),watchView=$('#researchWatch');
+  const watch=window.createResearchWatch({load,selectDetail,selectScope,stamp,metricGrid});
+  let timer,request,writing,data,detail,base,conflict,scope='',id=0,offset=0,observing=false;
 
   function inputs(){
     return Object.fromEntries(Object.entries(fields).map(([key,input])=>
@@ -184,6 +199,8 @@ window.portfolioResearch=(()=>{
     notice.classList.toggle('warning',bad);
   }
   function controls(){
+    recordsTab.disabled=watchTab.disabled=!!writing;
+    watch.controls(!!writing);
     for(const input of Object.values(fields))input.disabled=!!writing;
     save.disabled=!!writing||!edited()||conflict;
     reset.hidden=!conflict;
@@ -228,18 +245,20 @@ window.portfolioResearch=(()=>{
     row.append(el('strong',label),...parts.map(text=>el('span',text)));
     return row;
   }
-  function metrics(){
-    const {stats:s,settings:c}=data;
-    $('#researchDate').textContent=stamp(data.now).slice(0,10)+' · 北京时间';
-    $('#researchQueue').textContent='当前排队 '+s.queued+' · 研究中 '+s.running;
-    const categories=[['Codex 已调用',s.calls,c.limit],['已完成',s.success],['失败',s.failed],
-      ['放弃',s.dropped],['合并',s.merged],['DeepSeek 筛选',s.screenCalls,c.screenLimit]];
-    $('#researchMetrics').replaceChildren(...categories.map(([title,count,limit])=>{
+  function metricGrid(grid,categories){
+    grid.replaceChildren(...categories.map(([title,count,limit])=>{
       const group=el('div',''),value=el('dd',count);
       if(limit)value.append(el('small',' / '+limit));
       group.append(el('dt',title),value);
       return group;
     }));
+  }
+  function metrics(){
+    const {stats:s,settings:c}=data;
+    $('#researchDate').textContent=stamp(data.now).slice(0,10)+' · 北京时间';
+    $('#researchQueue').textContent='当前排队 '+s.queued+' · 研究中 '+s.running;
+    metricGrid($('#researchMetrics'),[['Codex 已调用',s.calls,c.limit],['已完成',s.success],['失败',s.failed],
+      ['放弃',s.dropped],['合并',s.merged],['DeepSeek 筛选',s.screenCalls,c.screenLimit]]);
     $('#researchBreakdown').replaceChildren(
       statsLine('Codex 调用','普通 '+s.normalCalls,'紧急 '+s.urgentCalls,'普通剩余 '+s.normalRemaining,'总剩余 '+s.remaining),
       statsLine('收到线索','行情 '+s.signals,'新闻 '+s.news),
@@ -319,6 +338,12 @@ window.portfolioResearch=(()=>{
       section('研究分析',report.analysis);
       section('风险与反证',report.risks);
       section('后续关注',report.followUp);
+      if(detail.outcomes?.length){
+        const changes=el('ul',''),open=el('button','查看 AI 观察名单 ›');
+        changes.append(...detail.outcomes.map(row=>el('li',row.symbol+' · '+row.message)));
+        open.onclick=()=>selectTab(true);
+        lines.push(el('h4','AI 观察'),changes,open);
+      }
       if(report.sources?.length){
         const links=el('ul','');
         links.append(...report.sources.map(sourceLink));
@@ -348,7 +373,7 @@ window.portfolioResearch=(()=>{
   function schedule(){
     clearTimeout(timer);
     if(panel.hidden||document.hidden||id&&detail&&!pending(detail.item))return;
-    const active=id||data?.stats.running||data?.stats.queued||data?.items.some(pending);
+    const active=id||!observing&&(data?.stats.running||data?.stats.queued||data?.items.some(pending));
     timer=setTimeout(()=>load(),active?5000:30000);
   }
   async function load(post=null,reload=false){
@@ -360,13 +385,13 @@ window.portfolioResearch=(()=>{
     error.textContent='';
     if(writing==='settings')notify('正在保存…');
     if(writing==='run')feedback.textContent='正在提交研究任务…';
-    if(!data||id&&!detail)state.textContent='正在读取…';
+    if(id&&!detail||(observing?watchView.hidden:!data))state.textContent='正在读取…';
     controls();
     const params=new URLSearchParams();
     if(scope)params.set('symbol',scope);
     if(filter.value)params.set('status',filter.value);
     if(kind.value)params.set('kind',kind.value);
-    const path=id?'research?id='+id:params.toString()?'research?'+params:'research';
+    const path=id?'research?id='+id:observing?'research?watch=1':params.toString()?'research?'+params:'research';
     let next=0,saved=false;
     try{
       let response=await api(post?'research':path,post?JSON.stringify(post):null,control.signal);
@@ -376,6 +401,12 @@ window.portfolioResearch=(()=>{
         detail=response;
         state.textContent='任务 #'+id+' · '+statuses[detail.item.status];
         showDetail();
+        return;
+      }
+      if(observing){
+        state.textContent=watch.render(response,post,reload);
+        error.textContent=response.error||'';
+        watchView.hidden=false;
         return;
       }
       if(writing==='settings'&&path!=='research'){
@@ -405,19 +436,21 @@ window.portfolioResearch=(()=>{
       metrics();
     }catch(err){
       if(control!==request)return;
-      if(writing==='settings'){
+      if(observing&&!id&&writing){
+        watch.failure(err,writing);
+      }else if(writing==='settings'){
         conflict=saved||err.status===409;
         notify(saved?'设置已保存，读取记录失败，请重载。':conflict?'设置已变更，请重载后再修改。':'未收到保存结果，请刷新核对。',true);
       }else if(writing==='run'){
         feedback.textContent=[400,409,422,429].includes(err.status)?err.message:'未收到提交结果，请刷新核对任务记录后再试。';
       }else{
-        if(!data||id&&!detail)state.textContent='';
+        if(id&&!detail||(observing?watchView.hidden:!data))state.textContent='';
         error.textContent=err.status===400?err.message:'读取失败，请刷新重试。';
       }
     }finally{
       if(control===request){
         request=writing=null;
-        if(!id)tasks();
+        if(!id&&!observing)tasks();
         controls();
         if(next)selectDetail(next);
         else schedule();
@@ -432,13 +465,27 @@ window.portfolioResearch=(()=>{
     id=next;
     article.replaceChildren();
     $('#researchSame').disabled=$('#researchChart').disabled=true;
-    listView.hidden=!!id||!data;
+    recordsTab.setAttribute('aria-pressed',String(!observing||!!id));
+    watchTab.setAttribute('aria-pressed',String(observing&&!id));
+    $('#researchBack').textContent=observing?'‹ 返回 AI 观察':'‹ 返回研究记录';
+    listView.hidden=!!id||!data||observing;
+    watchView.hidden=!!id||!observing||!watch.loaded();
     detailView.hidden=!id;
     panel.scrollTop=id?0:offset;
     load();
   }
+  function selectTab(next){
+    if(writing||(!id&&observing===next))return;
+    observing=next;
+    offset=0;
+    selectDetail(0);
+  }
+  recordsTab.onclick=()=>selectTab(false);
+  watchTab.onclick=()=>selectTab(true);
   function selectScope(code){
     if(writing)return;
+    if(observing)filter.value=kind.value='';
+    observing=false;
     scope=symbol.value=code;
     feedback.textContent='';
     offset=0;
@@ -474,6 +521,8 @@ window.portfolioResearch=(()=>{
     clearTimeout(timer);
     request?.abort();
     request=writing=base=data=detail=null;
+    watch.reset();
+    watchView.hidden=true;
     conflict=false;
     $('#researchCounts').open=false;
     body.replaceChildren();
@@ -493,6 +542,7 @@ window.portfolioResearch=(()=>{
     panel.hidden=false;
     document.body.classList.add('analyzing');
     trigger.setAttribute('aria-expanded','true');
+    observing=false;
     scope=symbol.value=code;
     filter.value=kind.value=feedback.textContent='';
     offset=panel.scrollTop=0;
@@ -506,7 +556,8 @@ window.portfolioResearch=(()=>{
     else if(!panel.hidden&&!request)load();
   });
   document.addEventListener('keydown',e=>{
-    if(e.key==='Escape'&&!panel.hidden&&!dialog.open&&!list.matches(':popover-open')&&!(e.target===symbol&&symbol.value)){
+    if(e.key==='Escape'&&!panel.hidden&&!dialog.open&&!list.matches(':popover-open')&&
+        !(e.target.type==='search'&&e.target.value)){
       if(id)selectDetail(0);
       else close();
     }

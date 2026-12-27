@@ -62,9 +62,14 @@ def transaction(write=False):
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] < 2:
-            db.executescript("BEGIN IMMEDIATE;" + SCHEMA)
+        if db.execute("PRAGMA user_version").fetchone()[0] < 3:
+            import research_watch
+            import research_watch_news
+            db.executescript("BEGIN IMMEDIATE;" + SCHEMA + research_watch.SCHEMA
+                             + research_watch_news.SCHEMA + "PRAGMA user_version=3;")
             db.execute("INSERT OR IGNORE INTO control(id,settings) VALUES(1,?)", (json.dumps(DEFAULTS),))
+            db.execute("INSERT OR IGNORE INTO watch_control(id,settings) VALUES(1,?)",
+                       (json.dumps(research_watch.DEFAULTS),))
             db.commit()
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db
@@ -241,13 +246,15 @@ def snapshot(now=None, *, code="", identity=0, selected=0, status="", kind=""):
             report = json.loads(item.pop("report") or "null")
             leads = [{k:l[k] for k in ("kind","stamp","title","source","change","price","base","rule") if k in l}
                      for l in evidence(db,identity)]
-            return dict(item=item,report=report,leads=leads)
+            outcomes = [dict(r) for r in db.execute(
+                "SELECT symbol,message FROM watch_log WHERE source=? ORDER BY id", (identity,))]
+            return dict(item=item,report=report,leads=leads,outcomes=outcomes)
         state = config(db)
         settings = state["settings"]
         data = stats(db, settings, now)
         if status and status not in ("queued","screening","running","done","failed","dropped"):
             raise ValueError("不支持的任务状态。")
-        if kind and kind not in ("manual","news","market","mixed"):
+        if kind and kind not in ("manual","news","market","mixed","watch"):
             raise ValueError("不支持的触发来源。")
         filters = {k:v for k,v in (("symbol",symbol(code) if code else ""),("status",status),("kind",kind)) if v}
         where = " WHERE " + " AND ".join(k+"=?" for k in filters) if filters else ""

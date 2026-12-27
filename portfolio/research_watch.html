@@ -1,0 +1,274 @@
+<style>
+#researchWatch .rules { padding-block:9px; }
+#researchWatch .rules .controls { padding-top:2px; }
+#researchWatch .rules .help { line-height:1.6; }
+#researchWatch #watchCooldown { width:62px; }
+#researchWatch .selector { display:flex; gap:12px; }
+#researchWatch .selector button { color:var(--text-soft); padding-block:5px; }
+#researchWatch .selector [aria-pressed=true] { color:var(--text); font-weight:600; box-shadow:inset 0 -2px var(--accent); }
+#watchFind { width:146px; }
+#watchFeedback { overflow-wrap:anywhere; }
+#watchTable { margin-top:3px; }
+#researchWatch #watchTable th:nth-child(1) { width:17%; }
+#researchWatch #watchTable th:nth-child(2) { width:22%; }
+#researchWatch #watchTable th:nth-child(3) { width:auto; }
+#researchWatch #watchTable th:nth-child(4) { width:17%; }
+#researchWatch #watchTable th:last-child { width:84px; }
+#watchTable td { vertical-align:top; line-height:1.6; }
+#watchTable td button { text-align:left; }
+#watchTable .watchLinks { display:flex; gap:1px 10px; flex-wrap:wrap; }
+#researchWatch #watchTable .watchLinks button { padding:0 0 3px; color:#ac4800; }
+#watchTable .event { margin-top:6px; border-left:2px solid var(--border); padding-left:7px; }
+#watchTable .event time { color:var(--text-soft); font-size:11px; }
+#watchTable .check { margin-bottom:3px; }
+#watchTable .confirm { background:#fff8f2; }
+#watchTable .confirm button { margin-left:14px; }
+#watchEmpty:not(:empty) { padding:35px 12px; text-align:center; color:var(--text-soft); }
+@media(max-width:680px) {
+  #researchWatch #watchTable tr { grid-template-columns:minmax(0,1fr) minmax(90px,auto) 72px; gap:5px 10px; }
+  #researchWatch #watchTable td:nth-child(2),#researchWatch #watchTable td:nth-child(3),
+  #researchWatch #watchTable .confirm td { grid-column:1/-1; text-align:left; }
+  #researchWatch #watchTable td:nth-child(4) { grid-area:1/2; max-width:33vw; }
+  #researchWatch #watchTable td:last-child:not([colspan]) { grid-area:1/3; }
+  #researchWatch #watchTable td:nth-child(2):before { content:"观察原因　"; color:var(--text-soft); }
+  #researchWatch #watchTable .check:before { content:"复核条件　"; color:var(--text-soft); }
+  #watchTable .watchLinks { justify-content:flex-end; }
+  #watchFind { width:118px; }
+}
+</style>
+<div class="barline">
+  <h2>今日统计</h2><small id="watchDate"></small>
+  <span class="tools" id="watchBudget"></span>
+</div>
+<dl class="metrics" id="watchMetrics"></dl>
+<div class="controls">
+  <label><input id="watchEnabled" role="switch" type="checkbox">AI 观察</label>
+  <label><input id="watchImmediate" role="switch" type="checkbox">允许立即研究关联股</label>
+  <label><input id="watchNews" role="switch" type="checkbox">AI 事件追踪</label>
+  <label>DeepSeek 每日上限 <input id="watchNewsLimit" aria-label="AI 事件追踪每日上限" type="number" min="1" max="200" required></label>
+  <button class="btn action" id="watchSave" disabled>保存设置</button>
+  <button class="btn" id="watchReset" hidden>重载设置</button>
+  <small id="watchNotice" role="status"></small>
+</div>
+<details class="rules" id="watchRules">
+  <summary>观察规则</summary>
+  <div class="controls">
+    <label>名单上限 <input id="watchCapacity" type="number" min="1" max="100" required>只</label>
+    <label>每份报告关联股上限 <input id="watchRelated" type="number" min="0" max="2" required>只</label>
+    <label>默认观察 <input id="watchDays" type="number" min="1" max="60" required>交易日</label>
+    <label>最长观察 <input id="watchMaxDays" type="number" min="1" max="60" required>交易日</label>
+    <label>同股复核冷却 <input id="watchCooldown" type="number" min="1" max="1440" required>分钟</label>
+    <label>移除保护期 <input id="watchBlockDays" type="number" min="1" max="365" required>天</label>
+  </div>
+  <p class="help">保存后生效。触发复核按入队次数统计。复核和关联股研究在启动时占用 Codex 普通额度。AI 事件追踪通过 DeepSeek 筛选新报道，与个人事件分开管理。</p>
+  <p class="help">名单上限包含已暂停的证券，暂停期间继续计时。交易日按当地工作日估算，节假日可能有偏差。所有时间按北京时间显示。</p>
+</details>
+<div class="barline">
+  <h2>观察名单</h2>
+  <div class="selector" role="group" aria-label="查看观察名单">
+    <button id="watchCurrent" aria-pressed="true">跟踪中</button>
+    <button id="watchHistory" aria-pressed="false">已退出</button>
+  </div>
+  <div class="tools"><input id="watchFind" type="search" placeholder="证券名称或代码" aria-label="筛选观察证券" maxlength="50"></div>
+</div>
+<p class="help" id="watchScope"></p>
+<div id="watchFeedback" role="status"></div>
+<table id="watchTable" aria-label="AI 观察名单" hidden>
+  <thead><tr><th>证券 / 代码</th><th>观察原因 / 来源</th><th>复核条件 / 事件进展</th><th>状态 / 到期时间</th><th>操作</th></tr></thead>
+  <tbody></tbody>
+</table>
+<div id="watchEmpty" role="status"></div>
+<p class="help">点击证券可查同股研究记录。观察名单由 Codex 根据新报告维护，独立于持仓和自选。最多显示 200 条，优先显示跟踪中的证券。</p>
+<script>
+window.createResearchWatch=({load,selectDetail,selectScope,stamp,metricGrid})=>{
+  const fields={enabled:$('#watchEnabled'),immediate:$('#watchImmediate'),news:$('#watchNews'),newsLimit:$('#watchNewsLimit'),
+    capacity:$('#watchCapacity'),related:$('#watchRelated'),days:$('#watchDays'),maxDays:$('#watchMaxDays'),
+    cooldown:$('#watchCooldown'),blockDays:$('#watchBlockDays')};
+  const current=$('#watchCurrent'),history=$('#watchHistory'),search=$('#watchFind'),rules=$('#watchRules');
+  const save=$('#watchSave'),reload=$('#watchReset'),notice=$('#watchNotice'),feedback=$('#watchFeedback');
+  const table=$('#watchTable'),body=table.querySelector('tbody');
+  const markets={CN:'A 股',HK:'港股',US:'美股'};
+  const states={active:'观察中',paused:'已暂停',stopped:'主动结束',expired:'已到期',removed:'已移除'};
+  let data,base,conflict=false,busy=false,past=false,removal;
+  function values(){
+    return Object.fromEntries(Object.entries(fields).map(([k,f])=>[k,f.type==='checkbox'?f.checked:f.valueAsNumber]));
+  }
+  function edited(){
+    return base&&Object.entries(values()).some(([k,v])=>v!==base.settings[k]);
+  }
+  function notify(text,bad=false){
+    notice.textContent=text;
+    notice.classList.toggle('warning',bad);
+  }
+  function controls(writing){
+    busy=writing;
+    for(const field of Object.values(fields))field.disabled=busy;
+    save.disabled=busy||!edited()||conflict;
+    reload.hidden=!conflict;
+    reload.disabled=busy;
+    for(const button of body.querySelectorAll('button'))button.disabled=busy;
+  }
+  for(const input of Object.values(fields)){
+    input.oninput=()=>{
+      if(!conflict)notify(edited()?'尚未保存':'');
+      controls(busy);
+    };
+  }
+  save.onclick=()=>{
+    const settings=values();
+    const invalid=Object.values(fields).find(field=>!field.checkValidity());
+    if(invalid||settings.days>settings.maxDays){
+      const target=invalid||fields.days;
+      if(rules.contains(target))rules.open=true;
+      notify(invalid?invalid.parentElement.firstChild.textContent.trim()+'须为 '+invalid.min+' 至 '+invalid.max+' 的整数。':
+        '默认观察天数不能超过最长观察天数。',true);
+      target.focus();
+      return;
+    }
+    notify('正在保存…');
+    load({op:'watchSettings',revision:base.revision,settings});
+  };
+  reload.onclick=()=>load(null,true);
+  function action(row,op){
+    if(busy)return;
+    removal=null;
+    feedback.textContent='正在更新…';
+    load({op:'watchAction',id:row.id,version:row.version,action:op});
+  }
+  function button(text,handler,context=''){
+    const node=el('button',text);
+    node.disabled=busy;
+    node.onclick=handler;
+    if(context)node.setAttribute('aria-label',text+' '+context);
+    return node;
+  }
+  function status(row){
+    if(row.status!=='active')return states[row.status];
+    if(!data.markets.includes(row.market))return markets[row.market]+'已关闭';
+    if(!data.researchEnabled||!data.settings.enabled)return '观察已关闭';
+    return states.active;
+  }
+  function itemRow(item){
+    const {symbol,name,sourceId,sourceSymbol,lastJob,latestNews}=item;
+    const row=el('tr',''),stock=el('td',''),reason=el('td',item.reason),conditions=el('td','');
+    stock.append(button(name||symbol,()=>selectScope(symbol),symbol));
+    if(name&&name!==symbol)stock.append(el('small',symbol));
+    stock.append(el('small',stamp(item.created).slice(5,16)+' 加入'));
+    if(sourceId){
+      const source=el('small','');
+      const related=sourceSymbol&&sourceSymbol!==symbol?sourceSymbol+' · ':'';
+      source.append(button(related+'来源报告 ›',()=>selectDetail(sourceId),symbol));
+      reason.append(source);
+    }
+    for(const condition of item.conditions){
+      const rule=el('div',condition.label);
+      rule.className='check';
+      if(condition.keywords?.length)rule.append(el('small','关键词 · '+condition.keywords.join('、')));
+      conditions.append(rule);
+    }
+    if(latestNews){
+      const event=el('div','');
+      event.className='event';
+      event.append(el('time',stamp(latestNews.stamp).slice(5,16)+'  '),latestNews.title,el('small',latestNews.reason));
+      conditions.append(event);
+    }
+    if(!conditions.childElementCount)conditions.textContent='—';
+    const state=el('td',status(item));
+    const ongoing=['active','paused'].includes(item.status);
+    const at=stamp(ongoing?item.until:item.updated);
+    const end=el('small',at.slice(5,16)+(ongoing?' 到期':' 退出'));
+    end.title=at+' 北京时间';
+    state.append(end);
+    if(item.lastTrigger)state.append(el('small',stamp(item.lastTrigger).slice(5,16)+' 触发'));
+    if(item.blockUntil>data.now)state.append(el('small',stamp(item.blockUntil).slice(0,10)+' 前不再加入'));
+    if(item.message)state.append(el('small',item.message));
+    const actions=el('td',''),links=el('div','');
+    links.className='watchLinks';
+    if(ongoing){
+      const paused=item.status==='paused';
+      links.append(button(paused?'恢复':'暂停',()=>action(item,paused?'resume':'pause'),symbol),
+        button('移除',()=>{removal=item;rows()},symbol));
+    }
+    if(lastJob)links.append(button('复核记录 ›',()=>selectDetail(lastJob),symbol));
+    actions.append(links);
+    row.append(stock,reason,conditions,state,actions);
+    return row;
+  }
+  function confirmRemove(item){
+    const row=el('tr',''),notice=el('td','移除 '+item.symbol+' 后，'+data.settings.blockDays+' 天内不会自动加回。');
+    row.className='confirm';
+    notice.colSpan=5;
+    notice.append(button('取消',()=>{removal=null;rows()}),button('确认移除',()=>action(item,'remove')));
+    row.append(notice);
+    return row;
+  }
+  function rows(){
+    if(!data)return;
+    current.setAttribute('aria-pressed',String(!past));
+    history.setAttribute('aria-pressed',String(past));
+    const term=search.value.trim().toUpperCase();
+    const items=data.items.filter(row=>['active','paused'].includes(row.status)!==past&&
+      (!term||[row.name,row.symbol].join(' ').toUpperCase().includes(term)));
+    const nodes=[];
+    for(const item of items){
+      nodes.push(itemRow(item));
+      if(removal?.id===item.id&&removal.version===item.version&&!past)nodes.push(confirmRemove(item));
+    }
+    body.replaceChildren(...nodes);
+    table.hidden=!items.length;
+    $('#watchEmpty').textContent=items.length?'':term?'没有符合筛选条件的证券。':past?'还没有退出记录。':
+      !data.researchEnabled?'请在「研究记录」开启自动研究并保存。':!data.settings.enabled?'开启 AI 观察并保存后可自动跟踪。':
+      !data.markets.length?'请在「盯盘」中选择需要观察的市场并保存。':
+      '暂无观察标的。研究报告提出可验证的跟进条件后，名单会自动更新。';
+  }
+  current.onclick=()=>{past=false;removal=null;rows()};
+  history.onclick=()=>{past=true;removal=null;rows()};
+  search.oninput=()=>{removal=null;rows()};
+  function render(response,post,force){
+    data=response;
+    const {stats:s,settings:c}=data;
+    if(force||post?.op==='watchSettings'||(!edited()&&!conflict)){
+      base={revision:data.revision,settings:c};
+      for(const [key,input] of Object.entries(fields)){
+        if(input.type==='checkbox')input.checked=c[key];
+        else input.value=c[key];
+      }
+      conflict=false;
+      notify(post?.op==='watchSettings'?'设置已保存':'');
+    }else if(base.revision!==data.revision){
+      conflict=true;
+      notify('设置已在其他页面更新，请重载。',true);
+    }
+    if(post?.op==='watchAction'){
+      feedback.textContent={pause:'观察已暂停。',resume:'观察已恢复。',remove:'已移除，记录保留在「已退出」。'}[post.action];
+    }else feedback.textContent='';
+    $('#watchDate').textContent=stamp(data.now).slice(0,10)+' · 北京时间';
+    $('#watchBudget').textContent='Codex 普通额度剩余 '+s.normalRemaining+' 次';
+    metricGrid($('#watchMetrics'),[['当前名单',s.active,c.capacity],['新增',s.added],['触发复核',s.triggered],
+      ['主动结束',s.stopped],['到期退出',s.expired],['DeepSeek 追踪',s.newsCalls,c.newsLimit]]);
+    rules.querySelector('summary').textContent='观察规则 · 每份报告最多新增 '+c.related+' 只关联股 · 同股冷却 '+c.cooldown+' 分钟';
+    const closed=Object.keys(markets).filter(m=>!data.markets.includes(m)).map(m=>markets[m]);
+    $('#watchScope').textContent=[!data.researchEnabled&&'自动研究已关闭',!c.enabled&&'AI 观察已关闭',
+      closed.length&&closed.join('、')+'已关闭',!data.monitorEnabled&&'行情条件已暂停',!c.news&&'AI 事件追踪已关闭',
+      '今日手动移除 '+s.removed+' 只'].filter(Boolean).join(' · ');
+    rows();
+    const enabled=data.researchEnabled&&c.enabled&&data.markets.length;
+    return (enabled?'已开启':'已暂停')+' · '+stamp(data.now).slice(11)+' 更新';
+  }
+  function failure(err,op){
+    const stale=err.status===409;
+    const message=stale?'记录已变更，请刷新后再操作。':err.status===400?err.message:'未收到结果，请刷新核对。';
+    if(op==='watchSettings'){
+      conflict=stale;
+      notify(stale?'设置已变更，请重载后再修改。':message,true);
+    }else feedback.textContent=message;
+  }
+  function reset(){
+    base=data=removal=null;
+    past=conflict=rules.open=false;
+    search.value=feedback.textContent='';
+    body.replaceChildren();
+  }
+  return {render,controls,reset,failure,loaded:()=>!!data};
+};
+</script>

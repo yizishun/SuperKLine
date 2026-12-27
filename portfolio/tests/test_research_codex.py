@@ -9,7 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+BASE = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(BASE), str(BASE.parent)]
 import research_codex as runner
 
 SYMBOL = "600000.XSHG"
@@ -22,6 +23,11 @@ REPORT = dict(summary="测试摘要", conclusion="watch", analysis="尚无法确
               followUp="检查公告", sources=[dict(title="示例公告", url="https://example.org/notice")])
 TOOL = dict(type="mcp_tool_call", tool="candles", server="superkline", arguments={"symbol": SYMBOL},
             status="completed", error=None)
+LIMITS = dict(markets=["CN"], related=2, days=7, maxDays=30, news=True, immediate=True)
+LATER = dict(kind="time", value=3, upper=0, text="", keywords=[])
+NEWS = dict(kind="news", value=0, upper=0, text="新项目完成验收", keywords=["项目 验收"])
+PLAN = dict(symbol=SYMBOL, name="示例证券", reason="等待项目进展", action="watch", days=0, conditions=[LATER, NEWS])
+PEER = dict(PLAN, symbol="000001.XSHE", name="关联示例", action="research")
 
 
 def events(*items):
@@ -74,6 +80,83 @@ class Runner(unittest.TestCase):
         with self.assertRaises(runner.ResearchError):
             runner._prompt(dict(TASK, symbol=SYMBOL + ";echo X"))
 
+    def test_prompt_carries_public_watch_context_and_strips_local_metadata(self):
+        observation = dict(PLAN, conditions=[dict(NEWS, label="PRIVATE_LABEL")], note="PRIVATE_NOTE",
+                           sourceSymbol=PEER["symbol"], until=12345, name="PRIVATE_NAME")
+        limits = dict(LIMITS, markets=["CN", "PRIVATE_CODE"], account="PRIVATE_ACCOUNT")
+        lead = dict(kind="watch", stamp=100, title="项目通过验收", source="PRIVATE_SOURCE", watchId="PRIVATE_ID")
+        text = runner._prompt(dict(TASK, leads=[lead], observation=observation, watchLimits=limits)).decode()
+        self.assertNotIn("PRIVATE", text)
+        payload = json.loads(text[len(runner._INSTRUCTION):])
+        self.assertEqual(payload["watchLimits"], LIMITS)
+        self.assertEqual(payload["leads"], [dict(stamp=100, trigger=lead["title"])])
+        self.assertEqual(payload["observation"], dict(symbol=SYMBOL, conditions=[NEWS], reason=PLAN["reason"],
+                                                      sourceSymbol=PEER["symbol"], until=12345))
+
+    def test_plan_conditions_and_bounds(self):
+        for kind, value, upper in (("price_above", 10, 0), ("price_below", 9, 0), ("price_range", 9, 11),
+                                   ("rise", 3, 0), ("fall", 2.1, 0), ("volume", 2, 0), ("time", 3, 0)):
+            plan = dict(PLAN, conditions=[dict(LATER, kind=kind, value=value, upper=upper)])
+            self.assertEqual(runner.validate_plan(plan), plan)
+        risk = dict(PLAN, conditions=[dict(NEWS, kind="risk", keywords=["项目  终止"])])
+        self.assertEqual(runner.validate_plan(risk)["conditions"][0]["keywords"], ["项目 终止"])
+        invalid = [None, dict(LATER, kind="unknown"), dict(LATER, value=0), dict(LATER, value=2.5),
+                   dict(LATER, kind="price_range", upper=2), dict(LATER, kind="volume", value=True),
+                   dict(LATER, kind="fall", value=-5), dict(LATER, kind="rise", value=float("inf")),
+                   dict(LATER, kind="rise", upper=float("nan")), dict(NEWS, text=""), dict(NEWS, keywords=[]),
+                   dict(NEWS, keywords=["https://example.com"]), dict(NEWS, keywords=["123456789"]),
+                   dict(NEWS, keywords=["一二", "二三", "三四", "四五"]), dict(NEWS, surprise=True)]
+        for condition in invalid:
+            with self.subTest(condition=condition), self.assertRaises(runner.ResearchError):
+                runner.validate_plan(dict(PLAN, conditions=[condition]))
+        for changes in (dict(symbol="bad"), dict(days=True), dict(days=2), dict(days=61), dict(action="buy"),
+                        dict(reason=""), dict(conditions=[]), dict(conditions=[LATER]*5), dict(extra="value")):
+            with self.subTest(changes=changes), self.assertRaises(runner.ResearchError):
+                runner.validate_plan(dict(PLAN, **changes))
+
+    def test_optional_plans_do_not_break_old_or_otherwise_valid_reports(self):
+        path = self.tmp / "result.json"
+        path.write_text(json.dumps(REPORT))
+        self.assertEqual(runner._report(path), REPORT)
+        for plans in [None, "unexpected", [None, PLAN], [dict(PLAN, action="trade"), PLAN]]:
+            path.write_text(json.dumps(dict(REPORT, plans=plans)))
+            report = runner._report(path, dict(TASK, watchLimits=LIMITS))
+            self.assertEqual(report["summary"], REPORT["summary"])
+            self.assertIn("已忽略", report["risks"])
+            self.assertEqual(report["plans"], [PLAN] if isinstance(plans, list) else [])
+
+    def test_market_opt_in_depth_and_news_constraints(self):
+        def plans(rows, **kwargs):
+            return runner._plans(rows, dict(TASK, watchLimits=dict(LIMITS, **kwargs)), {PEER["symbol"], "ABC.US"})
+        stop = dict(PLAN, action="stop", conditions=[])
+        self.assertEqual(plans([stop, PEER]), [stop, PEER])
+        self.assertEqual(plans([PLAN, PEER, PEER]), [PLAN, PEER])
+        self.assertEqual(plans([PLAN, PEER], related=0), [PLAN])
+        self.assertEqual(plans([PLAN, PEER], immediate=False), [PLAN])
+        self.assertEqual(plans([PLAN], news=False), [])
+        self.assertEqual(plans([PLAN], markets=[]), [])
+        self.assertEqual(plans([dict(PEER, symbol="ABC.US")]), [])
+        self.assertEqual(plans([dict(PLAN, action="research"), dict(stop, symbol=PEER["symbol"])]), [])
+        self.assertEqual(plans([dict(PLAN, days=31), dict(PLAN, conditions=[dict(LATER, value=10)])]), [])
+        self.assertEqual(runner._plans([PLAN, PEER], TASK, {PEER["symbol"]}), [])
+
+    def test_related_plans_require_matching_successful_quote_receipt(self):
+        task = dict(TASK, watchLimits=LIMITS)
+        alias = "000001.SZ"
+        detail = dict(ok=True, symbol=PEER["symbol"])
+        lookup = dict(TOOL, tool="quote_book", arguments=dict(symbol=alias))
+        for response, expected in (
+                ({"structured_content": detail}, [PEER]),
+                ({"structuredContent": detail}, [PEER]),
+                ({"content": [dict(type="text", text=json.dumps(detail))]}, [PEER]),
+                ({"structuredContent": dict(detail, ok=False)}, []),
+                ({"structuredContent": dict(detail, symbol=SYMBOL)}, []),
+                ({"structuredContent": detail, "isError": True}, []),
+                ({}, [])):
+            verified = set()
+            runner._statistics(events(TOOL, dict(lookup, result=response)), SYMBOL, verified)
+            self.assertEqual(runner._plans([PEER], task, verified), expected)
+
     def test_result_validation(self):
         path = self.tmp / "result.json"
         for body in [dict(REPORT, summary=""), dict(REPORT, unknown="something"),
@@ -96,12 +179,27 @@ class Runner(unittest.TestCase):
         stats = runner._statistics(events(TOOL, dict(TOOL, tool="news"), dict(type="web_search")), SYMBOL)
         self.assertEqual(stats, dict(mcpCalls=2, webSearches=1, inputTokens=46, cachedInputTokens=23, outputTokens=19))
 
-    def launch(self, code):
+    def launch(self, code, task=TASK):
         def mock(directory, model, env):
             self.cwd = directory
             return [sys.executable, "-I", "-c", code]
         with patch.object(runner, "_command", side_effect=mock):
-            return runner.run(TASK, stop=self.stop, on_started=self.started)
+            return runner.run(task, stop=self.stop, on_started=self.started)
+
+    def test_process_admits_only_verified_peer_plan_with_no_additional_calls(self):
+        other = dict(PEER, symbol="000002.XSHE")
+        report = dict(REPORT, plans=[PLAN, PEER, other])
+        lookup = dict(TOOL, arguments=dict(symbol=PEER["symbol"]),
+                      result=dict(structured_content=dict(ok=True, symbol=PEER["symbol"])))
+        log = events(TOOL, lookup, {"type":"web_search"})
+        data = self.launch("import sys, pathlib\n"
+                           "assert b'watchLimits' in sys.stdin.buffer.read()\n"
+                           f"pathlib.Path('report.json').write_text({json.dumps(report)!r})\n"
+                           f"sys.stdout.buffer.write({log!r})", dict(TASK, watchLimits=LIMITS))
+        self.started.assert_called_once_with()
+        self.assertEqual(data["plans"], [PLAN, PEER])
+        self.assertEqual(data["mcpCalls"], 2)
+        self.assertIn("已忽略", data["risks"])
 
     def test_process_stdio_stats_and_ephemeral_cleanup(self):
         log = events(TOOL, {"type":"web_search"})

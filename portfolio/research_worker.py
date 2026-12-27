@@ -6,14 +6,17 @@ import time
 from contextlib import asynccontextmanager
 
 import research_codex as codex
+import research_conditions as conditions
 import research_leads as leads
 import research_store as store
+import research_watch as watch
+import research_watch_news as watch_news
 import scan_feeds
 import scan_priority
 import scan_store
 
 SCREEN_INTERVAL = 300
-_EVENTS = {k: threading.Event() for k in ("ingest", "screen", "codex")}
+_EVENTS = {k: threading.Event() for k in ("ingest", "screen", "codex", "watch", "watch_news")}
 _ERRORS = set()
 _CANCEL = threading.Event()
 
@@ -105,6 +108,7 @@ def ingest():
         if store.config(db)["revision"] != state["revision"]:
             return
         if state["last_clean"] < ts-86400:
+            watch.clean(db, ts)
             db.execute("DELETE FROM jobs WHERE (status='dropped' AND finished<?) OR "
                        "(status IN ('done','failed') AND finished<?)",(ts-7*86400,ts-180*86400))
             db.execute("DELETE FROM batches WHERE started<?",(ts-7*86400,))
@@ -230,6 +234,8 @@ def _refresh(item, ts):
     """Require a fresh, still material price signal. News can stand on its own."""
     if item["kind"] == "manual":
         return True
+    if item["kind"] == "watch":
+        return conditions.refresh(item, ts)
     if item["kind"] == "news":
         return leads.news_active(item, now=ts)
     with scan_store.transaction() as db:
@@ -306,7 +312,7 @@ def dispatch(stop):
         if not check or check["id"] != identity or original != store.evidence(db,identity):
             return False
         scope = scan_store.market_scope()
-        items = [e for e in items if e["expires"]>ts and _permitted(e,scope)]
+        items = [e for e in items if e["expires"]>ts and _permitted(e,scope) and watch.allowed(db,e,ts)]
         if not items:
             store.drop(db,ts,"触发条件已失效","id=?",(identity,))
             return True
@@ -326,6 +332,7 @@ def dispatch(stop):
             WHERE symbol=? AND status='done' ORDER BY finished DESC LIMIT 3""",(row["symbol"],))]
         task = dict(symbol=row["symbol"],name=row["name"],market=row["market"],reason=row["reason"],
                     leads=items,history=history)
+        guard = watch.prepare(db, task, ts)
         _CANCEL.clear()
 
     def started():
@@ -354,11 +361,23 @@ def dispatch(stop):
             db.execute("""UPDATE jobs SET status='done',message=?,finished=?,summary=?,conclusion=?,report=?
                           WHERE id=?""", (message,finished,report["summary"],report["conclusion"],
                                           json.dumps(report,ensure_ascii=False),identity))
+            if not message and not stop.is_set() and not _CANCEL.is_set():
+                db.execute("SAVEPOINT follow_up")
+                try:
+                    watch.apply(db, task, identity, report, finished, guard)
+                except Exception:
+                    db.execute("ROLLBACK TO follow_up")
+                    db.execute("UPDATE jobs SET message='已保存报告，观察条件未能应用' WHERE id=?", (identity,))
+                finally:
+                    db.execute("RELEASE follow_up")
         else:
             db.execute("UPDATE jobs SET status='failed',message=?,finished=? WHERE id=?",
                        (message,finished,identity))
             if store.config(db)["revision"] == revision:
                 db.execute("UPDATE control SET backoff=?", (finished+backoff,))
+    if report and report.get("plans"):
+        _EVENTS["watch"].set()
+        _EVENTS["watch_news"].set()
     return True
 
 
@@ -374,6 +393,15 @@ def _poll(name, stop):
             elif name == "ingest":
                 ingest()
                 delay = 10
+            elif name == "watch":
+                conditions.poll(stop)
+                delay = 30
+            elif name == "watch_news":
+                if not watch_news.run_due(stop):
+                    _ERRORS.add(name)
+                    event.wait(60)
+                    continue
+                delay = 60
             else:
                 screen()
                 delay = 15
@@ -386,7 +414,7 @@ def _poll(name, stop):
 
 def health():
     warnings = {"ingest":"接收线索","news":"读取新闻","priority":"读取重点名单","market":"读取行情",
-                "screen":"全市场筛选","codex":"调度 Codex"}
+                "screen":"全市场筛选","codex":"调度 Codex","watch":"复核观察条件","watch_news":"追踪观察新闻"}
     parts = [label for key,label in warnings.items() if key in _ERRORS]
     return "、".join(parts) + "暂时异常，正在重试。" if parts else ""
 
