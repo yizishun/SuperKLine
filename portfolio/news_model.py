@@ -51,6 +51,15 @@ def _credential():
     raise NewsModelError("configuration")
 
 
+def available():
+    """Check local configuration before reserving a background call."""
+    try:
+        _credential()
+    except NewsModelError:
+        return False
+    return True
+
+
 def _decode(body, key):
     if len(body) > _MAX_BYTES or key.encode() in body:
         raise NewsModelError("invalid")

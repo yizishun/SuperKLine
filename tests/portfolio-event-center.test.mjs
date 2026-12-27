@@ -13,6 +13,8 @@ const hk={id:'1'.repeat(32),symbol:'00001.HK',name:'示例港股',title:'新产�
 const us={...hk,id:'2'.repeat(32),symbol:'TEST.US',name:'Example <img>',title:'年报<script>',keywords:'年度业绩',
   updated:50,count:2,last:hk.last+60,latestTitle:'营收增长 <img src=x>'}
 const cn={...hk,id:'3'.repeat(32),symbol:'000001.XSHE',name:'',archived:true,count:0,last:null,latestTitle:''}
+const defaults={enabled:false,limit:20,used:0,status:'off',model:'测试模型',active:0,
+  lastRun:null,nextRun:null,running:false,unavailable:0}
 
 async function app(t){
   const dom=new JSDOM(html,{url:'https://example.invalid/'+'a'.repeat(32)+'/',pretendToBeVisual:true,runScripts:'outside-only'})
@@ -24,6 +26,7 @@ async function app(t){
   const response=data=>({ok:true,json:async()=>data})
   w.fetch=async(url,opts)=>{
     if(url.endsWith('/sources'))return response({auto:'自动'})
+    if(url.endsWith('/event-badges'))return response({ok:true,unread:0,pending:0})
     if(url.endsWith('/accounts'))return response([{id:'demo',enabled:true,name:'测试券商',items:[],as_of:null}])
     if(url.includes('/initial?')){
       initial.push(new URL(url,w.location.href).searchParams)
@@ -31,7 +34,8 @@ async function app(t){
     }
     if(url.includes('/book?'))return response({})
     return new Promise((resolve,reject)=>requests.push({url,opts,reject,
-      reply:(events=[hk,us,cn])=>resolve(response({structuredContent:{ok:true,events}}))}))
+      reply:(events=[hk,us,cn],tracking={})=>resolve(response({structuredContent:{ok:true,events,tracking:{...defaults,...tracking}}})),
+      fail:()=>resolve(response({structuredContent:{ok:false,error:'storage'}}))}))
   }
   w.eval([...w.document.scripts].map(el=>el.textContent).join('\n'))
   await setImmediate()
@@ -130,4 +134,145 @@ test('refresh retries local failures and shows guidance for empty lists',async t
   assert.match(find('#eventCenterStatus').textContent,/暂无已归档/)
   find('#eventsToggle').click()
   assert.equal(find('#eventCenter').hidden,true)
+})
+
+test('AI settings require explicit save and validate the daily limit before sending',async t=>{
+  const {find,requests}=await app(t)
+  requests[0].reply([{...hk,auto:true}],{active:1,used:3})
+  await setImmediate()
+  const enabled=find('#eventAIEnabled'),limit=find('#eventAILimit'),save=find('#eventAISave')
+  assert.equal(enabled.checked,false)
+  assert.equal(limit.value,'20')
+  assert.equal(save.disabled,true)
+  assert.match(find('#eventAIHelp').textContent,/关注问题.*全文.*测试模型.*个人敏感信息/)
+  assert.match(find('#eventAIUsage').textContent,/3 . 20 次/)
+  assert.match(find('#eventCenter tbody').textContent,/自动追踪已暂停/)
+  enabled.click()
+  assert.equal(save.disabled,false)
+  for(const value of ['0','-1','201','1.5','']){
+    limit.value=value
+    limit.oninput()
+    save.click()
+    assert.match(find('#eventAINotice').textContent,/1 至 200/)
+    assert.equal(requests.length,1)
+  }
+  limit.value='12'
+  limit.oninput()
+  save.click()
+  save.click()
+  assert.equal(requests.length,2)
+  assert.deepEqual(JSON.parse(requests[1].opts.body),{action:'news_events',arguments:{op:'settings',enabled:true,limit:12}})
+  assert.equal(enabled.disabled,true)
+  requests[1].reply([],{enabled:true,limit:12,used:3,status:'running',running:true,active:1})
+  await setImmediate()
+  assert.equal(enabled.disabled,false)
+  assert.equal(save.disabled,true)
+  assert.match(find('#eventAINotice').textContent,/已保存/)
+  assert.match(find('#eventAIUsage').textContent,/3 . 12 次/)
+  assert.match(find('#eventAIState').textContent,/检查中/)
+  assert.doesNotMatch(find('#eventCenter tbody').textContent,/已暂停/)
+  enabled.click()
+  save.click()
+  assert.equal(JSON.parse(requests[2].opts.body).arguments.enabled,false)
+  requests[2].reply([],{limit:12,active:1,used:3})
+  await setImmediate()
+  assert.match(find('#eventAIState').textContent,/关闭/)
+})
+
+test('refresh preserves unsaved settings, reports quota and safely handles failed saves',async t=>{
+  const {find,requests}=await app(t)
+  const live={enabled:true,used:20,status:'quota',active:1,lastRun:hk.last,nextRun:hk.last+600,unavailable:2}
+  requests[0].reply([hk],live)
+  await setImmediate()
+  assert.match(find('#eventAIState').textContent,/额度已用完/)
+  assert.match(find('#eventAITimes').textContent,/上次检查 \d.*下次检查 \d/)
+  assert.match(find('#eventAIMissing').textContent,/2 篇未获取全文/)
+  const limit=find('#eventAILimit'),save=find('#eventAISave')
+  limit.value='100'
+  limit.oninput()
+  find('#eventCenterRefresh').click()
+  requests[1].reply([hk],{...live,status:'source',used:10,model:'模型<img src=x>'})
+  await setImmediate()
+  assert.equal(limit.value,'100')
+  assert.equal(save.disabled,false)
+  assert.match(find('#eventAIState').textContent,/资讯源不可用/)
+  assert.equal(find('#eventAI img'),null)
+  assert.match(find('#eventAIUsage').textContent,/10 . 20 次/)
+  save.click()
+  requests[2].fail()
+  await setImmediate()
+  assert.equal(save.disabled,false)
+  assert.equal(limit.value,'100')
+  assert.match(find('#eventAINotice').textContent,/未保存/)
+  save.click()
+  requests[3].reject(new Error('private detail'))
+  await setImmediate()
+  assert.doesNotMatch(find('#eventAINotice').textContent,/private/)
+  assert.match(find('#eventAINotice').textContent,/核对/)
+  save.click()
+  find('#eventCenterClose').click()
+  find('#eventsToggle').click()
+  requests[5].reply([hk],{model:''})
+  await setImmediate()
+  requests[4].reply([hk],{...live,limit:100})
+  await setImmediate()
+  assert.equal(limit.value,'20')
+  assert.match(find('#eventAIState').textContent,/未配置模型/)
+  assert.equal(find('#eventAIEnabled').disabled,false)
+})
+
+test('unread and candidate filters are local, archived rows omit automation, counters open timelines',async t=>{
+  const {find,requests,initial}=await app(t)
+  requests[0].reply([{...hk,auto:true,unread:2,pending:0},{...us,auto:false,unread:0,pending:1},
+    {...cn,auto:true,unread:3,pending:4}],{enabled:true,active:1,status:'ok'})
+  await setImmediate()
+  const filter=find('#eventFilter')
+  filter.value='unread'
+  filter.onchange()
+  assert.equal(find('#eventCenter tbody').rows.length,1)
+  assert.match(find('#eventCenter .updates').textContent,/自动追踪.*2 未读/)
+  find('#eventArchived').click()
+  assert.equal(filter.hidden,true)
+  assert.equal(find('#eventCenter .updates'),null)
+  assert.equal(find('#eventCenter tbody').rows.length,1)
+  find('#eventTracking').click()
+  filter.value='pending'
+  filter.onchange()
+  assert.match(find('#eventCenter .updates').textContent,/手动追踪.*1 待确认/)
+  assert.equal(requests.length,1)
+  find('#eventCenter .updates button').click()
+  await setImmediate()
+  assert.equal(initial[0].get('event'),us.id)
+})
+
+test('while monitoring, a late background poll cannot replace a saved limit or resume a closed page',async t=>{
+  const {find,requests,w}=await app(t)
+  const ticks=new Map()
+  let serial=0
+  w.setTimeout=(fn,ms)=>{
+    const id=++serial
+    ticks.set(id,{fn,ms})
+    return id
+  }
+  w.clearTimeout=id=>ticks.delete(id)
+  requests[0].reply([hk],{enabled:true,running:true,active:1})
+  await setImmediate()
+  const [id,scheduled]=[...ticks].find(([,job])=>job.ms===10000)
+  ticks.delete(id)
+  scheduled.fn()
+  assert.equal(requests.length,2)
+  const limit=find('#eventAILimit')
+  limit.value='25'
+  limit.oninput()
+  find('#eventAISave').click()
+  assert.equal(requests[1].opts.signal.aborted,true)
+  requests[2].reply([],{enabled:true,limit:25,active:1,status:'idle'})
+  await setImmediate()
+  requests[1].reply([us],{enabled:true,limit:20,active:1})
+  await setImmediate()
+  assert.equal(limit.value,'25')
+  assert.equal(find('#eventCenter tbody button').textContent,hk.title)
+  assert.ok([...ticks.values()].some(job=>job.ms===30000))
+  find('#eventCenterClose').click()
+  assert.equal([...ticks.values()].some(job=>job.ms===30000),false)
 })

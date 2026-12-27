@@ -48,6 +48,7 @@ import news_analysis
 import news_auth
 import news_benchmark
 import news_events
+import news_event_worker
 import news_review
 import overview
 import performance
@@ -320,11 +321,18 @@ workbench_edit_status workbench_draw_many ack_render
 )
 
 
+async def event_badges(request):
+    data = await asyncio.to_thread(news_events.handle, dict(op="badges"))
+    return JSONResponse({key: data[key] for key in ("ok", "unread", "pending") if key in data})
+
+
 async def action(request):
     body = await request.json()
     name, args = body["action"], body["arguments"]
     if name == "news_events":
         data = await asyncio.to_thread(news_events.handle, args)
+        if data.get("ok") and args.get("op") in ("auto", "archive", "settings"):
+            news_event_worker.wake()
         return JSONResponse({"structuredContent": data})
     if name == "news_review":
         data = await asyncio.to_thread(news_review.review, args)
@@ -466,6 +474,7 @@ def application(host, root):
     page = (BASE / "panel.html").read_text().replace("<!-- portfolio-analysis -->", (BASE / "analysis.html").read_text(), 1)
     page = page.replace("<!-- event-center -->", (BASE / "event_center.html").read_text(), 1)
     app = Starlette(
+        lifespan=news_event_worker.lifespan,
         routes=[
             # The public shell contains no access path or portfolio data.
             Route("/", lambda req: HTMLResponse(page)),
@@ -480,6 +489,7 @@ def application(host, root):
             Route(root + "portfolio", lambda req: JSONResponse(snapshot())),
             Route(root + "sources", lambda req: JSONResponse(cn_quotes.SOURCES)),
             Route(root + "accounts", accounts),
+            Route(root + "event-badges", event_badges),
             Route(root + "initial", initial),
             Route(root + "book", order_book),
             Route(root + "analysis/{part}", analysis, methods=["GET", "POST"]),

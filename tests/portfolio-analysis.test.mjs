@@ -26,6 +26,7 @@ async function app(t,accounts=[account]){
   const response=data=>({ok:true,json:async()=>data})
   w.fetch=async(url,opts)=>{
     if(url.endsWith('/sources'))return response({auto:'自动'})
+    if(url.endsWith('/event-badges'))return response({ok:true,unread:0,pending:0})
     if(url.endsWith('/accounts'))return response(accounts)
     if(url.includes('/initial?'))return {ok:false,status:502,json:async()=>({error:'无图表'})}
     return new Promise(done=>requests.push({url,opts,resolve:data=>done(response(data))}))

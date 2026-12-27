@@ -27,6 +27,7 @@ test('portfolio book ignores old replies, retains only same-symbol snapshots and
   const response = data => ({ ok: true, json: async () => data })
   w.fetch = async (url, options) => {
     if (url.endsWith('/sources')) return response({ auto: '自动' })
+    if (url.endsWith('/event-badges')) return response({ ok:true, unread:0, pending:0 })
     if (url.endsWith('/accounts')) return response([{ id: 'demo', name: '测试', enabled: true, items: [] }])
     assert.match(url, /\/book\?symbol=/)
     return new Promise(resolve => requests.push({ resolve, signal: options.signal }))
@@ -85,6 +86,7 @@ test('foreign quotes follow chart selection, preserve mainland source, and use a
   const $ = selector => w.document.querySelector(selector)
   w.fetch = async url => {
     if (url.endsWith('/sources')) return response({ auto: '自动', tencent: '腾讯行情' })
+    if (url.endsWith('/event-badges')) return response({ ok:true, unread:0, pending:0 })
     if (url.endsWith('/accounts')) return response([{ id: 'demo', name: '测试', enabled: true, items: [] }])
     requests.push(url)
     const symbol = new URL(url, w.location.href).searchParams.get('symbol')

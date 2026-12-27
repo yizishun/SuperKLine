@@ -52,7 +52,8 @@ class EventTests(unittest.TestCase):
         item = self.event("create", symbol=STOCK, name="示例公司", title="  新产品  ",
                           articles=["futu:2", "longbridge:1", "futu:2"])
         self.assertRegex(item["id"], r"^[0-9a-f]{32}$")
-        self.assertEqual(item["articles"], [first, dict(latest, url="")])
+        first.update(auto=False, reason="", unread=False)
+        self.assertEqual(item["articles"], [first, dict(latest, url="", auto=False, reason="", unread=False)])
         self.assertNotIn(b"private-", events.DATABASE.read_bytes())
         feed._CACHE.unlink()
         self.clock.return_value += 90000
@@ -60,8 +61,8 @@ class EventTests(unittest.TestCase):
         self.assertEqual(item, self.event("link", id=item["id"], symbol=STOCK, articles=["futu:2"]))
         summary = dict(id=item["id"], symbol=STOCK, name="示例公司", title="新产品", note="", keywords="",
                        count=2, first=NOW - 120, last=NOW - 60, latestTitle="后续报道", archived=False,
-                       created=NOW, updated=NOW)
-        self.assertEqual(events.handle(dict(op="list")), dict(ok=True, events=[summary]))
+                       created=NOW, updated=NOW, auto=False, unread=0, pending=0)
+        self.assertEqual(events.handle(dict(op="list"))["events"], [summary])
         result = self.event("unlink", id=item["id"], symbol=STOCK, articles=["futu:2"])
         self.assertEqual((result["articles"], result["latestTitle"], result["updated"]),
                          ([first], first["title"], NOW + 90000))

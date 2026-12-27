@@ -129,6 +129,8 @@ iframe.chain-expanded{position:fixed;inset:0;z-index:10;width:100vw;height:100dv
 :is(#analysisToggle,#eventsToggle) { display:flex; align-items:center; gap:5px }
 :is(#analysisToggle,#eventsToggle) b{font-weight:inherit}
 :is(#analysisToggle,#eventsToggle)[aria-expanded=true] { color:#c65200; background:#fff8f2; border-color:#ffbc90 }
+#eventsToggle { position:relative }
+#eventsBadge { position:absolute; right:-3px; top:-3px; width:8px; height:8px; border-radius:50%; background:#e54a38; box-shadow:0 0 0 1px #fff }
 body.analyzing :is(.workspace,.detail,#bookToggle,#source,#futuSource) {display:none}
 body.analyzing #import {margin-left:auto}
 @media(max-width:1050px){.detail{gap:6px;margin-left:0;padding-left:6px}}
@@ -146,7 +148,7 @@ body.analyzing #import {margin-left:auto}
   <select id="broker" aria-label="切换券商"></select>
   <button id="trigger" class="btn" popovertarget="positions" aria-expanded="false">持仓</button>
   <button id="analysisToggle" class="btn" aria-controls="analysis" aria-expanded="false" title="组合分析"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3a9 9 0 1 0 11 11H10zM14 2v8h8a9 9 0 0 0-8-8Z"/></svg><b>组合<span>分析</span></b></button>
-  <button id="eventsToggle" class="btn" aria-controls="eventCenter" aria-expanded="false" title="事件中心"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7v10M11 5h10M11 12h7M11 19h10"/><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/></svg><b>事件<span>中心</span></b></button>
+  <button id="eventsToggle" class="btn" aria-controls="eventCenter" aria-expanded="false" title="事件中心"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7v10M11 5h10M11 12h7M11 19h10"/><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/></svg><b>事件<span>中心</span></b><i id="eventsBadge" hidden aria-hidden="true"></i></button>
   <div class="detail" hidden><span>持有<b id="qty"></b></span><span>成本<b id="cost"></b></span></div>
   <span class="date"></span>
   <select id="source" title="K 线行情源，切换后重新加载日线" aria-label="K 线行情源"></select>
@@ -427,6 +429,20 @@ function wait(msg,retry){
     const b=el('button','重新加载');b.className='btn';b.onclick=retry;box.append(b);
   }
 }
+let badgeRequest=0;
+async function refreshEventBadge(){
+  if(!root||document.hidden)return;
+  const version=++badgeRequest;
+  try{
+    const data=await api('event-badges');
+    if(version!==badgeRequest || !data.ok)return;
+    const count=data.unread+data.pending;
+    $('#eventsBadge').hidden=!count;
+    const title=count?'事件中心 · '+data.unread+' 篇未读 · '+data.pending+' 篇待确认':'事件中心';
+    $('#eventsToggle').title=title;
+    $('#eventsToggle').setAttribute('aria-label',title);
+  }catch{} // Keep the last indication through a transient connection failure.
+}
 let pendingEvent=null;
 function openPortfolioEvent(row,chart=false){
   window.portfolioEventCenter?.close();
@@ -546,8 +562,8 @@ window.addEventListener('message',async e=>{
          (navigator.userActivation?.isActive===false || params.arguments.arguments.symbol!==active)){
         return answer({result:{structuredContent:{ok:false,error:'stale'}}});
       }
-      if(params.arguments.action==='news_events' && !['get','list'].includes(params.arguments.arguments?.op) &&
-         (navigator.userActivation?.isActive===false || params.arguments.arguments.symbol!==active)){
+      if(params.arguments.action==='news_events' && !['get','list','badges'].includes(params.arguments.arguments?.op) &&
+         (params.arguments.arguments?.op==='settings' || navigator.userActivation?.isActive===false || params.arguments.arguments?.symbol!==active)){
         return answer({result:{structuredContent:{ok:false,error:'stale'}}});
       }
       if(params.arguments.action==='market_weights'){
@@ -564,7 +580,9 @@ window.addEventListener('message',async e=>{
       result=await api('action',JSON.stringify(params.arguments));
       if(caller===frame?.contentWindow && params.arguments.action==='news_events' && result.structuredContent?.event){
         eventLinks.clear();
-        for(const item of result.structuredContent.event.articles)if(item.url)eventLinks.add(item.url);
+        const event=result.structuredContent.event;
+        for(const item of [...event.articles,...(event.candidates||[])])if(item.url)eventLinks.add(item.url);
+        if(params.arguments.arguments.op!=='get')refreshEventBadge();
       }
       if(caller===frame?.contentWindow && params.arguments.action==='news_feed' && result.structuredContent?.ok){
         const feed=result.structuredContent;
@@ -644,7 +662,9 @@ if(root && 'BroadcastChannel' in window){
   };
 }
 if(root){
-  refresh().then(()=>{$('header').hidden=false}).catch(e=>wait(e.message,()=>location.reload()));
+  setInterval(refreshEventBadge,45000);
+  document.addEventListener('visibilitychange',refreshEventBadge);
+  refresh().then(()=>{$('header').hidden=false;refreshEventBadge()}).catch(e=>wait(e.message,()=>location.reload()));
 }else{
   wait('首次使用时，请在此浏览器打开 panel-address.txt 中的完整地址。以后在同一浏览器直接访问当前地址即可。');
 }

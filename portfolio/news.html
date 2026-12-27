@@ -610,6 +610,7 @@ window.portfolioNews = (() => {
       caption(current);
     }
     panel.setAttribute("aria-busy",String(!!current.busy));
+    window.portfolioEvents?.sync?.();
     return true;
   }
   document.addEventListener("visibilitychange",()=>{

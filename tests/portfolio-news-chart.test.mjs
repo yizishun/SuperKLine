@@ -45,6 +45,7 @@ function fixture(t, symbol = cn, benchmarks = null) {
   }
   Object.assign(w, {
     __FT_KLINE_APP__: { action: (name, args) => {
+      if (name==='news_events' && args.op==='badges') return Promise.resolve({ok:true,events:[]})
       if (name === 'news_benchmark') {
         if (!benchmarks) return Promise.resolve({ ok:false })
         return new Promise(resolve => benchmarks.push({args, resolve}))
@@ -768,26 +769,52 @@ async function eventApp(t) {
   second.related=[article(3,'补充公告',time(13,'18:00'))]
   await respond([first,second])
   const calls=[],pool=[first,second,...second.related],id='a'.repeat(32)
+  const badges=[],tracking={enabled:false,used:0,limit:20,model:'test'}
   let event
+  const snapshot=()=>{
+    if(!event)return []
+    event.count=event.articles.length
+    event.last=event.articles.at(-1)?.time||null
+    event.pending=event.candidates.length
+    event.unread=event.articles.filter(a=>a.unread).length
+    return [structuredClone(event)]
+  }
+  function publish(){
+    event.articles.push({...second,auto:true,unread:true,reason:'确认产能提升 <img>'})
+    event.candidates=[{...second.related[0],title:'产品补充说明 <img>',reason:'涉及同一工厂 <script>'},
+      article(4,'待核实新项目',time(13,'18:10'))]
+    snapshot()
+  }
   w.portfolioEventReturns.load=async()=>({start:'2026-05-11',end:'2026-05-14',
     change:2,index:1.2,spread:0.8,benchmark:'沪深300',points:{[first.id]:{date:'2026-05-12',change:-2}}})
   w.__FT_KLINE_APP__.action=async(name,args)=>{
     if(name==='news_benchmark')return {ok:false}
     assert.equal(name,'news_events')
-    calls.push(structuredClone(args))
     const {op}=args
-    if(op==='list')return {ok:true,events:event?[event]:[]}
+    if(op==='badges'){
+      badges.push(structuredClone(args))
+      return {ok:true,events:snapshot().filter(e=>!e.archived).map(({id,count,unread,pending,auto})=>
+        ({id,count,unread,pending,auto})),tracking:{...tracking}}
+    }
+    calls.push(structuredClone(args))
+    if(op==='list')return {ok:true,events:snapshot(),tracking:{...tracking}}
     if(op==='create'){
       if(event)return {ok:false,error:'duplicate'}
-      event={id,symbol:cn,title:args.title,note:args.note,keywords:args.keywords,articles:[],archived:false}
+      event={id,symbol:cn,title:args.title,note:args.note,keywords:args.keywords,articles:[],archived:false,auto:false,candidates:[]}
     }
     if(op==='link'||op==='create')event.articles.push(...pool.filter(a=>args.articles.includes(a.id)))
     if(op==='unlink')event.articles=event.articles.filter(a=>!args.articles.includes(a.id))
     if(op==='edit')Object.assign(event,args)
-    if(op==='archive')event.archived=args.archived
-    event.count=event.articles.length
-    event.last=event.articles.at(-1)?.time||null
-    return {ok:true,event:structuredClone(event)}
+    if(op==='archive'){event.archived=args.archived;event.auto=false}
+    if(op==='auto')event.auto=args.enabled
+    if(op==='read')for(const a of event.articles)if(args.articles.includes(a.id))a.unread=false
+    if(op==='decide'){
+      const candidate=event.candidates.find(c=>c.id===args.article)
+      if(!candidate)return {ok:false,error:'stale'}
+      if(args.accept)event.articles.push(candidate)
+      event.candidates=event.candidates.filter(c=>c!==candidate)
+    }
+    return {ok:true,event:snapshot()[0],tracking:{...tracking}}
   }
   w.setSecurityTab('news')
   const save=async()=>{
@@ -802,7 +829,7 @@ async function eventApp(t) {
     find('.pe-dialog [name=subject]').value='项目进度 <img>'
     await save()
   }
-  return {...app,calls,save,create,first,second,id}
+  return {...app,calls,save,create,first,second,id,publish,tracking,badges}
 }
 
 test('tracking a report saves once in a chart sandbox that blocks form submission',async t=>{
@@ -995,4 +1022,139 @@ test('an unconfirmed save preserves the draft if a same-title event has differen
   assert.equal(find('.pe-dialog [name=note]').value,'另一条问题')
   assert.equal(find('.pe-dialog [data-save]').disabled,false)
   assert.equal(calls.filter(c=>c.op==='create').length,1)
+})
+
+// Foregrounding the tab checks only local counters. Refresh details only if
+// they changed, and scope every read or write to the current stock.
+async function checkForProgress(w) {
+  for(const hidden of [true,false]){
+    Object.defineProperty(w.document,'hidden',{value:hidden,configurable:true})
+    w.document.dispatchEvent(new w.Event('visibilitychange'))
+  }
+  await setImmediate()
+}
+
+test('stock auto tracking requires confirmation, surfaces the global gate and pauses when archived',async t=>{
+  const {w,find,create,save,id,calls,tracking}=await eventApp(t)
+  await create()
+  const checked=()=>find('[data-pe-auto]').getAttribute('aria-checked')
+  assert.equal(checked(),'false')
+  assert.match(find('.pe-state').textContent,/全局开关/)
+  find('[data-pe-auto]').click()
+  assert.match(find('.pe-dialog').textContent,/事件中心.*新报道.*关键词.*全文/s)
+  find('.pe-dialog [data-cancel]').click()
+  assert.equal(calls.some(c=>c.op==='auto'),false)
+  find('[data-pe-auto]').click()
+  await save()
+  assert.deepEqual(calls.find(c=>c.op==='auto'),{op:'auto',id,symbol:cn,enabled:true})
+  assert.equal(checked(),'true')
+  assert.match(find('.pe-state').textContent,/事件中心/)
+  tracking.enabled=true
+  tracking.used=8
+  await checkForProgress(w)
+  assert.match(find('.pe-state').textContent,/8 \/ 20/)
+  tracking.used=20
+  await checkForProgress(w)
+  assert.match(find('.pe-state').textContent,/已达上限/)
+  find('[data-pe-auto]').click()
+  await setImmediate()
+  assert.equal(checked(),'false')
+  assert.equal(calls.filter(c=>c.op==='auto').at(-1).enabled,false)
+  find('[data-pe-archive]').click()
+  await save()
+  assert.equal(find('[data-pe-auto]'),null)
+})
+
+test('pending reports are separate from timeline and only explicitly read rows are acknowledged',async t=>{
+  const {w,find,all,create,publish,id,second,calls,badges}=await eventApp(t)
+  await create()
+  publish()
+  await checkForProgress(w)
+  assert.deepEqual(badges.at(-1),{op:'badges',symbol:cn})
+  assert.equal(find('.pe-badge').textContent,'3')
+  assert.match(find('.pe-highlights').textContent,/1 未读.*2 待确认/)
+  assert.equal(all('.pe-node').length,2)
+  assert.equal(all('.pe-candidate').length,2)
+  assert.equal(find('.pe-candidate [data-pe-chart]'),null)
+  assert.match(find('.pe-candidate').textContent,/产品补充说明.*摘要 3.*涉及同一工厂/s)
+  assert.equal(find('.pe-candidate [data-news-open]').dataset.newsOpen,second.related[0].url)
+  assert.match(find('.pe-unread').textContent,/未读.*AI 自动加入.*确认产能提升/s)
+  assert.equal(find('.pe-work img,.pe-work script'),null)
+  find('.pe-candidates summary').click()
+  assert.equal(find('.pe-candidates').open,false)
+  find('[data-pe-read]').click()
+  await setImmediate()
+  assert.deepEqual(calls.at(-1),{op:'read',id,symbol:cn,articles:[second.id]})
+  assert.equal(find('.pe-badge').textContent,'2')
+  assert.equal(find('.pe-unread'),null)
+  assert.equal(find('.pe-candidates').open,false)
+  find('.pe-candidates summary').click()
+  find('[data-pe-accept]').click()
+  await setImmediate()
+  assert.deepEqual(calls.at(-1),{op:'decide',id,symbol:cn,article:second.related[0].id,accept:true})
+  assert.equal(all('.pe-candidate').length,1)
+  assert.equal(all('.pe-node').length,3)
+  assert.match(find('.pe-node').textContent,/AI 建议.*涉及同一工厂/)
+  find('[data-pe-ignore]').click()
+  await setImmediate()
+  assert.deepEqual(calls.at(-1),{op:'decide',id,symbol:cn,article:'longbridge:4',accept:false})
+  assert.equal(all('.pe-node').length,3)
+  assert.equal(find('.pe-badge').textContent,'')
+  assert.equal(find('.pe-candidates'),null)
+})
+
+test('polling preserves drafts and timeline scroll, and badge replies never follow a symbol switch',async t=>{
+  const {w,find,create,publish,calls}=await eventApp(t)
+  await create()
+  const reader=find('.pe-reader')
+  reader.scrollTop=111
+  find('[data-pe-edit]').click()
+  find('.pe-dialog textarea').value='未保存的草稿'
+  const count=calls.length
+  publish()
+  await checkForProgress(w)
+  assert.equal(calls.length,count)
+  assert.equal(find('.pe-dialog textarea').value,'未保存的草稿')
+  assert.equal(find('.pe-badge').textContent,'3')
+  assert.equal(find('.pe-unread'),null)
+  find('[data-cancel]').click()
+  await checkForProgress(w)
+  assert.ok(find('.pe-unread'))
+  assert.equal(reader.scrollTop,111)
+  await checkForProgress(w)
+  assert.equal(calls.length,count+1)
+  let finish
+  const original=w.__FT_KLINE_APP__.action
+  w.__FT_KLINE_APP__.action=(name,args)=>args.op==='badges'?new Promise(resolve=>{finish=resolve}):original(name,args)
+  await checkForProgress(w)
+  const pending=finish
+  w.currentSymbol='NEW.US'
+  w.setSecurityTab('news')
+  pending({ok:true,events:[{id:'a'.repeat(32),unread:9,pending:8}]})
+  await setImmediate()
+  assert.equal(find('.pe-badge').textContent,'')
+  assert.equal(find('.pe-unread'),null)
+})
+
+test('a timed-out AI decision must match the stored outcome before being treated as successful',async t=>{
+  const {w,find,create,publish}=await eventApp(t)
+  await create()
+  publish()
+  await checkForProgress(w)
+  const original=w.__FT_KLINE_APP__.action
+  let committed=false
+  w.__FT_KLINE_APP__.action=async(name,args)=>{
+    if(args.op!=='decide')return original(name,args)
+    if(committed)await original(name,args)
+    throw Error('timeout')
+  }
+  find('[data-pe-accept]').click()
+  await setImmediate()
+  assert.match(find('.pe-reader [role=alert]').textContent,/无法确认/)
+  assert.equal(find('[data-pe-accept]').disabled,false)
+  committed=true
+  find('[data-pe-accept]').click()
+  await setImmediate()
+  assert.equal(find('.pe-reader [role=alert]').textContent,'')
+  assert.match(find('.pe-node').textContent,/产品补充说明/)
 })

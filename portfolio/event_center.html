@@ -9,9 +9,27 @@
 #eventCenter .actions { padding:0; gap:6px; margin-left:auto; }
 #eventCenter .btn { display:inline-flex; gap:5px; align-items:center; }
 #eventCenter svg { width:14px; height:14px; }
+#eventAI { padding:11px 0; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
+#eventAI .controls,#eventAI .run,#eventAI label,#eventCenter .filters,#eventCenter td .updates { display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; }
+#eventAI label { gap:6px; cursor:pointer; }
+#eventAI label:first-child { font-weight:600; }
+#eventAIEnabled { appearance:none; flex:none; width:28px; height:16px; min-height:0; margin:0; padding:2px;
+  border:0; border-radius:9px; cursor:pointer; background:#a6afb9; }
+#eventAIEnabled::after { content:""; display:block; width:12px; height:12px; border-radius:50%; background:white; }
+#eventAIEnabled:checked { background:var(--accent); }
+#eventAIEnabled:checked::after { transform:translateX(12px); }
+#eventAILimit { width:63px; padding-inline:6px; }
+#eventAIUsage { font-weight:550; }
+#eventAISave:not(:disabled) { border-color:#ffbc90; background:#fff8f2; color:#b74d00; }
+#eventAI .run,#eventAINotice,#eventAIHelp { color:var(--text-soft); font-size:11px; }
+#eventAI .run { margin-top:6px; gap:2px 14px; }
+#eventAIHelp { margin:3px 0 0; }
+#eventAI .warning { color:#994200; }
+#eventAINotice:empty { display:none; }
 #eventCenter .sectionHead { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; padding:14px 0 10px; }
 #eventCenter h2 { font-size:14px; font-weight:640; margin:0; }
-#eventSearch { margin-left:auto; width:230px; }
+#eventCenter .filters { margin-left:auto; gap:6px; flex-wrap:nowrap; }
+#eventSearch { width:230px; }
 #eventCenterStatus:not(:empty) { color:var(--text-soft); text-align:center; padding:40px 8px; line-height:1.8; }
 #eventCenter table { width:100%; table-layout:fixed; border-collapse:collapse; text-align:left; }
 #eventCenter :is(th,td) { padding:9px 8px; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
@@ -26,6 +44,8 @@
 #eventCenter td > span { display:block; font-weight:540; }
 #eventCenter td button span,#eventCenter td p { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; margin:0; text-align:left; overflow-wrap:anywhere; }
 #eventCenter td button { max-width:100%; font-weight:600; }
+#eventCenter td .updates { gap:1px 10px; font-size:11px; color:var(--text-soft); }
+#eventCenter td .updates button { color:#b74d00; font-weight:550; }
 #eventCenter td:last-child button { display:inline-block; font-weight:500; padding:4px 2px; vertical-align:middle; }
 #eventCenter td:last-child button + button { margin-left:12px; }
 #eventCenter td button:disabled { cursor:default; color:var(--text-soft); opacity:.6; }
@@ -46,9 +66,13 @@
   #eventCenter td:nth-child(4) { grid-column:1/-1; }
   #eventCenter td:last-child { justify-self:end; width:auto; }
   #eventCenter td:last-child button { padding-block:6px; }
+  #eventCenter .filters { width:100%; }
+  #eventSearch { flex:auto; width:0; }
+  #eventFilter { flex:none; }
 }
 @media(max-width:490px) {
-  #eventSearch { width:100%; }
+  #eventAI .controls { gap:7px 12px; }
+  #eventAIUsage { flex-basis:50%; }
 }
 @media(max-width:360px) {
   #eventCenter nav { gap:7px; }
@@ -65,9 +89,25 @@
         <button id="eventCenterClose" class="btn">返回图表</button>
       </div>
     </nav>
+    <div id="eventAI" hidden>
+      <div class="controls">
+        <label><input id="eventAIEnabled" type="checkbox" role="switch" aria-describedby="eventAIHelp">AI 自动追踪</label>
+        <label>每日上限 <input id="eventAILimit" type="number" min="1" max="200" step="1" inputmode="numeric" required> 次</label>
+        <span id="eventAIUsage" title="按北京时间每天零点重置，限后台自动追踪调用"></span>
+        <button type="button" id="eventAISave" class="btn" disabled>保存设置</button>
+        <span role="status" id="eventAINotice"></span>
+      </div>
+      <div class="run"><span id="eventAIState"></span><span id="eventAITimes"></span><span id="eventAIMissing"></span></div>
+      <p id="eventAIHelp">保存后生效。请在时间线中逐个开启自动追踪。约每 10 分钟检查一次，股票代码、事件名称、关注问题、关键词和候选报道全文会发给<span id="eventAIModel"></span>。请勿填写个人敏感信息。</p>
+    </div>
     <div class="sectionHead">
       <h2>事件中心</h2><small id="eventCenterCount"></small>
-      <input id="eventSearch" type="search" aria-label="搜索事件、股票名称、代码或关键词" placeholder="搜索事件、股票名称、代码或关键词">
+      <div class="filters">
+        <select id="eventFilter" aria-label="筛选事件进展">
+          <option value="">全部进展</option><option value="unread">有未读</option><option value="pending">待确认</option>
+        </select>
+        <input id="eventSearch" type="search" aria-label="搜索事件、股票名称、代码或关键词" placeholder="搜索事件、股票名称、代码或关键词">
+      </div>
     </div>
     <div id="eventCenterStatus" role="status"></div>
     <table id="eventCenterTable" aria-label="事件列表" hidden>
@@ -81,10 +121,87 @@ window.portfolioEventCenter=(()=>{
   const center=$('#eventCenter'), trigger=$('#eventsToggle'), search=$('#eventSearch');
   const table=$('#eventCenterTable'), body=table.querySelector('tbody'), refresh=$('#eventCenterRefresh');
   const tabs=[$('#eventTracking'),$('#eventArchived')];
+  const filter=$('#eventFilter'), enabled=$('#eventAIEnabled'), limit=$('#eventAILimit'), save=$('#eventAISave');
+  const notice=$('#eventAINotice'), ai=$('#eventAI');
   const clock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',
     day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+  const localClock=new Intl.DateTimeFormat('sv-SE',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
   const normalize=value=>value.normalize('NFKC').toLowerCase();
-  let archived=false, items, request;
+  let archived=false, items, request, tracking, saving, timer;
+
+  function edited(){
+    return tracking && (enabled.checked!==tracking.enabled || limit.valueAsNumber!==tracking.limit);
+  }
+  function feedback(message,warning=false){
+    notice.textContent=message;
+    notice.classList.toggle('warning',warning);
+  }
+  function enableControls(){
+    enabled.disabled=limit.disabled=!!saving;
+    save.disabled=!!saving||!edited();
+    refresh.disabled=!!request||!!saving;
+  }
+  function settings(next){
+    const preserve=edited();
+    tracking=next;
+    ai.hidden=!tracking;
+    if(!tracking)return;
+    if(!preserve){
+      enabled.checked=tracking.enabled;
+      limit.value=tracking.limit;
+    }
+    const state=$('#eventAIState'), time=stamp=>stamp?localClock.format(stamp*1000).slice(5):'—';
+    const {model,used,lastRun,nextRun,running,status,active,unavailable}=tracking;
+    const labels={off:'已关闭',idle:'等待检查',running:'检查中',ok:'上次检查完成',quota:'今日额度已用完',
+      source:'部分资讯源不可用',model:'模型调用失败，请检查模型配置',error:'上次检查失败'};
+    const message=!model?'未配置模型':!tracking.enabled?'已关闭':!active?'尚未开启单个事件':
+      running?'检查中':labels[status]||'等待检查';
+    state.textContent=message+' · 已选 '+active+' 个事件';
+    state.classList.toggle('warning',tracking.enabled && (!model||['quota','source','model','error'].includes(status)));
+    $('#eventAIUsage').textContent='今日已用 '+used+' / '+tracking.limit+' 次';
+    $('#eventAITimes').textContent='本机时间　上次检查 '+time(lastRun)+'　下次检查 '+time(nextRun);
+    $('#eventAIMissing').textContent=unavailable?'上次有 '+unavailable+' 篇未获取全文，已跳过':'';
+    $('#eventAIModel').textContent=model?' '+model:'已配置的模型';
+    enableControls();
+  }
+  enabled.onchange=limit.oninput=()=>{
+    feedback(edited()?'尚未保存':'');
+    enableControls();
+  };
+  save.onclick=async()=>{
+    if(saving||!edited())return;
+    if(!Number.isInteger(limit.valueAsNumber)||limit.valueAsNumber<1||limit.valueAsNumber>200){
+      feedback('每日上限须为 1 至 200 的整数。',true);
+      limit.focus();
+      return;
+    }
+    request?.abort();
+    request=null;
+    clearTimeout(timer);
+    const args={op:'settings',enabled:enabled.checked,limit:limit.valueAsNumber};
+    const write=saving=api('action',JSON.stringify({action:'news_events',arguments:args}));
+    enableControls();
+    feedback('正在保存…');
+    try{
+      const data=(await write).structuredContent;
+      if(write!==saving)return;
+      if(!data?.ok||!data.tracking){
+        feedback(data?.error==='configuration'?'未配置模型，请先检查本机配置。':'设置未保存，请检查后重试。',true);
+        return;
+      }
+      settings(data.tracking);
+      feedback('设置已保存');
+      render();
+    }catch{
+      if(write===saving)feedback('未收到保存结果，请刷新核对。',true);
+    }finally{
+      if(write===saving){
+        saving=null;
+        enableControls();
+        schedule();
+      }
+    }
+  };
 
   function row(item){
     const tr=el('tr',''), event=el('td',''), stock=el('td',''), latest=el('td',''), actions=el('td','');
@@ -98,6 +215,19 @@ window.portfolioEventCenter=(()=>{
     title.onclick=()=>openPortfolioEvent(item,false);
     event.append(title);
     if(item.keywords)event.append(text('small',item.keywords));
+    if(!item.archived){
+      const updates=el('div','');
+      updates.className='updates';
+      updates.append(el('span',item.auto?(tracking?.enabled&&tracking.model?'自动追踪':'自动追踪已暂停'):'手动追踪'));
+      const counts=[item.unread&&item.unread+' 未读',item.pending&&item.pending+' 待确认'].filter(Boolean);
+      if(counts.length){
+        const review=el('button',counts.join(' · '));
+        review.title='打开时间线查看进展';
+        review.onclick=title.onclick;
+        updates.append(review);
+      }
+      event.append(updates);
+    }
     if(item.name)stock.append(text('span',item.name));
     stock.append(text(item.name?'small':'span',item.symbol));
     if(item.last){
@@ -125,47 +255,63 @@ window.portfolioEventCenter=(()=>{
       const text=normalize([item.name,item.symbol,item.title,item.keywords,item.latestTitle].join(' '));
       return terms.every(term=>text.includes(term));
     });
-    const shown=matches.filter(item=>item.archived===archived);
+    filter.hidden=archived;
+    const shown=matches.filter(item=>item.archived===archived && (archived||!filter.value||item[filter.value]>0));
     tabs.forEach((tab,i)=>{
       tab.setAttribute('aria-pressed',String(archived===Boolean(i)));
       tab.querySelector('small').textContent=items?matches.filter(item=>item.archived===Boolean(i)).length:'';
     });
     $('#eventCenterCount').textContent=shown.length?
       new Set(shown.map(item=>item.symbol)).size+' 只股票 · '+shown.length+' 个事件 · 北京时间':'';
-    $('#eventCenterStatus').textContent=request?'正在读取本机事件…':!items?'无法读取本机事件，请刷新重试。':
-      shown.length?'':search.value.trim()?'当前分类没有匹配的事件。':archived?'暂无已归档的事件。':
+    $('#eventCenterStatus').textContent=!items?(request?'正在读取本机事件…':'无法读取本机事件，请刷新重试。'):
+      shown.length?'':search.value.trim()||(!archived&&filter.value)?'当前分类没有匹配的事件。':archived?'暂无已归档的事件。':
       '还没有追踪的事件。打开股票的资讯页即可创建事件。';
     table.hidden=!shown.length;
     body.replaceChildren(...shown.map(row));
   }
 
+  function schedule(){
+    clearTimeout(timer);
+    if(!center.hidden && tracking?.enabled){
+      timer=setTimeout(()=>document.hidden?schedule():load(),tracking.running?10000:30000);
+    }
+  }
   async function load(){
+    clearTimeout(timer);
+    if(saving)return;
     request?.abort();
     const control=request=new AbortController();
-    items=null;
     refresh.disabled=true;
-    render();
+    if(!items)render();
     try{
       const response=await api('action',JSON.stringify({action:'news_events',arguments:{op:'list'}}),control.signal);
       if(request!==control)return;
       const data=response.structuredContent;
-      if(data?.ok&&Array.isArray(data.events)){
-        items=data.events.sort((a,b)=>(b.last||0)-(a.last||0)||b.updated-a.updated);
-      }
+      if(!data?.ok||!Array.isArray(data.events))throw Error();
+      settings(data.tracking);
+      if(!edited())feedback('');
+      items=data.events.sort((a,b)=>(b.last||0)-(a.last||0)||b.updated-a.updated);
     }catch{
       // Keep local paths and server details out of the status message.
+      if(request===control && items)feedback('刷新失败，仍显示上次数据。',true);
     }finally{
       if(request===control){
         request=null;
         refresh.disabled=false;
         render();
+        schedule();
       }
     }
   }
   function close(){
     if(center.hidden)return;
+    clearTimeout(timer);
     request?.abort();
     request=null;
+    saving=null;
+    tracking=null;
+    ai.hidden=true;
+    feedback('');
     items=null;
     body.replaceChildren();
     center.hidden=true;
@@ -186,6 +332,7 @@ window.portfolioEventCenter=(()=>{
   };
   tabs.forEach((tab,i)=>tab.onclick=()=>{archived=Boolean(i);render()});
   search.oninput=render;
+  filter.onchange=render;
   refresh.onclick=load;
   $('#eventCenterClose').onclick=close;
   $('#analysisToggle').addEventListener('click',close,true);
