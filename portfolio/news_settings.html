@@ -29,6 +29,10 @@
       <a href="https://open.longbridge.com/dashboard/authorized-apps" target="_blank" rel="noopener noreferrer">管理授权 ↗</a>
     </div>
   </section>
+  <section id="futu">
+    <div class="line"><h2>富途</h2><a href="/futu/connect">连接富途</a></div>
+    <p>补充沪深 A 股个股资讯，沿用港美股行情的只读授权。已连接富途行情可直接使用。首次连接请只勾选「查询行情」。</p>
+  </section>
   <section id="finnhub">
     <div class="line"><h2>Finnhub</h2><output>检查中…</output></div>
     <p>补充最近 7 天的美股英文资讯。请从 <a href="https://finnhub.io/dashboard" target="_blank" rel="noopener noreferrer">Finnhub 控制台 ↗</a> 获取 API Key。</p>
@@ -36,7 +40,7 @@
       <button class="primary" id="save" disabled>验证并保存</button><button class="remove" hidden>断开</button></div>
   </section>
   <div id="status" role="status"></div>
-  <footer>凭证仅保存在这台 Mac 的钥匙串中。查询资讯时只发送证券代码、查询日期和相应来源的凭证。断开只移除本机凭证。</footer>
+  <footer>凭证保存在这台 Mac 的钥匙串中。查询时按需向各资讯源发送证券代码、公司简称、日期和各自的凭证。点击「AI 全文解读」后，才会将该篇正文发送给模型。不会发送持仓、成本或交易记录。断开只移除本机凭证。</footer>
 </main>
 <script>
 const $=s=>document.querySelector(s), statusText=$('#status');
@@ -64,10 +68,11 @@ function notify(name,response){
 }
 async function update(){
   const states=await request('status');
-  for(const section of document.querySelectorAll('section')){
+  for(const button of document.querySelectorAll('.remove')){
+    const section=button.closest('section');
     const state=states[section.id];
     section.querySelector('output').textContent=labels[state]||'暂不可用';
-    section.querySelector('.remove').hidden=!['connected','temporary','expired'].includes(state);
+    button.hidden=!['connected','temporary','expired'].includes(state);
   }
   $('#authorize').textContent=states.longbridge==='missing'?'连接长桥':'重新连接长桥';
   $('#key').disabled=false;

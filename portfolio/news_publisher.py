@@ -19,6 +19,37 @@ _CUT = re.compile(r"(?:\.{3}|…)[\s\])]*$|(?:read (?:the )?full (?:story|articl
                   r"view (?:the )?full (?:story|article)|阅读全文|继续阅读)[\s.→»]*$", re.I)
 
 
+class _Text(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.hidden = False
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style"}:
+            self.hidden = True
+        if tag in {"br", "p", "li", "div"}:
+            self.parts.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in {"script", "style"}:
+            self.hidden = False
+
+
+def plain(value, limit):
+    if not isinstance(value, str):
+        return ""
+    parser = _Text()
+    parser.feed(value[:limit * 4])
+    parser.close()
+    text = " ".join("".join(parser.parts).split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
 def text_key(value):
     return "".join(c for c in unicodedata.normalize("NFKC", unescape(value)).casefold() if c.isalnum())
 

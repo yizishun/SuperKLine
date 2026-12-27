@@ -107,10 +107,11 @@ window.portfolioNews = (() => {
   let current;
   const get = selector => current.panel.querySelector(selector);
   const text = (zh,en) => current.language==="en" ? en : zh;
-  const source = key => key==="longbridge" ? text("长桥","Longbridge") : "Finnhub";
+  const source = key => key==="longbridge" ? text("长桥","Longbridge") : key==="futu" ? text("富途","Futu") :
+    key==="finnhub" ? "Finnhub" : text("其他来源","Other source");
   // Use the same source list for the reader and chart, even when a provider
   // has no stories or needs authorization. Never insert server strings as IDs.
-  const providers = () => ["longbridge","finnhub"].filter(id=>current.data?.sources?.some(s=>s.provider===id));
+  const providers = () => ["longbridge","futu","finnhub"].filter(id=>current.data?.sources?.some(s=>s.provider===id));
   const byline = article => [...new Set([article.publisher,source(article.provider)].filter(Boolean))].join(" · ");
   const key = a => a.provider+"/"+a.id;
   const fullDate = seconds => seconds ? clock.format(seconds*1000) : "—";
@@ -198,6 +199,7 @@ window.portfolioNews = (() => {
       case "limited": return text("模型请求受限，请稍后再试","Model rate limit reached. Try later.");
       case "timeout": return text("分析超时，请重试","Analysis timed out. Try again.");
       case "busy": return text("另一条分析正在进行，请稍后再试","Another analysis is in progress.");
+      case "futu_login": return text("请在「资讯源」中连接富途，再重试全文解读。","Connect Futu under Sources, then retry the full article.");
       case "restricted": return text("来源限制访问，未能读取全文。可点「查看原文」核对。","Access restricted. Open the original to read it.");
       case "article_limited": return text("原文网站限制了访问频率，请稍后重试。","Publisher rate limit reached. Try again later.");
       case "article_unavailable": return text("暂时无法读取原文，未进行全文解读。","The original is unavailable. No full-text analysis was generated.");
@@ -237,7 +239,7 @@ window.portfolioNews = (() => {
     render();
     let error;
     try {
-      const result=await window.__FT_KLINE_APP__.action("news_analyze",{symbol:s.symbol,mode,refs},mode==="detail"?80000:65000);
+      const result=await window.__FT_KLINE_APP__.action("news_analyze",{symbol:s.symbol,mode,refs},mode==="detail"?100000:65000);
       if (s!==current) return;
       if (!result?.ok || result.symbol!==s.symbol || result.model!==s.data.model ||
           !refs.every(ref=>result.results?.[ref]?.summary) ||

@@ -15,6 +15,7 @@ function article(provider, id, title) {
 function feed(symbol, items, states = {}) {
   const providers = symbol.endsWith('.US') ? ['longbridge', 'finnhub'] : ['longbridge']
   const reports = items.flatMap(item => [item, ...item.related])
+  if (states.futu || reports.some(item => item.provider === 'futu')) providers.push('futu')
   const sources = providers.map(provider => ({
     provider, state: 'ok', count: reports.filter(item => item.provider === provider).length,
     stale: false, updated: now, ...states[provider],
@@ -30,7 +31,7 @@ function fixture(t) {
   const panel = w.document.querySelector('section')
   w.HTMLElement.prototype.scrollIntoView = () => {}
   Object.assign(w, {
-    __FT_KLINE_APP__: { action: (name, args) => new Promise((resolve, reject) => requests.push({ name, args, resolve, reject })) },
+    __FT_KLINE_APP__: { action: (name, args, timeout) => new Promise((resolve, reject) => requests.push({ name, args, timeout, resolve, reject })) },
     postMessage: message => messages.push(message),
     reportSize() {}, dismissActivityNotice() {}, reloadIconMarkup: () => '',
     escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
@@ -89,6 +90,77 @@ test('news search and provider filters update both panes locally', async t => {
   assert.match(rows()[0].textContent, /Buyback plan/)
   assert.match(find('.pn-reader').textContent, /摘要 3/)
   assert.equal(requests.length, 1)
+})
+
+test('Futu uses the same public publisher and article in both locales and sends only the selected reference', async t => {
+  const { sync, respond, find, requests, rows, panel } = fixture(t)
+  const report = { ...article('futu', 2, '新产品发布'), publisher: '媒体', summary: '',
+    url: 'https://gu.qq.com/resources/shy/news/detail-v2/index.html#/index?id=example' }
+  sync(cn)
+  await respond(feed(cn, [article('longbridge', 1, '今日公告'), report]))
+  assert.equal(find('[data-news-provider="finnhub"]'), null)
+  find('[data-news-provider="futu"]').click()
+  assert.equal(rows().length, 1)
+  assert.match(find('.pn-reader').textContent, /媒体 · 富途/)
+  assert.equal(find('[data-news-original]').dataset.newsOpen, report.url)
+  sync(cn, 'news', 'en')
+  assert.equal(find('[data-news-provider="futu"]').getAttribute('aria-pressed'), 'true')
+  assert.match(find('.pn-reader').textContent, /媒体 · Futu/)
+  sync(cn)
+  assert.equal(requests.length, 1)
+  find('[data-news-analyze]').click()
+  assert.equal(requests.at(-1).timeout, 100000)
+  assert.deepEqual(structuredClone(requests.at(-1).args), { symbol: cn, mode: 'detail', refs: [report.ref] })
+  await respond({ ok: false, error: 'futu_login', message: 'private diagnostics' })
+  assert.match(find('.pn-ai-error').textContent, /资讯源.*连接富途/)
+  assert.doesNotMatch(panel.textContent, /private diagnostics/)
+  assert.equal(find('.pn-ai-source'), null)
+  find('[data-news-analyze]').click()
+  const ai = { ...detail, bodyChars: 1413, host: 'webapi.futunn.com' }
+  await respond({ ok: true, symbol: cn, model, results: { [report.ref]: ai } })
+  assert.match(find('.pn-ai-source').textContent, /webapi\.futunn\.com.*1,413/)
+  assert.equal(requests.length, 3)
+})
+
+test('Futu warnings and unavailable sources are scoped to their own feed', async t => {
+  const { sync, respond, find, rows } = fixture(t)
+  sync(cn)
+  await respond(feed(cn, [article('longbridge', 1, '长桥公告')], { futu: { state: 'expired', updated: null } }))
+  assert.match(find('.pn-notice').textContent, /富途.*授权已过期/)
+  find('[data-news-provider="longbridge"]').click()
+  assert.equal(find('.pn-notice').hidden, true)
+  assert.equal(rows().length, 1)
+  find('[data-news-provider="futu"]').click()
+  assert.match(find('.pn-empty').textContent, /重新授权.*富途/)
+  for (const symbol of ['510300.XSHG', hk, us]) {
+    sync(symbol)
+    await respond(feed(symbol, []))
+    assert.equal(find('[data-news-provider="futu"]'), null)
+  }
+})
+
+test('news settings reuse read-only Futu quote authorization without requesting another credential', async t => {
+  const settings = readFileSync(new URL('../portfolio/news_settings.html', import.meta.url), 'utf8')
+  const dom = new JSDOM(settings, { runScripts: 'outside-only', url: 'https://example.invalid/news/connect' })
+  const w = dom.window, find = selector => w.document.querySelector(selector)
+  t.after(() => w.close())
+  const root = '/' + 'x'.repeat(32) + '/'
+  w.localStorage.setItem('superkline.portfolio.path', root)
+  const calls = []
+  w.fetch = async path => {
+    calls.push(path)
+    return { ok: true, json: async () => ({ longbridge: 'connected', finnhub: 'missing' }) }
+  }
+  w.eval(find('script').textContent)
+  await setImmediate()
+  assert.deepEqual(calls, [root + 'news/status'])
+  assert.equal(find('#futu a').getAttribute('href'), '/futu/connect')
+  assert.equal(find('#futu input, #futu .remove'), null)
+  assert.match(find('#futu').textContent, /只读/)
+  assert.equal(find('#longbridge output').textContent, '已连接')
+  assert.equal(find('#longbridge .remove').hidden, false)
+  assert.equal(find('#finnhub .remove').hidden, true)
+  assert.equal(find('#key').disabled, false)
 })
 
 test('provider text stays inert and originals open via the parent only after a click', async t => {

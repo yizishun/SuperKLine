@@ -5,6 +5,7 @@ import re
 from urllib.parse import urlsplit
 
 import news_http
+import news_futu
 from news_publisher import extract, text_key
 from news_http import ArticleError
 
@@ -48,6 +49,8 @@ def read(article):
     if article["provider"] == "longbridge":
         body = _longbridge(article)
         host = "longbridge.com"
+    elif article["provider"] == "futu":
+        body, host = news_futu.read(article)
     elif article["provider"] == "finnhub" and article.get("url"):
         url, page = news_http.download(article["url"])
         host = urlsplit(url).hostname

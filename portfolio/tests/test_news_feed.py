@@ -48,6 +48,7 @@ class FeedTests(unittest.TestCase):
         self.clock = self.enterContext(patch.object(feed.time, "time", return_value=NOW))
         self.auth = self.enterContext(patch.object(feed.news_auth, "credential", side_effect=TOKENS.get))
         self.invalidate = self.enterContext(patch.object(feed.news_auth, "invalidate"))
+        self.futu = self.enterContext(patch.object(feed.news_futu, "fetch", return_value=[]))
         self.calls = []
         self.replies = {LB: (200, lb(paper())), FIN: (200, [company()])}
         self.enterContext(patch.object(feed, "HTTPSConnection", side_effect=self.connection))
@@ -68,7 +69,9 @@ class FeedTests(unittest.TestCase):
             result = feed.fetch(symbol)
             self.assertEqual(result["symbol"], symbol)
             self.assertEqual(self.calls[-1][1], ("GET", f"/v1/content/{expected}/news"))
-            self.assertEqual([s["provider"] for s in result["sources"]], [LB])
+            providers = [LB, "futu"] if expected == "300308.SZ" else [LB]
+            self.assertEqual([s["provider"] for s in result["sources"]], providers)
+        self.futu.assert_called_once_with("300308.SZ", NOW)
         self.assertEqual(len(self.calls), 4)
 
     def test_invalid_symbol_rejected_before_auth(self):

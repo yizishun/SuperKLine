@@ -49,6 +49,8 @@ def _ref(symbol, article, version=_VERSION):
               article["title"], article["summary"]]
     if version >= 3:
         fields.append(article.get("url", ""))
+        if article["provider"] == "futu":
+            fields.append(article["_revision"])
     return hashlib.sha256(json.dumps(fields, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -140,6 +142,10 @@ def feed(symbol, *, refresh=False):
             article["ref"] = ref
             if ref in notes:
                 article["ai"] = _display(notes[ref], article)
+    for group in data["items"]:
+        for article in (group, *group["related"]):
+            article.pop("_issuer", None)
+            article.pop("_revision", None)
     return data
 
 

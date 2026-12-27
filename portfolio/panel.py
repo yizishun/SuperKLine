@@ -192,8 +192,8 @@ async def connect_futu(request):
             login.finish, request.query_params.get("state", ""), request.query_params.get("code", ""),
             request.cookies.get("futu_login", ""),
         )
-        result = dict(ok=True, message="已连接富途行情。可以关闭此页，回到持仓面板。" if persisted else
-                      "已连接富途行情。钥匙串不可用，本次仅在内存中保存，重启面板后需重新连接。")
+        result = dict(ok=True, message="已连接富途行情与资讯。可以关闭此页，回到持仓面板。" if persisted else
+                      "已连接富途行情与资讯。钥匙串不可用，本次仅在内存中保存，重启面板后需重新连接。")
     except FutuError as exc:
         result = dict(ok=False, message=str(exc))
     # No token, private panel path or callback parameters in the response.

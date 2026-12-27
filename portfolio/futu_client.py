@@ -1,4 +1,4 @@
-"""Read-only Futu market data for the local HK/US panel. No broker account access."""
+"""Read-only Futu market data and news. No broker account access."""
 
 from __future__ import annotations
 
@@ -46,8 +46,14 @@ def _send(path, **options):
             raise FutuError(LOGIN, 401)
         if response.status_code == 429:
             raise FutuError("富途请求过于频繁，稍后重试。", 429)
+        if response.status_code == 403:
+            raise FutuError("当前富途账号暂无此项权限。", 403)
         if not response.is_success:
             raise FutuError("富途服务暂时不可用，请稍后重试。")
+        if path == "/api/v1.0/news/search":
+            token = options["headers"]["Authorization"].removeprefix("Bearer ")
+            if len(response.content) > 5 * 1024 * 1024 or token.encode() in response.content:
+                raise FutuError("富途资讯响应异常。")
         doc = response.json()
     except (httpx.HTTPError, json.JSONDecodeError, UnicodeError):
         raise FutuError("无法连接富途，请检查网络后重试。") from None
@@ -168,7 +174,7 @@ def _read(kind, code, params):
         path, options = "snapshot", {"json": {"code_list": list(code)}}
     elif kind == "owner-plate":
         path, options = code + "/owner-plate", {"params": {}}
-    elif kind == "etf-search":
+    elif kind in ("etf-search", "stock-search"):
         path, options = "search-quote", {"params": {"keyword": code, "page_size": 48}}
     elif kind in ("etf-top", "etf-distribution"):
         section = "top-holdings" if kind == "etf-top" else "investment-distribution"
@@ -197,10 +203,20 @@ def _read(kind, code, params):
         options = {"params": params}
     else:
         raise FutuError("不支持的富途行情请求。", 400)
+    response = _authorized("/api/v1.0/quote/" + path, **options)
+    data = response.get("data")
+    if kind in ("history-kline", "plate-stock", "related-etf"):
+        return {"data": data or {}, "pagination": response.get("pagination") or {}}
+    if not isinstance(data, (list, dict)):
+        raise FutuError("富途未返回有效行情。")
+    return data
+
+
+def _authorized(path, **options):
     token = login.access()
     for attempt in range(2):
         try:
-            response = _send("/api/v1.0/quote/" + path, headers={"Authorization": "Bearer " + token}, **options)
+            response = _send(path, headers={"Authorization": "Bearer " + token}, **options)
             break
         except FutuError as exc:
             if exc.status != 401 or attempt:
@@ -215,15 +231,26 @@ def _read(kind, code, params):
         raise FutuError("富途请求过于频繁，稍后重试。", 429)
     if status != 0:
         raise FutuError("富途未能返回行情，请检查标的和可用额度后重试。")
+    return response
+
+
+def news_search(name):
+    """WebAPI news.search returns HTML alongside each result. Never put it in the quote cache."""
+    if not isinstance(name, str) or not re.fullmatch(r"[\u3400-\u9fffA-Za-z0-9＊* -]{2,32}", name):
+        raise FutuError("无效的证券简称。", 400)
+    response = _authorized("/api/v1.0/news/search", params={
+        "keyword": name, "lang": "zh-CN", "news_type": "POST", "sort_type": "TIME", "page_size": 50,
+    })
     data = response.get("data")
-    if kind in ("history-kline", "plate-stock", "related-etf"):
-        return {"data": data or {}, "pagination": response.get("pagination") or {}}
-    if not isinstance(data, (list, dict)):
-        raise FutuError("富途未返回有效行情。")
-    return data
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list) or len(items) > 50:
+        raise FutuError("富途未返回有效的资讯列表。")
+    return items
 
 
 def _allowed(kind, code):
+    if kind == "stock-search":
+        return isinstance(code, str) and bool(re.fullmatch("[0-9]{6}", code))
     if kind == "etf-search":
         return (isinstance(code, str) and 1 <= len(code) <= 60 and code.isprintable()
                 and all(char.isalnum() or char in " .-&/" for char in code))

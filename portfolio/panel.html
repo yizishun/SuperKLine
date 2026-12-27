@@ -611,7 +611,8 @@ if(root && 'BroadcastChannel' in window){
   const connection=new BroadcastChannel('superkline-futu');
   connection.onmessage=event=>{
     if(event.data!=='connected')return;
-    report('富途行情已连接。');
+    report('富途行情与资讯已连接。');
+    frame?.contentWindow.postMessage({method:'portfolio/news-changed'},'*');
     if(isForeign(active))loadBook();
   };
 }

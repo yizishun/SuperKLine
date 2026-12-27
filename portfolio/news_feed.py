@@ -10,11 +10,13 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-from html.parser import HTMLParser
 from http.client import HTTPException, HTTPSConnection
 from urllib.parse import urlencode, urlsplit
 
 import news_auth
+import news_futu
+from futu_client import FutuError
+from news_publisher import plain
 from holdings import HOME
 
 
@@ -43,37 +45,6 @@ def _listing(symbol):
     raise ValueError("Unsupported symbol")
 
 
-class _Text(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.parts = []
-        self.hidden = False
-
-    def handle_data(self, data):
-        if not self.hidden:
-            self.parts.append(data)
-
-    def handle_starttag(self, tag, attrs):
-        if tag in {"script", "style"}:
-            self.hidden = True
-        if tag in {"br", "p", "li", "div"}:
-            self.parts.append(" ")
-
-    def handle_endtag(self, tag):
-        if tag in {"script", "style"}:
-            self.hidden = False
-
-
-def _plain(value, limit):
-    if not isinstance(value, str):
-        return ""
-    parser = _Text()
-    parser.feed(value[:limit * 4])
-    parser.close()
-    text = " ".join("".join(parser.parts).split())
-    return text if len(text) <= limit else text[:limit - 1] + "…"
-
-
 def _link(url):
     if not isinstance(url, str) or len(url) > 4096 or re.search(r'[\s\\\x00-\x1f<>"\x7f]', url):
         return ""
@@ -95,8 +66,8 @@ def _article(provider, raw, now):
     stamp = str(raw.get("published_at" if lb else "datetime"))
     if not re.fullmatch("[0-9]{9,10}", stamp) or not 946684800 <= int(stamp) <= now + 300:
         return None
-    title = _plain(raw.get("title" if lb else "headline"), 512)
-    summary = _plain(raw.get("description" if lb else "summary"), 4096)
+    title = plain(raw.get("title" if lb else "headline"), 512)
+    summary = plain(raw.get("description" if lb else "summary"), 4096)
     if not title and not summary:
         return None
     # Short flashes often have just a description. Keep it intact for the reader.
@@ -107,7 +78,7 @@ def _article(provider, raw, now):
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,96}", key):
         key = hashlib.sha256((url or stamp + title).encode()).hexdigest()[:24]
     return dict(id=f"{provider}:{key}", title=title, summary=summary, url=url, time=int(stamp),
-                publisher=_plain(raw.get("source"), 100), provider=provider)
+                publisher=plain(raw.get("source"), 100), provider=provider)
 
 
 def _group(rows):
@@ -115,7 +86,10 @@ def _group(rows):
     groups = []
     seen, links, urls, titles = set(), set(), {}, {}
     for row in sorted(rows, key=lambda item: item["time"], reverse=True):
-        url = row["url"].partition("#")[0]
+        # Tencent routes different articles through the fragment on a single HTML page.
+        url = row["url"]
+        if not url.startswith("https://gu.qq.com/"):
+            url = url.partition("#")[0]
         key = row["provider"], url
         if row["id"] in seen or (url and key in links):
             continue
@@ -201,17 +175,23 @@ def _source(provider, listing, refresh):
     now = int(time.time())
     updated, rows = None, []
     try:
-        token = news_auth.credential(provider)
-        state = "ok" if token else "missing"
-        if token:
+        # Futu shares the quote client's OAuth session. Don't read or send another source's key.
+        token = None if provider == "futu" else news_auth.credential(provider)
+        state = "ok" if token or provider == "futu" else "missing"
+        if state == "ok":
             updated, rows = _cache(provider, listing, now)
             if refresh or updated is None or now - updated >= _FRESH:
-                state, fresh = _read(provider, listing, token, now)
+                if provider == "futu":
+                    fresh = news_futu.fetch(listing, now)
+                else:
+                    state, fresh = _read(provider, listing, token, now)
                 if state == "ok":
                     updated, rows = int(time.time()), fresh
                     _cache(provider, listing, updated, rows)
                 elif state == "expired":
                     news_auth.invalidate(provider, token)
+    except FutuError as exc:
+        state = {401: "expired", 403: "forbidden", 429: "limited"}.get(exc.status, "error")
     except news_auth.AuthError as exc:
         state = exc.state
         if state != "missing":
@@ -223,6 +203,8 @@ def _source(provider, listing, refresh):
 
 
 def _providers(listing):
+    if news_futu.STOCK.fullmatch(listing):
+        return ("longbridge", "futu")
     return ("longbridge", "finnhub") if listing.endswith(".US") else ("longbridge",)
 
 

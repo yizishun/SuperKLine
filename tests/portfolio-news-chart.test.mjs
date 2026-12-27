@@ -67,6 +67,7 @@ function fixture(t, symbol = cn) {
     const updated = Math.floor(Date.now() / 1000)
     const reports = items.flatMap(item => [item, ...item.related])
     const providers = us ? ['longbridge', 'finnhub'] : ['longbridge']
+    if (reports.some(item => item.provider === 'futu')) providers.push('futu')
     const sources = providers.map(provider =>
       ({ provider, state: 'ok', updated, count: reports.filter(item => item.provider === provider).length }))
     request.resolve({ ok: true, symbol: request.args.symbol, model: 'test', items, updated, sources })
@@ -181,6 +182,30 @@ test('jumping between source filters keeps the selected publisher of a grouped U
   assert.equal(find('[data-nc-source=""]').getAttribute('aria-pressed'), 'true')
   assert.equal(find('.nc-dock h3').textContent, '长桥报道')
   assert.deepEqual(requests.map(req => req.name), ['news_feed'])
+})
+
+test('a mainland Futu marker uses its own source, time and full-text reference and opens the same story in News', async t => {
+  const { find, all, requests, respond } = fixture(t)
+  const futu = { ...article(2, '个股快讯', time(12, '10:21')), provider: 'futu', id: 'futu:2', ref: 'futu-2' }
+  await respond([article(1, '长桥公告', time(13, '10:21')), futu])
+  assert.equal(all('[data-nc-marker]').length, 2)
+  assert.equal(find('[data-nc-source="finnhub"]'), null)
+  find('[data-nc-filter]').click()
+  find('[data-nc-source="futu"]').click()
+  assert.equal(all('[data-nc-marker]').length, 1)
+  assert.equal(find('[data-nc-toggle]').textContent, '资讯 · 富途')
+  find('[data-nc-marker]').click()
+  assert.match(find('.nc-time').textContent, /10:21 北京.*示例媒体 · 富途/)
+  assert.deepEqual(requests.map(req => req.name), ['news_feed'])
+  find('.nc-dock [data-news-analyze]').click()
+  assert.deepEqual(structuredClone(requests.at(-1).args), { symbol: cn, mode: 'detail', refs: [futu.ref] })
+  requests.at(-1).resolve({ ok: false, error: 'incomplete' })
+  await setImmediate()
+  assert.match(find('.nc-dock .pn-ai-error').textContent, /已停止解读/)
+  find('[data-nc-news]').click()
+  assert.equal(find('#newsWorkspacePanel h3').textContent, '个股快讯')
+  assert.match(find('#newsWorkspacePanel .pn-reader').textContent, /示例媒体 · 富途/)
+  assert.deepEqual(requests.map(req => req.name), ['news_feed', 'news_analyze'])
 })
 
 test('after-close news stays pending until the next candle and the guide follows chart movement', async t => {
