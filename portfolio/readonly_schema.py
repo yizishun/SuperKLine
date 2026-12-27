@@ -103,9 +103,9 @@ class Signals(Query):
 
 
 class ResearchRecords(Query):
-    """只读查询今日研究统计、最近记录和已有报告。可用 job_id 查详情，或 section=watch 查看 AI 观察名单、条件和进展。可按 symbol 筛选。"""
+    """只读查询今日研究统计、最近记录和已有报告。用 job_id 查报告，section=watch 查看 AI 观察，section=schedule 查看各市场主动研究安排和最近报告。"""
 
-    section: Literal["records", "watch"] = "records"
+    section: Literal["records", "watch", "schedule"] = "records"
     symbol: Symbol | None = None
     job_id: int | None = Field(default=None, ge=1, le=10**18-1)
     limit: Limit = 15

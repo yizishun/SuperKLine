@@ -1,0 +1,234 @@
+<style>
+#researchSchedule .controls { padding-bottom:3px; }
+#researchSchedule .rules { padding-top:6px; line-height:1.6; }
+#researchSchedule .rules .help { margin-top:3px; }
+#researchSchedule .market { padding:0; }
+#researchSchedule .market[open] { padding-bottom:10px; }
+#researchSchedule details.market summary { width:100%; padding:9px 0; margin:0; }
+#researchSchedule .market summary strong { color:var(--text); font-size:13px; font-weight:600; }
+#researchSchedule .market summary small { margin-left:12px; }
+#researchSchedule .market table { margin-top:0; }
+#researchSchedule .market th:first-child { width:172px; }
+#researchSchedule .market th:nth-child(2),#researchSchedule .market th:nth-child(4) { width:18%; }
+#researchSchedule .market th:nth-child(3) { width:auto; }
+#researchSchedule .market tbody tr:last-child td { border-bottom:none; }
+#researchSchedule .market td { padding-block:6px; }
+#researchSchedule .market label { display:inline-flex; align-items:center; gap:8px; white-space:nowrap; }
+#researchSchedule input[type=time] { width:108px; padding:3px 5px; }
+#researchSchedule .market td:last-child button,#scheduleAll { color:#ac4800; }
+#scheduleEmpty:not(:empty) { padding:24px 0; text-align:center; color:var(--text-soft); }
+#scheduleScope { text-align:right; }
+#scheduleNext { font-size:12px; }
+@media(max-width:820px) {
+  #researchSchedule .market th:first-child { width:155px; }
+}
+@media(max-width:680px) {
+  #scheduleNext { font-size:11px; }
+  #researchSchedule .market tbody tr { grid-template-columns:145px minmax(0,1fr) 34px; align-items:center; gap:4px 8px; }
+  #researchSchedule .market td { padding:0; }
+  #researchSchedule .market td:nth-child(2) { grid-area:2/1; }
+  #researchSchedule .market td:nth-child(3) { grid-area:1/2; }
+  #researchSchedule .market td:nth-child(4) { grid-area:2/2/3/4; }
+  #researchSchedule .market td:nth-child(5) { grid-area:1/3; }
+  #researchSchedule .market td:nth-child(2):before { content:'今日　'; }
+  #researchSchedule .market td:nth-child(4):before { content:'下次　'; }
+  #researchSchedule .market td:is(:nth-child(2),:nth-child(4)) { font-size:11px; color:var(--text-soft); }
+  #researchSchedule .market label { gap:6px; }
+  #researchSchedule .market summary small { margin-left:7px; }
+}
+</style>
+<div class="barline">
+  <h2>今日统计</h2><small id="scheduleDate"></small>
+  <span class="tools" id="scheduleNext"></span>
+</div>
+<dl class="metrics" id="scheduleMetrics"></dl>
+<div class="controls">
+  <label><input id="scheduleEnabled" role="switch" type="checkbox">主动研究</label>
+  <label><input id="schedulePre" role="switch" type="checkbox">盘前</label>
+  <label><input id="scheduleNoon" role="switch" type="checkbox">午间</label>
+  <label><input id="schedulePost" role="switch" type="checkbox">盘后</label>
+  <button class="btn action" id="scheduleSave" disabled>保存设置</button>
+  <button class="btn" id="scheduleReset" hidden>重载设置</button>
+  <small id="scheduleNotice" role="status"></small>
+</div>
+<p id="scheduleHint" class="help"></p>
+<details class="rules" id="scheduleRules">
+  <summary>查看触发条件和额度规则</summary>
+  <p class="help">主动研究和「研究记录」里的自动研究都需开启。市场沿用「盯盘」中的选择，自动盯盘总开关仅控制行情扫描。</p>
+  <p class="help">各市场每个交易日的每个时段最多执行一次。改时间不会重跑。电脑需保持唤醒，面板服务需运行。通常在计划时间后 30 分钟内启动，盘前须在开市前启动，A 股和港股午间须在下午开市前启动。错过后不补跑。</p>
+  <p class="help">交易所离线日历覆盖 A 股、港股 2026–2027 年，美股 2026–2028 年。超出范围会暂停并提示更新。半日市跳过午间研究，盘后研究按收市提前的时长同步提前。</p>
+  <p class="help">每次启动使用 1 次 Codex 普通额度，不占紧急预留。今日统计只计主动研究，剩余额度与其他普通研究共用，每日按北京时间归零。</p>
+</details>
+<div class="barline">
+  <h2>市场时刻表</h2>
+  <small id="scheduleScope" class="tools">按当地时间设置，执行时间显示为北京时间</small>
+</div>
+<div id="scheduleMarkets"></div>
+<div class="barline">
+  <h2>最近市场研究</h2>
+  <button class="tools" id="scheduleAll">查看全部记录 ›</button>
+</div>
+<table id="scheduleHistory" aria-label="最近主动研究" hidden>
+  <thead><tr><th>市场 / 时段</th><th>时间 / 来源</th><th>状态</th><th>研究结论或原因</th><th>操作</th></tr></thead>
+  <tbody></tbody>
+</table>
+<div id="scheduleEmpty" role="status"></div>
+<script>
+window.createResearchSchedule=({load,selectDetail,scheduledRecords,stamp,metricGrid,statuses,pending,taskRow})=>{
+  const names={CN:'A 股',HK:'港股',US:'美股'};
+  const zones={CN:'北京时间',HK:'香港时间',US:'纽约时间'};
+  const phases={pre:'盘前',noon:'午间',post:'盘后'};
+  const states={...statuses,pending:'待执行',off:'已关闭',missed:'已错过',closed:'休市'};
+  const enabled=$('#scheduleEnabled'),save=$('#scheduleSave'),reload=$('#scheduleReset'),notice=$('#scheduleNotice');
+  const switches={pre:$('#schedulePre'),noon:$('#scheduleNoon'),post:$('#schedulePost')};
+  const history=$('#scheduleHistory'),all=$('#scheduleAll');
+  const groups={},rows={},times={};
+  const controlsList=[enabled,...Object.values(switches)];
+  let data,base,conflict=false,busy=false;
+  function limits(market,phase){
+    if(phase==='pre')return ['07:00','09:29'];
+    if(phase==='post')return [market==='CN'?'15:00':'16:00','20:00'];
+    return [market==='HK'?'12:00':'11:30',market==='US'?'13:30':'12:59'];
+  }
+  function makeGroup(market){
+    const title=names[market],group=el('details',''),summary=el('summary',''),info=el('small','');
+    group.className='market';
+    group.dataset.market=market;
+    groups[market]={group,info};
+    summary.append(el('strong',title),info);
+    const table=el('table',''),body=el('tbody',''),head=table.createTHead().insertRow();
+    table.setAttribute('aria-label',title+'主动研究时间');
+    for(const text of ['时段 / 当地时间','今日 · 北京时间','状态','下次 · 北京时间','记录'])head.append(el('th',text));
+    rows[market]={};
+    times[market]={};
+    for(const [phase,label] of Object.entries(phases)){
+      const row=body.insertRow(),wrap=el('label',label),input=el('input','');
+      const [min,max]=limits(market,phase);
+      Object.assign(input,{type:'time',min,max,required:true,title:zones[market]+' '+min+' – '+max});
+      input.setAttribute('aria-label',title+' '+label+'计划时间，'+zones[market]);
+      input.dataset.market=market;
+      input.dataset.phase=phase;
+      controlsList.push(input);
+      times[market][phase]=input;
+      wrap.append(input);
+      row.insertCell().append(wrap);
+      rows[market][phase]={at:row.insertCell(),status:row.insertCell(),next:row.insertCell(),link:row.insertCell()};
+    }
+    table.append(body);
+    group.append(summary,table);
+    $('#scheduleMarkets').append(group);
+  }
+  for(const market in names)makeGroup(market);
+  function values(){
+    const phases={},result={};
+    for(const key in switches)phases[key]=switches[key].checked;
+    for(const m in times){
+      result[m]={};
+      for(const key in times[m])result[m][key]=times[m][key].value;
+    }
+    return {enabled:enabled.checked,phases,times:result};
+  }
+  function edited(){
+    if(!base)return false;
+    const s=base.settings;
+    return enabled.checked!==s.enabled||Object.keys(phases).some(p=>switches[p].checked!==s.phases[p]||
+      Object.keys(times).some(m=>times[m][p].value!==s.times[m][p]));
+  }
+  function controls(writing){
+    busy=writing;
+    for(const input of controlsList)input.disabled=busy;
+    for(const button of $('#researchSchedule').querySelectorAll('button'))button.disabled=busy;
+    save.disabled=busy||!edited()||conflict;
+    reload.hidden=!conflict;
+  }
+  function notify(text,bad=false){
+    notice.textContent=text;
+    notice.classList.toggle('warning',bad);
+  }
+  for(const field of controlsList){
+    field.oninput=()=>{
+      if(!conflict)notify(edited()?'尚未保存':'');
+      controls(busy);
+    };
+  }
+  save.onclick=()=>{
+    const invalid=controlsList.find(input=>!input.checkValidity());
+    if(invalid){
+      const {market,phase}=invalid.dataset;
+      notify(names[market]+phases[phase]+'时间须在 '+invalid.min+' 至 '+invalid.max+' 之间。',true);
+      groups[market].group.open=true;
+      invalid.focus();
+      return;
+    }
+    notify('正在保存…');
+    load({op:'scheduleSettings',revision:base.revision,settings:values()});
+  };
+  reload.onclick=()=>load(null,true);
+  all.onclick=scheduledRecords;
+  function fill(slot){
+    const row=rows[slot.market][slot.phase];
+    for(const key of ['at','next']){
+      row[key].textContent=stamp(slot[key]).slice(5,16)||'—';
+      row[key].title=slot[key]?stamp(slot[key])+' 北京时间':'';
+    }
+    const state=slot.message&&['closed','off','pending'].includes(slot.status)?slot.message:states[slot.status];
+    row.status.textContent=state;
+    row.status.classList.toggle('warning',slot.status==='failed');
+    if(slot.message&&slot.message!==state)row.status.append(el('small',slot.message));
+    row.link.replaceChildren();
+    if(slot.job){
+      const link=el('button',slot.status==='done'?'报告':'详情');
+      link.setAttribute('aria-label','查看 '+names[slot.market]+phases[slot.phase]+link.textContent);
+      link.onclick=()=>selectDetail(slot.job);
+      row.link.append(link);
+    }
+  }
+  function render(response,post,force){
+    const previous=data;
+    data=response;
+    const {settings:s,stats:n,markets,slots}=data;
+    if(force||post||(!edited()&&!conflict)){
+      base={settings:s,revision:data.revision};
+      enabled.checked=s.enabled;
+      for(const phase in switches)switches[phase].checked=s.phases[phase];
+      for(const m in times)for(const phase in times[m])times[m][phase].value=s.times[m][phase];
+      conflict=false;
+      notify(post?'设置已保存':'');
+    }else if(base.revision!==data.revision){
+      conflict=true;
+      notify('设置已在其他页面更新，请重载。',true);
+    }
+    for(const market in groups){
+      const {group,info}=groups[market],on=markets.includes(market);
+      if(!previous||on!==previous.markets.includes(market))group.open=on;
+      const day=slots.find(slot=>slot.market===market)?.day;
+      info.textContent=[zones[market],day,!on&&'盯盘市场已关闭'].filter(Boolean).join(' · ');
+    }
+    for(const slot of slots)fill(slot);
+    const next=slots.filter(slot=>slot.next&&markets.includes(slot.market)).sort((a,b)=>a.next-b.next)[0];
+    const paused=!data.researchEnabled?'请先在「研究记录」开启自动研究并保存。':
+      !s.enabled?'主动研究已关闭。':!markets.length?'请先在「盯盘」选择需要研究的市场。':
+      !Object.values(s.phases).some(Boolean)?'所有研究时段均已关闭。':'';
+    $('#scheduleDate').textContent=stamp(data.now).slice(0,10)+' · 北京时间';
+    $('#scheduleNext').textContent=!paused&&next?'下次 '+stamp(next.next).slice(5,16)+' · '+names[next.market]+phases[next.phase]:'';
+    metricGrid($('#scheduleMetrics'),[['Codex 已调用',n.calls],['已完成',n.success],['失败',n.failed],
+      ['放弃',n.dropped],['排队或研究中',data.items.filter(pending).length],['普通额度剩余',n.normalRemaining]]);
+    $('#scheduleHint').textContent=paused||'仅研究已开启的市场，每次使用 1 次 Codex 普通额度。保存后生效。';
+    const items=data.items.slice(0,6);
+    history.querySelector('tbody').replaceChildren(...items.map(taskRow));
+    history.hidden=!items.length;
+    $('#scheduleEmpty').textContent=items.length?'':'暂无主动研究记录。';
+    return (paused||(!next&&data.error)?'已暂停':'已开启')+' · '+stamp(data.now).slice(11)+' 更新';
+  }
+  function failure(err){
+    conflict=err.status===409;
+    notify(conflict?'设置已变更，请重载后再修改。':err.status===400?err.message:'未收到保存结果，请刷新核对。',true);
+  }
+  function reset(){
+    data=base=null;
+    conflict=$('#scheduleRules').open=false;
+    history.querySelector('tbody').replaceChildren();
+  }
+  return {controls,render,reset,failure,loaded:()=>!!data,pending:()=>data?.items.some(pending)};
+};
+</script>

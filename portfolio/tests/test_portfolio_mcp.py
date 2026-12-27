@@ -215,6 +215,14 @@ class LocalQueries(unittest.TestCase):
                 self.assertFalse((await client.post(path,json=body)).json()["settings"]["news"])
                 self.assertEqual((await client.post(path,json=body)).status_code,409)
                 self.assertEqual((await client.post(path,json={"op":"watchAction","action":"create"})).status_code,400)
+                daily = (await client.get(path+"?schedule=1")).json()
+                self.assertEqual(len(daily["slots"]),9)
+                self.assertEqual(daily["stats"]["calls"],0)
+                daily["settings"]["times"]["CN"]["pre"] = "08:55"
+                edit = dict(op="scheduleSettings",revision=daily["revision"],settings=daily["settings"])
+                self.assertEqual((await client.post(path,json=edit)).json()["settings"],daily["settings"])
+                self.assertEqual((await client.post(path,json=edit)).status_code,409)
+                self.assertEqual((await client.post(path,json=dict(edit,force=True))).status_code,400)
                 return number
 
         with patch.object(research_worker,"wake"),patch.object(research_worker.codex,"run") as model:
@@ -225,6 +233,8 @@ class LocalQueries(unittest.TestCase):
             self.assertEqual(self.query("research_records",job_id=number).json()["item"]["id"],number)
             self.assertFalse(self.query("research_records",section="watch").json()["newsEnabled"])
             self.assertFalse(self.query("research_records",section="watch",job_id=number).json()["ok"])
+            self.assertEqual(len(self.query("research_records",section="schedule").json()["slots"]),9)
+            self.assertFalse(self.query("research_records",section="schedule",symbol="ABC.US").json()["ok"])
             model.assert_not_called()
 
 

@@ -226,7 +226,8 @@ def prepare(db, task, ts):
     if w:
         task["observation"] = {k:w[k] for k in ("symbol","reason","sourceSymbol","conditions","until")}
     child = any(x.get("trigger") == "immediate" for x in task["leads"])
-    task["watchLimits"] = dict(markets=list(scope), related=0 if child else s["related"],
+    markets = [task["market"]] if "schedule" in task else list(scope)
+    task["watchLimits"] = dict(markets=markets, related=0 if child else s["related"],
                                days=s["days"], maxDays=s["maxDays"], news=s["news"],
                                immediate=s["immediate"] and not child)
     return Guard(state["revision"], store.config(db)["revision"], code, scope,
@@ -340,6 +341,9 @@ def apply(db, task, source, report, ts, guard):
             _log(db, code, "ignored", ts, "观察条件未通过校验", source)
             continue
         target = plan["symbol"]
+        if store.market_for(target) not in limits["markets"]:
+            _log(db, target, "ignored", ts, "不在本次研究范围内", source)
+            continue
         main = target == code
         if (target in seen or (main and plan["action"] == "research")
                 or (not main and (plan["action"] == "stop" or len(seen - {code}) >= limits["related"]))):

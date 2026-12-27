@@ -5,9 +5,11 @@ import threading
 import time
 from contextlib import asynccontextmanager
 
+import research_brief
 import research_codex as codex
 import research_conditions as conditions
 import research_leads as leads
+import research_schedule as schedule
 import research_store as store
 import research_watch as watch
 import research_watch_news as watch_news
@@ -16,7 +18,7 @@ import scan_priority
 import scan_store
 
 SCREEN_INTERVAL = 300
-_EVENTS = {k: threading.Event() for k in ("ingest", "screen", "codex", "watch", "watch_news")}
+_EVENTS = {k: threading.Event() for k in ("ingest", "screen", "codex", "watch", "watch_news", "schedule")}
 _ERRORS = set()
 _CANCEL = threading.Event()
 
@@ -234,6 +236,9 @@ def _refresh(item, ts):
     """Require a fresh, still material price signal. News can stand on its own."""
     if item["kind"] == "manual":
         return True
+    if item["kind"] == "scheduled":
+        with store.transaction() as db:
+            return schedule.permitted(db, item, ts)
     if item["kind"] == "watch":
         return conditions.refresh(item, ts)
     if item["kind"] == "news":
@@ -296,8 +301,11 @@ def dispatch(stop):
         identity = row["id"]
         revision = store.config(db)["revision"]
         original = store.evidence(db,identity)
+        scheduled = row["kind"] == "scheduled"
     try:
         items = _active(original,ts)
+        if scheduled and items:
+            brief = research_brief.context(row["market"], ts)
     except Exception:
         # Temporary source failure: defer this symbol and let others proceed.
         with store.transaction(True) as db:
@@ -313,6 +321,8 @@ def dispatch(stop):
             return False
         scope = scan_store.market_scope()
         items = [e for e in items if e["expires"]>ts and _permitted(e,scope) and watch.allowed(db,e,ts)]
+        if scheduled and items and not schedule.permitted(db, items[0], ts):
+            items = []
         if not items:
             store.drop(db,ts,"触发条件已失效","id=?",(identity,))
             return True
@@ -329,9 +339,13 @@ def dispatch(stop):
         # A call remains reserved across external I/O. Count only after Popen.
         db.execute("UPDATE jobs SET status='running',message='' WHERE id=?",(identity,))
         history = [dict(h) for h in db.execute("""SELECT finished time,summary,conclusion FROM jobs
-            WHERE symbol=? AND status='done' ORDER BY finished DESC LIMIT 3""",(row["symbol"],))]
+            WHERE symbol=? AND market=? AND status='done' ORDER BY finished DESC,id DESC LIMIT ?""",
+            (row["symbol"],row["market"],2 if scheduled else 3))]
         task = dict(symbol=row["symbol"],name=row["name"],market=row["market"],reason=row["reason"],
-                    leads=items,history=history)
+                    leads=[] if scheduled else items,history=history)
+        if scheduled:
+            lead = items[0]
+            task["schedule"] = dict(brief, phase=lead["phase"], day=lead["day"], at=lead["stamp"])
         guard = watch.prepare(db, task, ts)
         _CANCEL.clear()
 
@@ -344,8 +358,7 @@ def dispatch(stop):
     try:
         report = codex.run(task,stop=_CANCEL,on_started=started)
         try:
-            current = _active(items, now())
-            message = "" if current else "研究期间线索已失效，仅供回顾"
+            message = "" if scheduled or _active(items, now()) else "研究期间线索已失效，仅供回顾"
         except Exception:
             message = "完成时行情无法复核，仅供回顾"
     except codex.ResearchError as exc:
@@ -357,6 +370,8 @@ def dispatch(stop):
     finished = now()
     with store.transaction(True) as db:
         if report:
+            if scheduled and not schedule.permitted(db, items[0], finished, finishing=True):
+                message = "研究期间设置已变化，仅供回顾"
             db.execute("UPDATE control SET backoff=0")
             db.execute("""UPDATE jobs SET status='done',message=?,finished=?,summary=?,conclusion=?,report=?
                           WHERE id=?""", (message,finished,report["summary"],report["conclusion"],
@@ -396,6 +411,10 @@ def _poll(name, stop):
             elif name == "watch":
                 conditions.poll(stop)
                 delay = 30
+            elif name == "schedule":
+                if schedule.poll(now()):
+                    _EVENTS["codex"].set()
+                delay = 15
             elif name == "watch_news":
                 if not watch_news.run_due(stop):
                     _ERRORS.add(name)
@@ -414,7 +433,8 @@ def _poll(name, stop):
 
 def health():
     warnings = {"ingest":"接收线索","news":"读取新闻","priority":"读取重点名单","market":"读取行情",
-                "screen":"全市场筛选","codex":"调度 Codex","watch":"复核观察条件","watch_news":"追踪观察新闻"}
+                "screen":"全市场筛选","codex":"调度 Codex","watch":"复核观察条件","watch_news":"追踪观察新闻",
+                "schedule":"主动研究调度"}
     parts = [label for key,label in warnings.items() if key in _ERRORS]
     return "、".join(parts) + "暂时异常，正在重试。" if parts else ""
 

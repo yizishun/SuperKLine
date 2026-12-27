@@ -8,6 +8,7 @@
 #researchCenter .heading > button[aria-pressed=true]:after { content:""; position:absolute; bottom:-1px; left:0; right:0; height:2px; background:var(--accent); }
 #researchCenter .heading > button:disabled { cursor:default; opacity:.6; }
 #researchSimulation { display:flex; gap:4px; align-items:center; }
+#researchCenter #researchClose { gap:0; }
 #researchCenter .tools { margin-left:auto; gap:6px; }
 #researchCenter .btn { display:inline-flex; align-items:center; gap:5px; }
 #researchCenter svg { width:14px; height:14px; }
@@ -93,21 +94,28 @@
   #researchCenter .barline { gap:7px; }
   #researchCenter tbody tr { column-gap:7px; }
 }
+@media(max-width:370px) {
+  #researchCenter .heading { column-gap:6px; }
+  #researchCenter .heading > button { font-size:12px; }
+  #researchCenter #researchClose span { display:none; }
+}
 </style>
 <section id="researchCenter" aria-label="研究中心" hidden>
   <div class="sheet">
     <nav class="heading" aria-label="研究中心页面">
       <button id="researchRecordsTab" aria-controls="researchList" aria-pressed="true">研究记录</button>
       <button id="researchWatchTab" aria-controls="researchWatch" aria-pressed="false">AI 观察</button>
+      <button id="researchScheduleTab" aria-controls="researchSchedule" aria-pressed="false">主动研究</button>
       <button id="researchSimulation" disabled title="模拟投资将在后续开放" aria-label="模拟投资，后续开放">模拟投资<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg></button>
       <small id="researchState"></small>
       <div class="tools">
         <button class="btn" id="researchRefresh" aria-label="刷新研究中心"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg><span>刷新</span></button>
-        <button class="btn" id="researchClose">返回图表</button>
+        <button class="btn" id="researchClose" aria-label="返回图表">返回<span>图表</span></button>
       </div>
     </nav>
     <div id="researchError" role="status"></div>
     <div id="researchWatch" hidden><!-- research-watch --></div>
+    <div id="researchSchedule" hidden><!-- research-schedule --></div>
     <div id="researchList" hidden>
       <div class="barline">
         <h2>今日统计</h2><small id="researchDate"></small>
@@ -138,7 +146,8 @@
         </select>
         <select id="researchKind" aria-label="筛选触发来源">
           <option value="">全部来源</option><option value="market">行情</option><option value="news">新闻</option>
-          <option value="watch">AI 观察</option><option value="mixed">多来源</option><option value="manual">手动</option>
+          <option value="watch">AI 观察</option><option value="scheduled">主动研究</option>
+          <option value="mixed">多来源</option><option value="manual">手动</option>
         </select>
         <div class="tools lookup">
           <input type="search" id="researchSymbol" aria-label="含交易所的证券代码" placeholder="如 600000.SH、AAPL.US" maxlength="30" autocapitalize="characters">
@@ -150,7 +159,7 @@
       <small id="researchCost"></small>
       <div id="researchFeedback" role="status"></div>
       <table id="researchTable" aria-label="研究记录" hidden>
-        <thead><tr><th>证券 / 代码</th><th>时间 / 来源</th><th>状态</th><th>研究结论或原因</th><th>操作</th></tr></thead>
+        <thead><tr><th>证券 / 市场</th><th>时间 / 来源</th><th>状态</th><th>研究结论或原因</th><th>操作</th></tr></thead>
         <tbody></tbody>
       </table>
       <div id="researchEmpty" role="status"></div>
@@ -177,15 +186,19 @@ window.portfolioResearch=(()=>{
   const fields={enabled:$('#researchEnabled'),limit:$('#researchLimit'),reserve:$('#researchReserve'),screen:$('#researchScreen'),screenLimit:$('#researchScreenLimit')};
   const table=$('#researchTable'),body=table.querySelector('tbody'),article=$('#researchArticle');
   const statuses={queued:'排队中',running:'研究中',done:'已完成',failed:'失败',dropped:'已放弃',screening:'筛选中'};
-  const kinds={market:'行情',news:'新闻',mixed:'多来源',manual:'手动',watch:'AI 观察'};
+  const kinds={market:'行情',news:'新闻',mixed:'多来源',manual:'手动',watch:'AI 观察',scheduled:'主动研究'};
   const conclusions={skip:'暂不跟进',watch:'继续关注',review:'需要复核'};
   const clock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',
     hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
   const stamp=t=>t?clock.format(t*1000):'—';
   const pending=item=>['queued','running','screening'].includes(item.status);
-  const recordsTab=$('#researchRecordsTab'),watchTab=$('#researchWatchTab'),watchView=$('#researchWatch');
-  const watch=window.createResearchWatch({load,selectDetail,selectScope,stamp,metricGrid});
-  let timer,request,writing,data,detail,base,conflict,scope='',id=0,offset=0,observing=false;
+  const recordsTab=$('#researchRecordsTab');
+  const watch={tab:$('#researchWatchTab'),view:$('#researchWatch'),path:'research?watch=1',
+    ...window.createResearchWatch({load,selectDetail,selectScope,stamp,metricGrid})};
+  const plan={tab:$('#researchScheduleTab'),view:$('#researchSchedule'),path:'research?schedule=1',
+    ...window.createResearchSchedule({load,selectDetail,scheduledRecords,stamp,metricGrid,statuses,pending,taskRow})};
+  const sections=[watch,plan];
+  let timer,request,writing,data,detail,base,conflict,scope='',id=0,offset=0,section=null;
 
   function inputs(){
     return Object.fromEntries(Object.entries(fields).map(([key,input])=>
@@ -199,8 +212,11 @@ window.portfolioResearch=(()=>{
     notice.classList.toggle('warning',bad);
   }
   function controls(){
-    recordsTab.disabled=watchTab.disabled=!!writing;
-    watch.controls(!!writing);
+    recordsTab.disabled=!!writing;
+    for(const page of sections){
+      page.tab.disabled=!!writing;
+      page.controls(!!writing);
+    }
     for(const input of Object.values(fields))input.disabled=!!writing;
     save.disabled=!!writing||!edited()||conflict;
     reset.hidden=!conflict;
@@ -276,12 +292,12 @@ window.portfolioResearch=(()=>{
   function taskRow(item){
     const row=el('tr',''),stock=el('td',''),action=el('td','');
     const name=el('button',item.name||item.symbol),link=el('button',item.status==='done'?'报告':'详情');
-    name.onclick=()=>selectScope(item.symbol);
     link.onclick=()=>selectDetail(item.id);
-    link.setAttribute('aria-label','查看 '+item.symbol+' '+link.textContent);
+    name.onclick=item.kind==='scheduled'?link.onclick:()=>selectScope(item.symbol);
+    link.setAttribute('aria-label','查看 '+(item.symbol||item.name)+' '+link.textContent);
     name.disabled=link.disabled=!!writing;
     stock.append(name);
-    if(item.symbol!==name.textContent)stock.append(el('small',item.symbol));
+    if(item.symbol&&item.symbol!==name.textContent)stock.append(el('small',item.symbol));
     action.append(link);
     const status=cell(statuses[item.status],conclusions[item.conclusion]);
     if(item.status==='failed')status.className='warning';
@@ -341,7 +357,7 @@ window.portfolioResearch=(()=>{
       if(detail.outcomes?.length){
         const changes=el('ul',''),open=el('button','查看 AI 观察名单 ›');
         changes.append(...detail.outcomes.map(row=>el('li',row.symbol+' · '+row.message)));
-        open.onclick=()=>selectTab(true);
+        open.onclick=()=>selectTab(watch);
         lines.push(el('h4','AI 观察'),changes,open);
       }
       if(report.sources?.length){
@@ -357,7 +373,8 @@ window.portfolioResearch=(()=>{
         const price=Number.isFinite(lead.price)?'价格 '+lead.price:'';
         const move=Number.isFinite(lead.change)?(lead.change>0?'+':'')+lead.change.toFixed(2)+'%':'';
         const entry=el('li',[lead.title,price,move].filter(Boolean).join(' · '));
-        entry.append(el('small','　'+[kinds[lead.kind],lead.source,stamp(lead.stamp)].filter(Boolean).join(' · ')));
+        const labels=new Set([kinds[lead.kind],lead.source,stamp(lead.stamp)].filter(Boolean));
+        entry.append(el('small','　'+[...labels].join(' · ')));
         list.append(entry);
       }
       lines.push(el('h4','研究线索'),list);
@@ -367,13 +384,15 @@ window.portfolioResearch=(()=>{
       lines.push(el('p','研究结果反映生成时的资料，请结合最新行情核对。'),el('small',usage.filter(([,n])=>Number.isFinite(n)).map(([k,n])=>k+' '+n).join(' · ')));
     }
     article.replaceChildren(...lines);
-    $('#researchSame').disabled=$('#researchChart').disabled=false;
+    for(const button of [$('#researchSame'),$('#researchChart')]){
+      button.hidden=button.disabled=item.kind==='scheduled'||!item.symbol;
+    }
   }
 
   function schedule(){
     clearTimeout(timer);
     if(panel.hidden||document.hidden||id&&detail&&!pending(detail.item))return;
-    const active=id||!observing&&(data?.stats.running||data?.stats.queued||data?.items.some(pending));
+    const active=id||(section?section.pending?.():data?.stats.running||data?.stats.queued||data?.items.some(pending));
     timer=setTimeout(()=>load(),active?5000:30000);
   }
   async function load(post=null,reload=false){
@@ -385,13 +404,14 @@ window.portfolioResearch=(()=>{
     error.textContent='';
     if(writing==='settings')notify('正在保存…');
     if(writing==='run')feedback.textContent='正在提交研究任务…';
-    if(id&&!detail||(observing?watchView.hidden:!data))state.textContent='正在读取…';
+    const loading=id?!detail:section?section.view.hidden:!data;
+    if(loading)state.textContent='正在读取…';
     controls();
     const params=new URLSearchParams();
     if(scope)params.set('symbol',scope);
     if(filter.value)params.set('status',filter.value);
     if(kind.value)params.set('kind',kind.value);
-    const path=id?'research?id='+id:observing?'research?watch=1':params.toString()?'research?'+params:'research';
+    const path=id?'research?id='+id:section?section.path:params.toString()?'research?'+params:'research';
     let next=0,saved=false;
     try{
       let response=await api(post?'research':path,post?JSON.stringify(post):null,control.signal);
@@ -403,10 +423,10 @@ window.portfolioResearch=(()=>{
         showDetail();
         return;
       }
-      if(observing){
-        state.textContent=watch.render(response,post,reload);
+      if(section){
+        state.textContent=section.render(response,post,reload);
         error.textContent=response.error||'';
-        watchView.hidden=false;
+        section.view.hidden=false;
         return;
       }
       if(writing==='settings'&&path!=='research'){
@@ -436,21 +456,21 @@ window.portfolioResearch=(()=>{
       metrics();
     }catch(err){
       if(control!==request)return;
-      if(observing&&!id&&writing){
-        watch.failure(err,writing);
+      if(section&&!id&&writing){
+        section.failure(err,writing);
       }else if(writing==='settings'){
         conflict=saved||err.status===409;
         notify(saved?'设置已保存，读取记录失败，请重载。':conflict?'设置已变更，请重载后再修改。':'未收到保存结果，请刷新核对。',true);
       }else if(writing==='run'){
         feedback.textContent=[400,409,422,429].includes(err.status)?err.message:'未收到提交结果，请刷新核对任务记录后再试。';
       }else{
-        if(id&&!detail||(observing?watchView.hidden:!data))state.textContent='';
+        if(loading)state.textContent='';
         error.textContent=err.status===400?err.message:'读取失败，请刷新重试。';
       }
     }finally{
       if(control===request){
         request=writing=null;
-        if(!id&&!observing)tasks();
+        if(!id&&!section)tasks();
         controls();
         if(next)selectDetail(next);
         else schedule();
@@ -464,28 +484,35 @@ window.portfolioResearch=(()=>{
     detail=null;
     id=next;
     article.replaceChildren();
-    $('#researchSame').disabled=$('#researchChart').disabled=true;
-    recordsTab.setAttribute('aria-pressed',String(!observing||!!id));
-    watchTab.setAttribute('aria-pressed',String(observing&&!id));
-    $('#researchBack').textContent=observing?'‹ 返回 AI 观察':'‹ 返回研究记录';
-    listView.hidden=!!id||!data||observing;
-    watchView.hidden=!!id||!observing||!watch.loaded();
+    for(const button of [$('#researchSame'),$('#researchChart')])button.hidden=button.disabled=true;
+    recordsTab.setAttribute('aria-pressed',String(!section||!!id));
+    for(const page of sections){
+      page.tab.setAttribute('aria-pressed',String(section===page&&!id));
+      page.view.hidden=!!id||page!==section||!page.loaded();
+    }
+    $('#researchBack').textContent=section?'‹ 返回 '+section.tab.textContent:'‹ 返回研究记录';
+    listView.hidden=!!id||!data||!!section;
     detailView.hidden=!id;
     panel.scrollTop=id?0:offset;
     load();
   }
   function selectTab(next){
-    if(writing||(!id&&observing===next))return;
-    observing=next;
+    if(writing||(!id&&section===next))return;
+    section=next;
     offset=0;
     selectDetail(0);
   }
-  recordsTab.onclick=()=>selectTab(false);
-  watchTab.onclick=()=>selectTab(true);
-  function selectScope(code){
+  recordsTab.onclick=()=>selectTab(null);
+  for(const page of sections)page.tab.onclick=()=>selectTab(page);
+  function scheduledRecords(){
     if(writing)return;
-    if(observing)filter.value=kind.value='';
-    observing=false;
+    selectScope('','scheduled');
+  }
+  function selectScope(code,source=''){
+    if(writing)return;
+    if(section)filter.value=kind.value='';
+    if(source||code&&kind.value==='scheduled')kind.value=source;
+    section=null;
     scope=symbol.value=code;
     feedback.textContent='';
     offset=0;
@@ -505,7 +532,10 @@ window.portfolioResearch=(()=>{
     if(manual)load({op:'run',symbol:code});
     else selectScope(code);
   }
-  kind.onchange=filter.onchange=()=>{tasks();load()};
+  kind.onchange=filter.onchange=()=>{
+    if(kind.value==='scheduled'&&scope)selectScope('');
+    else {tasks();load()}
+  };
   lookup.onclick=()=>readSymbol(false);
   run.onclick=()=>readSymbol(true);
   symbol.oninput=()=>{feedback.textContent=''};
@@ -521,8 +551,10 @@ window.portfolioResearch=(()=>{
     clearTimeout(timer);
     request?.abort();
     request=writing=base=data=detail=null;
-    watch.reset();
-    watchView.hidden=true;
+    for(const page of sections){
+      page.reset();
+      page.view.hidden=true;
+    }
     conflict=false;
     $('#researchCounts').open=false;
     body.replaceChildren();
@@ -542,7 +574,7 @@ window.portfolioResearch=(()=>{
     panel.hidden=false;
     document.body.classList.add('analyzing');
     trigger.setAttribute('aria-expanded','true');
-    observing=false;
+    section=null;
     scope=symbol.value=code;
     filter.value=kind.value=feedback.textContent='';
     offset=panel.scrollTop=0;

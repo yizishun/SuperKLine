@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom'
 
 const read=file=>readFileSync(new URL('../portfolio/'+file,import.meta.url),'utf8')
 const page=read('research_center.html').replace('<!-- research-watch -->',()=>read('research_watch.html'))
+  .replace('<!-- research-schedule -->',()=>read('research_schedule.html'))
 const now=Date.UTC(2026,1,1,16,5)/1000
 const code='600000.XSHG'
 const settings={enabled:true,limit:30,reserve:6,screen:true,screenLimit:20}
@@ -268,12 +269,22 @@ test('research shares panel navigation, closes other views and opens a non-held 
     if(url.endsWith('/sources'))return response({auto:'自动'})
     if(url.endsWith('/accounts'))return response([{id:'demo',enabled:true,name:'测试券商',items:[],as_of:null}])
     if(url.endsWith('/research'))return response(initial)
+    if(url.endsWith('/monitor'))return response({now,revision:1,settings:{enabled:true,rise:5,fall:5,move:2,cooldown:30},
+      research:{...stats,enabled:true,limit:30,recent:marketJob},markets:[],priority:[],signals:[],totalCount:0,activeCount:0})
+    if(url.endsWith('/research?id=61'))return response(marketDetail)
     if(url.endsWith('/research?id=10'))return response(detail)
     if(url.includes('/initial?'))requests.push(new URL(url,w.location.href).searchParams)
     return response({structuredContent:{}})
   }
   w.eval([...w.document.scripts].map(script=>script.textContent).join('\n'))
   await setImmediate()
+  find('#monitorToggle').click()
+  await setImmediate()
+  assert.equal(find('#monitorLatest').textContent,'A 股 · 盘前研究 · 查看报告 ›')
+  find('#monitorLatest').click()
+  await setImmediate()
+  assert.match(find('#researchArticle').textContent,/盘前研究/)
+  assert.equal(find('#researchChart').hidden,true)
   find('#monitorToggle').click()
   find('#researchToggle').click()
   await setImmediate()
@@ -452,4 +463,139 @@ test('versioned pause, resume and confirmed removal never mutate personal tracki
   await setImmediate()
   find('#watchHistory').click()
   assert.match(find('#watchTable tbody').textContent,/已移除.*不再加入/)
+})
+
+const marketJob={...done,symbol:'',name:'A 股 · 盘前研究',id:61,kind:'scheduled',reason:'交易日盘前',summary:'盘前概览',
+  created:now+31200,started:now+31210,finished:now+31300,expires:now+33000}
+const marketDetail={item:marketJob,report:{...report,summary:'盘前概览'},leads:[{kind:'scheduled',title:'盘前',stamp:now-600}],
+  outcomes:[{symbol:code,message:'加入观察 <img>'}]}
+const scheduleSettings={enabled:true,phases:{pre:true,noon:true,post:true},times:{
+  CN:{pre:'08:45',noon:'12:00',post:'15:30'},HK:{pre:'09:00',noon:'12:15',post:'16:30'},
+  US:{pre:'09:00',noon:'12:00',post:'16:30'}}}
+const scheduled={now:now+36000,revision:2,settings:scheduleSettings,researchEnabled:true,markets:['CN'],
+  stats:{calls:1,success:1,dropped:0,failed:0,normalRemaining:5},items:[marketJob],
+  slots:Object.entries(scheduleSettings.times).flatMap(([market,times])=>Object.entries(times).map(([phase,time])=>{
+    const at=Date.parse('2026-02-02T'+time+(market==='US'?'-05:00':'+08:00'))/1000
+    const on=market==='CN',done=on&&phase==='pre'
+    return {market,phase,at,day:'2026-02-02',status:!on?'off':done?'done':'pending',job:done?61:0,
+      message:!on?'该市场已关闭':done?'':'等待开始',next:on?at+(done?86400:0):0}
+  }))}
+async function scheduleApp(t){
+  const a=app(t)
+  a.find('#researchToggle').click()
+  a.find('#researchScheduleTab').click()
+  assert.equal(a.requests[1].path,'research?schedule=1')
+  assert.equal(a.requests[0].signal.aborted,true)
+  a.requests[1].reply(scheduled)
+  await setImmediate()
+  return a
+}
+
+test('market sessions show local inputs, Beijing times, disabled markets, no manual runs and safe calendar messages',async t=>{
+  const {find,requests,tick}=await scheduleApp(t)
+  assert.equal(find('#researchList').hidden,true)
+  assert.equal(find('#researchSchedule').hidden,false)
+  assert.equal(find('#researchScheduleTab').getAttribute('aria-pressed'),'true')
+  assert.equal(find('#researchSimulation').disabled,true)
+  assert.ok(find('details[data-market=CN]').open)
+  assert.equal(find('details[data-market=HK]').open,false)
+  assert.equal(find('#scheduleMarkets').querySelectorAll('input[type=time]').length,9)
+  assert.match(find('#scheduleNext').textContent,/02-02 12:00.*A 股午间/)
+  assert.match(find('details[data-market=US]').textContent,/纽约时间.*已关闭.*02-02 22:00.*02-03 05:30/)
+  assert.equal(find('input[data-market=US][data-phase=post]').value,'16:30')
+  assert.deepEqual([...find('#scheduleMetrics').querySelectorAll('dd')].map(el=>el.textContent),['1','1','0','0','0','5'])
+  assert.equal(find('#researchSchedule #researchRun'),null)
+  assert.match(find('#scheduleHistory tbody').textContent,/盘前研究.*主动研究/)
+  const slots=scheduled.slots.map(x=>({...x,status:'closed',job:0,message:'半日休市 <img>',next:0}))
+  tick(30000)
+  requests[2].reply({...scheduled,slots,items:[]})
+  await setImmediate()
+  assert.equal(find('#scheduleNext').textContent,'')
+  assert.equal(find('#researchSchedule img'),null)
+  assert.match(find('#scheduleMarkets').textContent,/半日休市/)
+  assert.match(find('#scheduleEmpty').textContent,/暂无主动研究/)
+  assert.equal(find('#scheduleMarkets button'),null)
+  assert.ok(requests.every(r=>!r.body))
+})
+
+test('a scheduled report offers observation outcomes and return navigation without security-only actions',async t=>{
+  const {find,requests,actions}=await scheduleApp(t)
+  find('#scheduleMarkets button').click()
+  assert.equal(requests[2].path,'research?id=61')
+  requests[2].reply(marketDetail)
+  await setImmediate()
+  assert.match(find('#researchBack').textContent,/主动研究/)
+  assert.match(find('#researchArticle').textContent,/盘前研究.*加入观察 <img>/)
+  assert.equal(find('#researchArticle img'),null)
+  for(const id of ['#researchSame','#researchChart']){
+    assert.ok(find(id).hidden&&find(id).disabled)
+    find(id).click()
+  }
+  assert.equal(requests.length,3)
+  assert.equal(actions.includes(''),false)
+  find('#researchBack').click()
+  assert.equal(requests[3].path,'research?schedule=1')
+  requests[3].reply(scheduled)
+  await setImmediate()
+  find('#scheduleAll').click()
+  assert.equal(requests[4].path,'research?kind=scheduled')
+  requests[4].reply({items:[marketJob]})
+  await setImmediate()
+  assert.equal(find('#researchKind').value,'scheduled')
+  assert.match(find('#researchTable tbody').textContent,/盘前研究.*主动研究/)
+  find('#researchTable td button').click()
+  assert.equal(requests[5].path,'research?id=61')
+  requests[5].reply(marketDetail)
+  await setImmediate()
+  find('#researchArticle button').click()
+  assert.equal(requests[6].path,'research?watch=1')
+  requests[6].reply(watch)
+  await setImmediate()
+  assert.equal(find('#researchWatch').hidden,false)
+  assert.ok(requests.every(r=>!r.body))
+})
+
+test('market schedule drafts survive polls and validate each exchange before a revisioned save',async t=>{
+  const {find,change,requests,tick}=await scheduleApp(t)
+  const save=find('#scheduleSave')
+  for(const [m,p,value] of [['CN','pre','09:30'],['CN','post','14:59'],['HK','noon','11:59'],
+    ['HK','post','15:59'],['US','noon','13:31'],['US','post','20:01'],['US','pre','']]){
+    const sel='input[data-market='+m+'][data-phase='+p+']'
+    change(sel,value)
+    save.click()
+    assert.ok(find('details[data-market='+m+']').open)
+    assert.match(find('#scheduleNotice').textContent,/时间须在/)
+    assert.equal(requests.length,2)
+    change(sel,scheduleSettings.times[m][p])
+  }
+  const pre='input[data-market=CN][data-phase=pre]'
+  change(pre,'08:59')
+  find('#scheduleNoon').click()
+  tick(30000)
+  requests[2].reply(scheduled)
+  await setImmediate()
+  assert.equal(find(pre).value,'08:59')
+  assert.equal(find('#scheduleNoon').checked,false)
+  save.click()
+  save.click()
+  assert.equal(requests.length,4)
+  const settings={...scheduleSettings,phases:{...scheduleSettings.phases,noon:false},
+    times:{...scheduleSettings.times,CN:{...scheduleSettings.times.CN,pre:'08:59'}}}
+  assert.deepEqual(requests[3].body,{op:'scheduleSettings',revision:2,settings})
+  requests[3].reject({status:409})
+  await setImmediate()
+  assert.equal(save.disabled,true)
+  find('#scheduleReset').click()
+  requests[4].reply({...scheduled,revision:3})
+  await setImmediate()
+  assert.equal(find(pre).value,'08:45')
+  assert.equal(find('#scheduleNoon').checked,true)
+  find('#scheduleEnabled').click()
+  save.click()
+  assert.equal(requests[5].body.revision,3)
+  requests[5].reply({...scheduled,revision:4,settings:{...scheduleSettings,enabled:false}})
+  await setImmediate()
+  assert.match(find('#scheduleNotice').textContent,/设置已保存/)
+  assert.match(find('#researchState').textContent,/已暂停/)
+  assert.equal(find('#scheduleNext').textContent,'')
 })

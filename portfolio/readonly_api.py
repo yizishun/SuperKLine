@@ -20,6 +20,7 @@ import readonly_news
 import readonly_research
 import scan_worker
 import research_store
+import research_schedule
 import research_watch
 from futu_client import FutuError
 from readonly_schema import QUERIES
@@ -128,6 +129,14 @@ async def positions(section, valuation, broker, *, details):
 async def dispatch(tool, args):
     if tool == "research_records":
         code = args["symbol"]
+        if args.get("section") == "schedule":
+            if args["job_id"] or code:
+                return failure("invalid_query", "请使用研究记录查询单个标的或报告编号。")
+            data = await asyncio.to_thread(research_schedule.snapshot)
+            return dict(ok=True, source="本机主动研究", observed_at=data["now"], stats=data["stats"],
+                        enabled=data["researchEnabled"] and data["settings"]["enabled"],
+                        markets=data["markets"], slots=data["slots"], items=data["items"][:args["limit"]],
+                        warning=data["error"])
         if args.get("section") == "watch":
             if args["job_id"]:
                 return failure("invalid_query", "请在研究记录中按编号查看报告。")

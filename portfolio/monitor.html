@@ -319,7 +319,8 @@ window.portfolioMonitor=(()=>{
       const recent=stats.recent, link=$('#monitorLatest');
       link.hidden=!recent;
       if(recent){
-        link.textContent=recent.symbol+' · '+({done:'查看报告',running:'研究中',queued:'排队中'})[recent.status]+' ›';
+        const label=recent.kind==='scheduled'?recent.name:recent.symbol;
+        link.textContent=label+' · '+({done:'查看报告',running:'研究中',queued:'排队中'})[recent.status]+' ›';
         link.onclick=()=>window.portfolioResearch?.open('',recent.id);
       }
     }

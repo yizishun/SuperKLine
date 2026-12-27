@@ -59,6 +59,7 @@ import sector_trend
 import chart_presence
 import readonly_api
 import research_store
+import research_schedule
 import research_watch
 import research_worker
 import scan_priority
@@ -530,8 +531,16 @@ async def monitor(request):
         return error("本机盯盘记录暂不可用，请重试。", 503)
 
 
-def research_action(body, code, identity, status, kind, watch=False):
+def research_action(body, code, identity, status, kind, watch=False, schedule=False):
     selected = 0
+    if schedule or (body is not None and body.get("op") == "scheduleSettings"):
+        if body is not None:
+            with research_store.transaction(True) as db:
+                research_schedule.change(db, body, int(time.time()))
+            research_worker.wake()
+        data = research_schedule.snapshot()
+        data["error"] = data["error"] or research_worker.health()
+        return data
     if watch or (body is not None and body.get("op") in ("watchSettings", "watchAction")):
         if body is not None:
             with research_store.transaction(True) as db:
@@ -563,7 +572,8 @@ async def research(request):
                 return error("研究请求无效。")
         query = request.query_params
         data = await asyncio.to_thread(research_action, body, query.get("symbol",""), int(identity),
-                                       query.get("status",""), query.get("kind",""), query.get("watch") == "1")
+                                       query.get("status",""), query.get("kind",""), query.get("watch") == "1",
+                                       query.get("schedule") == "1")
         return JSONResponse(data)
     except research_store.Conflict:
         return error("其他页面已更新设置，请重新加载。", 409)
@@ -595,6 +605,7 @@ def application(host, root):
     page = page.replace("<!-- monitor -->", (BASE / "monitor.html").read_text(), 1)
     page = page.replace("<!-- research-center -->", (BASE / "research_center.html").read_text(), 1)
     page = page.replace("<!-- research-watch -->", (BASE / "research_watch.html").read_text(), 1)
+    page = page.replace("<!-- research-schedule -->", (BASE / "research_schedule.html").read_text(), 1)
     app = Starlette(
         lifespan=lifespan,
         routes=[
