@@ -55,6 +55,8 @@ import performance
 import sector
 import sector_tags
 import sector_trend
+import chart_presence
+import readonly_api
 
 opening_broker = ContextVar("opening_broker", default=DEFAULT_BROKER)
 
@@ -468,7 +470,7 @@ def application(host, root):
         "etf.html", "overlap.html", "foreign_funds.html", "fundamentals.html", "ownership.html", "company.html", "market.html",
         "industry_chain.html", "sector.html", "foreign_sector.html",
         "news_time.html", "news_returns.html", "news_event_returns.html", "news_events.html",
-        "news_review_days.html", "news_review.html", "news_chart.html", "news.html",
+        "news_review_days.html", "news_review.html", "news_chart.html", "news.html", "mcp_presence.html",
     ))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text().replace("<!-- portfolio-analysis -->", (BASE / "analysis.html").read_text(), 1)
@@ -493,6 +495,8 @@ def application(host, root):
             Route(root + "initial", initial),
             Route(root + "book", order_book),
             Route(root + "analysis/{part}", analysis, methods=["GET", "POST"]),
+            Route(root + "chart-presence", chart_presence.report, methods=["POST"]),
+            Route(root + "read/{tool}", readonly_api.read, methods=["POST"]),
             Route(root + "action", action, methods=["POST"]),
             Route(root + "import", upload, methods=["POST"]),
         ]

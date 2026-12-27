@@ -123,6 +123,23 @@ window.portfolioNews = (() => {
   };
   const title = a => a.title || a.summary?.slice(0,96) || text("未提供标题","Untitled");
   const articles = data => (data?.items||[]).flatMap(a=>[a,...(a.related||[])]);
+  // The reader and event tabs share a feed. The selected list row can remain
+  // in memory while its article is hidden, including on a narrow screen.
+  window.portfolioNewsContext = symbol => {
+    const s=current;
+    if (!s || s.chart || s.symbol!==symbol || document.hidden || !s.panel.isConnected || s.panel.hidden) return null;
+    const subpage=get(".pe-nav [data-pe-tab].active")?.dataset.peTab;
+    if (subpage==="active" || subpage==="archive") return {subpage};
+    if (window.portfolioEvents && subpage!=="news") return null;
+    const view={subpage:"news"};
+    const main=s.groups[s.index]?.main;
+    if (!s.busy && s.data?.symbol===symbol && typeof main?.title==="string" && main.title.trim() &&
+        typeof main.ref==="string" && /^[a-f0-9]{64}$/.test(main.ref) &&
+        get(".pn-reader article")?.getClientRects().length && !document.querySelector("dialog[open]")) {
+      view.selected_article={title:main.title,ref:main.ref};
+    }
+    return view;
+  };
   function caption(s) {
     const el=get(".pn-caption strong");
     el.textContent=s.name && s.name.length<=28 ? s.name : s.symbol;

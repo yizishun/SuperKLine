@@ -1,0 +1,68 @@
+<script>
+// The sandboxed chart is the only place that knows the actual viewport. Report
+// its endpoints, not all loaded bars or the enclosing account's chart commands.
+(()=>{
+  function snapshot(){
+    if(openingSymbol || !currentSymbol || !currentCandles.length || activeSecurityTab==='market' ||
+       lastChartPayload?.symbol!==currentSymbol || lastChartPayload.interval!==currentInterval ||
+       lastChartPayload.range_key && lastChartPayload.range_key!==currentRangeKey)return null;
+    const minute=sourceCandleInterval==='minute';
+    const meta=lastChartPayload.data_meta||lastChartPayload.dataMeta||{};
+    const updated=Number(meta.updated_at);
+    const view={
+      symbol:currentSymbol,name:currentName||'',active_page:activeSecurityTab,
+      interval:minute?'minute':currentInterval,interval_value:minute?sourceCandleIntervalValue:1,
+      adjust:currentAdjust||'unknown',range_key:currentRangeKey,source:meta.source||'unknown',
+      updated_at:updated>0?Math.floor(updated>=1e11?updated/1000:updated):null,
+      visible_range:{available:false},
+    };
+    if(!view.interval_value)return null;
+    if(activeSecurityTab==='news')Object.assign(view,window.portfolioNewsContext?.(currentSymbol));
+    if(activeSecurityTab!=='chart')return view;
+    const range=kchart?.getVisibleRange?.();
+    if(range){
+      // realFrom/realTo exclude the extra cached bars which the chart SDK
+      // sometimes includes beyond the plot after panning or zooming.
+      const first=Math.max(0,Math.floor(range.realFrom??range.from));
+      const end=Math.min(currentCandles.length,Math.ceil(range.realTo??range.to));
+      if(end>first)view.visible_range={available:true,start_time:currentCandles[first].time,
+        end_time:currentCandles[end-1].time,count:end-first};
+    }
+    const s=currentSelection;
+    if(s?.symbol===currentSymbol && s.interval===currentInterval){
+      const a=s.kind==='range'?s.range?.start_time:s.candle?.time;
+      const b=s.kind==='range'?s.range?.end_time:a;
+      if(a && b && a>=currentCandles[0].time && b<=currentCandles.at(-1).time){
+        view.selection={start_time:Math.min(a,b),end_time:Math.max(a,b)};
+      }
+    }
+    return view;
+  }
+  // Events inside a sandboxed iframe do not bubble up to the host page.
+  // Send only the timestamp, never the key, pointer location or input text.
+  let previous, sent=0, interactionAt=0;
+  for(const type of ['pointerdown','keydown','wheel'])document.addEventListener(type,e=>{
+    if(e.isTrusted && !document.hidden)interactionAt=Date.now();
+  },{capture:true,passive:true});
+  function inspect(force=false){
+    if(document.hidden)return;
+    let view=null;
+    try{view=snapshot()}catch{} // The chart may still be initializing.
+    const now=Date.now(), key=JSON.stringify(view);
+    if(!force && previous===key && now-sent<8000 && interactionAt<=sent)return;
+    previous=key;
+    sent=now;
+    parent.postMessage({method:'portfolio/chart-presence',params:view,interaction_at:interactionAt},'*');
+  }
+  // No network polling. Check constant-size state locally; send changes and
+  // sparse heartbeats so a frozen renderer cannot keep an old view alive.
+  setInterval(inspect,300);
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)interactionAt=0;
+    inspect(true);
+  });
+  window.addEventListener('message',e=>{
+    if(e.source===parent && e.data?.method==='portfolio/request-presence')inspect(true);
+  });
+})();
+</script>

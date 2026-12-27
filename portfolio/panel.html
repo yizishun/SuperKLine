@@ -239,6 +239,40 @@ const book=$('#book'), toggle=$('#bookToggle'), wide=matchMedia('(min-width:800p
 let bookTimer, bookRequest, shownBook, latestQuote, bookOpen=wide.matches;
 let maxDepth=10;
 const isForeign=symbol=>/\.(HK|US)$/.test(symbol||'');
+// Only the parent knows the private endpoint and whether the chart is covered
+// by the event center or portfolio analysis. Each loaded page has its own id.
+const presence=(()=>{
+  const tab=crypto.randomUUID();
+  let sequence=0,interactionAt=0;
+  function send(view=null, closed=false, frameTime=0){
+    if(!root || (!sequence && !view))return;
+    const visible=!closed && !document.hidden;
+    const now=Date.now();
+    if(!visible)interactionAt=0;
+    else if(Number.isSafeInteger(frameTime) && frameTime<=now && frameTime>interactionAt)interactionAt=frameTime;
+    if(!visible || !box.hidden || !frame || document.body.classList.contains('analyzing'))view=null;
+    const data={tab,sequence:++sequence,sent:now,interaction_at:Math.min(interactionAt,now),
+      visible,focused:document.hasFocus(),
+      view:view?{...view,source_mode:isForeign(view.symbol)?'futu':$('#source').value}:null};
+    fetch(root+'chart-presence',{method:'POST',body:JSON.stringify(data),keepalive:!visible}).catch(()=>{});
+  }
+  function request(){
+    if(!sequence)return;
+    if(document.hidden || !frame || !box.hidden || document.body.classList.contains('analyzing'))send();
+    else frame.contentWindow.postMessage({method:'portfolio/request-presence'},'*');
+  }
+  for(const type of ['pointerdown','keydown','wheel'])document.addEventListener(type,e=>{
+    if(!e.isTrusted || document.hidden)return;
+    const now=Date.now(),notify=now-interactionAt>=300;
+    interactionAt=now;
+    if(notify)request();
+  },{capture:true,passive:true});
+  for(const type of ['focus','blur','pageshow'])window.addEventListener(type,request);
+  document.addEventListener('visibilitychange',request);
+  window.addEventListener('pagehide',()=>send(null,true));
+  new MutationObserver(request).observe(document.body,{attributes:true,attributeFilter:['class']});
+  return {send,request};
+})();
 function sendQuote(q){
   if(q && q.symbol===active && isForeign(active)){
     frame?.contentWindow.postMessage({method:'portfolio/foreign-quote',params:q},'*');
@@ -458,6 +492,7 @@ async function select(symbol,event=null){
   eventLinks.clear();
   const version=++seq;
   frame?.remove();frame=null;
+  presence.send();
   highlight(symbol);
   if(!symbol)return wait(account.as_of?'这期账单没有持仓。':'请点击「导入对账单」添加持仓。');
   wait('正在加载日 K…');
@@ -519,6 +554,10 @@ const newsLinks=new Set(),eventLinks=new Set();
 window.addEventListener('message',async e=>{
   if(!frame||e.source!==frame.contentWindow||!e.data?.method)return;
   const {id,method,params}=e.data, caller=frame.contentWindow;
+  if(method==='portfolio/chart-presence'){
+    presence.send(params,false,e.data.interaction_at);
+    return;
+  }
   if(method==='portfolio/news-open'){
     const url=params?.url;
     if(navigator.userActivation?.isActive &&
@@ -543,7 +582,7 @@ window.addEventListener('message',async e=>{
     return;
   }
   if(method==='ui/notifications/initialized'){
-    box.hidden=true;sendQuote(latestQuote);
+    box.hidden=true;sendQuote(latestQuote);presence.request();
     if(pendingEvent)caller.postMessage({method:'portfolio/open-event',params:pendingEvent},'*');
     pendingEvent=null;
     return;

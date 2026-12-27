@@ -1,0 +1,183 @@
+"""No personal account, native credentials, external service or AI required."""
+import asyncio
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+BASE = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(BASE), str(BASE.parent)]
+try:
+    import mcp
+except ModuleNotFoundError:
+    raise unittest.SkipTest("Use the panel's Python runtime to test the MCP transport.")
+
+import httpx
+import holdings
+import portfolio_mcp as bridge
+import readonly_api as api
+from readonly_schema import QUERIES
+
+
+class LocalQueries(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.db = self.home / "synthetic.sqlite"
+        for name, value in (("DATABASE", self.db), ("HOME", self.home)):
+            mock = patch.object(holdings, name, value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        self.origin = "http://127.0.0.1:50003"
+        # Importing panel selects a memory-only credential store. Isolate that
+        # selection from other clients' tests and do not start its lifespan.
+        with patch.dict(os.environ):
+            import panel
+        self.app = panel.application("127.0.0.1:50003", "/fake/")
+        self.headers = {"Origin": self.origin, "X-Portfolio-Client": "readonly-mcp"}
+
+    def query(self, tool, **args):
+        async def post():
+            transport = httpx.ASGITransport(app=self.app)
+            async with httpx.AsyncClient(transport=transport, base_url=self.origin) as client:
+                return await client.post("/fake/read/" + tool, json=args, headers=self.headers)
+        return asyncio.run(post())
+
+    def seed(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                CREATE TABLE statements(broker TEXT, end TEXT);
+                CREATE TABLE holdings(broker TEXT, as_of TEXT, symbol TEXT, name TEXT, currency TEXT,
+                    qty INTEGER, cost TEXT, price TEXT, market_value TEXT, pnl TEXT);
+                INSERT INTO statements VALUES('huatai','2025-09-05');
+                INSERT INTO holdings VALUES('huatai','2025-09-05','600000.XSHG','样例','CNY',
+                    12345,'2.5','3','37035','6172.5');
+            """)
+
+    def test_portfolio_mask_and_opt_in(self):
+        self.assertFalse(self.query("portfolio").json()["ok"])
+        self.assertFalse(self.db.exists())
+        self.seed()
+        before = self.db.read_bytes()
+        a = self.query("portfolio").json()
+        self.assertEqual(a["as_of"], "2025-09-05")
+        self.assertEqual(a["items"], [dict(name="样例", symbol="600000.XSHG", weight=100)])
+        self.assertEqual(a["valuation"], "statement")
+        self.assertEqual(self.query("position_details").status_code, 403)
+        (self.home / "mcp-position-details.enabled").touch()
+        detail = self.query("position_details").json()["items"][0]
+        self.assertEqual((detail["qty"], detail["cost"]), (12345, "2.5"))
+        self.assertEqual(self.db.read_bytes(), before)
+
+    def test_exposure_does_not_leak_amounts(self):
+        self.seed()
+        with patch.object(api.exposure, "_public_data", AsyncMock(return_value={})):
+            data = self.query("portfolio", section="exposure").json()
+        self.assertEqual(data["stocks"][0]["weight"], 100)
+        for word in ("value", "qty", "total", "37035", "pnl", "12345"):
+            self.assertNotIn(word, json.dumps(data["stocks"]))
+
+    def test_rejects_side_effects_and_ambiguous_symbols(self):
+        for name in ("import", "action", "news_analyze", "news_events", "read_page"):
+            self.assertEqual(self.query(name).status_code, 404)
+        self.assertEqual(self.query("events", op="read").status_code, 400)
+        self.assertEqual(self.query("portfolio", details=True).status_code, 400)
+        self.assertEqual(self.query("news_article", symbol="BIDU.US", ref="https://example.org").status_code, 400)
+        self.assertEqual(self.query("quote_book", symbol="000001").status_code, 400)
+        self.assertEqual(self.query("candles", symbol="000001.SH", limit=True).status_code, 400)
+        self.headers.clear()
+        self.assertEqual(self.query("events").status_code, 403)
+
+    def test_book_time_and_price_basis(self):
+        quote = dict(symbol="09888.HK", last=99, previous=100, as_of="2026-04-03 11:00:00",
+                     source="富途", status="延迟", bids=[], asks=[], currency="HKD")
+        with patch.object(api.foreign_book, "fetch_book", return_value=quote) as get:
+            result = self.query("quote_book", symbol="9888.HK").json()
+        get.assert_called_once_with("09888.HK")
+        self.assertAlmostEqual(result["change_pct"], -1)
+        self.assertEqual(result["meta"]["exchange_timezone"], "Asia/Hong_Kong")
+        self.assertEqual(result["meta"]["data_time"], quote["as_of"])
+
+    def test_candles_use_panel_mode_and_exclude_diagnostics(self):
+        def fake(symbol, **opts):
+            self.assertEqual(api.cn_quotes.policy.get(), "eastmoney")
+            self.assertEqual((opts["interval"], opts["session_count"], opts["interval_value"]), ("minute", 5, 5))
+            return dict(ok=True, symbol=symbol, rows=[], api_key="private", source_url="internal")
+        view = dict(ok=True, symbol="600000.XSHG", source_mode="eastmoney")
+        with patch.object(api.chart_presence, "current", return_value=view), patch.object(api.fetch, "fetch_candles", fake):
+            result = self.query("candles", symbol="600000.SH", interval="5d").json()
+        self.assertTrue(result["ok"])
+        self.assertNotIn("api_key", result)
+        self.assertNotIn("source_url", result)
+
+    def test_research_query_contracts(self):
+        for tool, expected in api.readonly_research.SECTIONS.items():
+            self.assertEqual(QUERIES[tool].model_json_schema()["properties"]["section"]["enum"], list(expected))
+        body = dict(ok=True, stocks=[dict(industry="行业甲"), dict(industry="行业乙")])
+        with patch.object(api.readonly_research, "query", AsyncMock(return_value=body)):
+            data = self.query("market", section="map", industry="行业甲").json()
+        self.assertEqual(data["stocks"], [dict(industry="行业甲")])
+
+    def test_index_summary_keeps_ranges_without_mutating_the_chart(self):
+        price = dict(base=10, change=1, pct=10, points=[10, 11], labels=["a", "b"])
+        body = dict(ok=True, items=[dict(symbol="100.HSI", ranges={"1d": price})])
+        with patch.object(api.readonly_research, "query", AsyncMock(return_value=body)):
+            short = self.query("market").json()
+            full = self.query("market", index_symbol="100.HSI").json()
+        self.assertNotIn("points", short["items"][0]["ranges"]["1d"])
+        self.assertEqual(full["items"][0]["ranges"]["1d"], price)
+
+    def test_provider_exceptions_are_not_exposed(self):
+        with patch.object(api.cn_quotes, "fetch_book", side_effect=ValueError("secret")):
+            data = self.query("quote_book", symbol="600000.XSHG").json()
+        self.assertFalse(data["ok"])
+        self.assertNotIn("secret", str(data))
+
+
+class Pages(unittest.TestCase):
+    def test_revoked_details_are_not_available_through_old_cursors(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bridge, "HOME", Path(tmp)):
+            opt_in = Path(tmp) / "mcp-position-details.enabled"
+            opt_in.touch()
+            store = bridge.Pages(300)
+            msg = store.first(dict(ok=True, items=list(range(600)), meta=dict(query="position_details")))
+            opt_in.unlink()
+            self.assertEqual(store.read(msg["next_cursor"])["error"], "denied")
+            self.assertFalse(store.cache)
+
+    def test_lossless_pages(self):
+        store = bridge.Pages(300)
+        for key, value in [("body", "正文甲乙\\n" * 900), ("rows", [{"time": x} for x in range(90)]),
+                           ("data", {"example": ["测试" * 200]})]:
+            original = {"ok": True, "page": "financials", key: value}
+            page = store.first(original)
+            field = page["page_field"]
+            acc = page[field]
+            while page["next_cursor"]:
+                page = store.read(page["next_cursor"])
+                acc += page[field]
+            if field == "json_fragment":
+                self.assertEqual(json.loads(acc), original)
+            else:
+                self.assertEqual(page["page"], "financials")
+                self.assertEqual(acc, value)
+        with patch.object(bridge.time, "monotonic", return_value=10**13):
+            store.expire()
+            self.assertFalse(store.cache)
+
+    def test_verify_the_listener_before_sending_the_private_path(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bridge, "HOME", Path(tmp)), \
+                patch.object(bridge, "HTTPConnection") as http:
+            address = Path(tmp) / "panel-address.txt"
+            address.write_text("http://example.org/" + "a" * 32 + "/")
+            self.assertFalse(bridge.query_panel("events", {})["ok"])
+            http.assert_not_called()
+            address.write_text("http://127.0.0.1:50004/" + "a" * 32 + "/")
+            self.assertEqual(bridge.query_panel("events", {})["error"], "wrong_panel")
+            http.return_value.request.assert_called_once_with("HEAD", "/")
