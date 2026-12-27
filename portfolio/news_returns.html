@@ -1,0 +1,251 @@
+<style>
+  .nc-band { position:absolute; inset-block:0; background:color-mix(in srgb,var(--accent) 7%,transparent);
+    border-inline:1px solid color-mix(in srgb,var(--accent) 32%,transparent); }
+  .nc-dock.nc-expanded { min-height:min(382px,68vh); }
+  .nc-dock .nc-returns { flex:none; min-width:0; border-bottom:1px solid var(--border); color:var(--text-soft); font-size:12px; }
+  .nc-returns button { padding:0; cursor:pointer; color:inherit; font:inherit; background:none; border:none; }
+  .nc-returns .nr-summary,.nc-returns .nr-none { display:flex; align-items:center; width:100%; min-height:31px; gap:clamp(8px,2cqw,24px); padding:3px 7px; }
+  .nc-returns .nr-none { font-size:11px; }
+  .nc-returns .nr-summary { flex-wrap:wrap; row-gap:2px; white-space:nowrap; }
+  .nr-summary strong { display:inline-flex; align-items:center; gap:7px; font-weight:550; color:var(--text); }
+  .nr-summary:hover strong,.nr-summary[aria-expanded=true] strong,.nr-detail button:hover:not(:disabled),.nr-detail [data-nr-retry] { color:var(--accent); }
+  .nr-summary[aria-expanded=true] svg { transform:rotate(180deg); }
+  .nr-summary .nr-gap { font-weight:550; }
+  .nr-date { font-size:11px; }
+  .nc-returns .gain { color:var(--up); }
+  .nc-returns .loss { color:var(--down); }
+  .nc-returns .nr-detail { padding:0 7px 7px; max-height:min(181px,30vh); overflow:auto; scrollbar-width:thin; }
+  .nr-scroll { overflow-x:auto; scrollbar-width:thin; }
+  .nc-returns table { border-collapse:collapse; width:100%; table-layout:fixed; min-width:490px; font-size:12px; font-variant-numeric:tabular-nums; }
+  .nc-returns th,.nc-returns td { padding:2px 7px; text-align:right; font-weight:400; line-height:17px; white-space:nowrap; }
+  .nc-returns th:first-child { width:106px; text-align:left; position:sticky; left:0; z-index:1; background:var(--bg); }
+  .nc-returns th button { width:100%; text-align:right; }
+  .nc-returns th button:disabled { cursor:default; }
+  .nc-returns th button[aria-pressed=true] { color:var(--accent); font-weight:600; }
+  .nc-returns .chosen { background:color-mix(in srgb,var(--accent) 6%,var(--bg)); }
+  .nc-returns .nr-unit { display:none; }
+  .nr-line,.nr-help { font-size:11px; line-height:1.5; }
+  .nr-line { margin-top:4px; display:flex; flex-wrap:wrap; gap:1px 12px; justify-content:space-between; }
+  .nr-line span:first-child { color:var(--text); }
+  @container (max-width:600px) {
+    .nc-returns .nr-summary { font-size:11px; column-gap:9px; padding-inline:2px; }
+    .nc-returns .nr-date { display:none; }
+    .nc-returns .nr-detail { padding-inline:2px; }
+    .nc-returns table { font-size:11px; min-width:442px; }
+    .nc-returns th,.nc-returns td { padding-inline:4px; }
+    .nc-returns th:first-child { width:90px; }
+  }
+  @container (max-width:460px) {
+    .nc-returns .nr-market { display:none; }
+    .nc-returns table { min-width:0; table-layout:auto; }
+    .nc-returns th,.nc-returns td { padding-inline:2px; }
+    .nc-returns th:first-child { width:1%; }
+    .nc-returns .nr-unit { display:inline; }
+    .nc-returns td .nr-pct { display:none; }
+  }
+</style>
+<script>
+window.portfolioNewsReturns=(()=>{
+  const clock=window.portfolioNewsTime;
+  const valid=v=>Number.isFinite(v) && v>0;
+  const change=(a,b)=>valid(a) && valid(b) ? (b/a-1)*100 : null;
+  const indices={CN:["沪深300","CSI 300"],HK:["恒生指数","Hang Seng"],US:["标普500","S&P 500"]};
+  // Match daily candles by exchange date, minute closes by their exact instant.
+  // No nearest price, synthetic calendar, account cost or position data.
+  function reference(symbol,step,response) {
+    if (!response?.ok || response.step!==step || response.market!==clock.exchange(symbol) ||
+        !Array.isArray(response.rows) || !response.rows.length) return null;
+    const prices=new Map();
+    let prev=0;
+    for (const row of response.rows) {
+      if (!valid(row?.time) || row.time<=prev || !valid(row.close)) return null;
+      const key=step?row.time:clock.local(symbol,row.time)?.date;
+      if (!key || prices.has(key)) return null;
+      prices.set(key,row.close);
+      prev=row.time;
+    }
+    return prices;
+  }
+  function calculate({symbol,item,rows,step,asOf},prices) {
+    const pending=item.phase==="pending", minute=step>0;
+    if ((!item.target && !pending) || !rows.length || (minute && ![1,5].includes(step))) return [];
+    const local=row=>clock.local(symbol,row?.time);
+    const anchor=item.article.time;
+    const windows=[];
+    function interval(id,from,to) {
+      const a=rows[from],b=rows[to];
+      const w={id,stock:null,index:null,spread:null};
+      windows.push(w);
+      if (from<0 || to<=from || !valid(a?.time) || !valid(b?.time) || b.time<=a.time || b.time>asOf) return;
+      const start=local(a),end=local(b);
+      if (!start || !end) return;
+      if (minute) {
+        // Do not count a lunch break, an overnight gap or missing bars as elapsed trading minutes.
+        if (start.date!==end.date || b.time-a.time!==(to-from)*step*60) return;
+        for (let j=from;j<=to;j++) {
+          const r=rows[j];
+          if (r.time!==a.time+(j-from)*step*60 ||
+              ["pre_market","after_hours","overnight","outside_regular"].includes(r.session)) return;
+        }
+      } else if (start.date>=end.date) return;
+      w.stock=change(a.close,b.close);
+      if (w.stock===null) return;
+      w.a=a;w.b=b;w.start=start;w.end=end;
+      w.index=change(prices?.get(minute?a.time:start.date),prices?.get(minute?b.time:end.date));
+      if (w.index!==null) w.spread=w.stock-w.index;
+    }
+    if (!minute) {
+      // T is the first trading session to which the article was assigned.
+      // Use source daily bars even for weekly, monthly and yearly charts.
+      const t=pending?rows.length:clock.firstMatch(rows,r=>local(r)?.date>=item.target);
+      if (pending ? rows.at(-1).time>anchor : local(rows[t])?.date!==item.target) return [];
+      interval("pre5",t-6,t-1);
+      interval("pre1",t-2,t-1);
+      interval("event",t-1,t);
+      interval("next",t,t+1);
+      interval("post3",t,t+3);
+      interval("post5",t,t+5);
+    } else {
+      // Split around a partially elapsed bar. A 10:02 story on a 5-minute
+      // chart ends the prior window at 10:00 and starts the next at 10:05.
+      const last=clock.firstMatch(rows,r=>r.time>anchor)-1;
+      // Just after the open or a restart, the last recorded close may be
+      // from a different session. Don't call it five minutes ago.
+      const before=item.phase==="open" && anchor-rows[last]?.time>=step*60 ? -1 : last;
+      const after=item.phase==="open"?clock.firstMatch(rows,r=>r.time>=anchor):pending?rows.length:item.index;
+      for (const n of [30,15,5]) interval("before"+n,before-n/step,before);
+      for (const n of [5,15,30]) interval("after"+n,after,after+n/step);
+    }
+    return windows;
+  }
+
+  function mount(host,resize,paint) {
+    let context=null, expanded=false, choice="", selected=null, data=null;
+    const sign=n=>Math.abs(n)<.005 ? "0.00" : (n>0?"+":"−")+Math.abs(n).toFixed(2);
+    const tone=n=>n>=.005?"gain":n<=-.005?"loss":"";
+    const pct=n=>n===null?"—":'<span class="'+tone(n)+'">'+sign(n)+'<span class="nr-pct">%</span></span>';
+    const figure=n=>typeof fmt==="function"?fmt(n):n.toFixed(2);
+    function render() {
+      if (!context) return;
+      const {symbol,item,step,adjust,label:t}=context;
+      const market=clock.exchange(symbol);
+      const name=t(...indices[market]);
+      const prices=data?.prices;
+      const all=calculate(context,prices);
+      const captions={
+        pre5:t("前5日","−5d"),pre1:t("前1日","−1d"),event:t("当日","Day 0"),
+        next:t("次日","+1d"),post3:t("后3日","+3d"),post5:t("后5日","+5d"),
+      };
+      for (const n of [5,15,30]) {
+        captions["before"+n]=t("前"+n+"分","−"+n+"m");
+        captions["after"+n]=t("后"+n+"分","+"+n+"m");
+      }
+      const find=id=>all.find(w=>w.id===id && w.stock!==null);
+      const main=find(choice) || find("event") || find("after15") || find("after5") ||
+        find("pre1") || find("before5") || all.find(w=>w.stock!==null);
+      selected=main;
+      const pending=item.phase==="pending";
+      host.hidden=false;
+      host.closest(".nc-dock").classList.toggle("nc-expanded",!!main && expanded);
+      if (!main) {
+        const reason=pending?t("等待下一交易时段","Waiting for the next session"):
+          item.phase==="outside"?t("请切换到覆盖该报道的时间范围","Select a range covering this story"):
+          t("完整行情不足，暂时无法比较","Not enough completed bars for comparison");
+        host.innerHTML='<div class="nr-none">'+t("涨跌统计","Returns")+'<span>'+reason+'</span></div>';
+        return;
+      }
+      const gap=main.spread;
+      const relative=gap===null?(data?.loading?t("加载中…","Loading…"):data?.prices?t("无同期数据","No matching data"):t("指数暂不可用","Index unavailable")):
+        Math.abs(gap)<.005?t("持平","In line"):(gap>0?t("跑赢 ","Ahead by "):t("落后 ","Behind by "))+Math.abs(gap).toFixed(2)+t(" 个百分点"," pp");
+      const title=t("涨跌统计","Returns");
+      const date=step?main.end.clock:main.end.date.slice(5);
+      const point=w=>'<span class="'+tone(w.spread)+'">'+(w.spread===null?"—":sign(w.spread))+'</span>';
+      const summary='<button type="button" data-nr-expand aria-expanded="'+expanded+'" class="nr-summary">'+
+        '<strong>'+title+'<svg width="9" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" stroke="currentColor" fill="none"/></svg></strong>'+
+        '<span class="nr-window">'+captions[main.id]+' <span class="nr-date">'+date+'</span></span>'+
+        '<span>'+t("标的 ","Asset ")+pct(main.stock)+'</span>'+
+        '<span class="nr-market">'+name+' '+pct(main.index)+'</span>'+
+        '<span class="nr-gap '+tone(gap)+'">'+relative+'</span></button>';
+      if (!expanded) {host.innerHTML=summary;return;}
+      const tableRow=(title,show)=>'<tr><th scope="row">'+title+'</th>'+all.map(w=>
+        '<td class="'+(w===main?'chosen':'')+'">'+show(w)+'</td>').join("")+'</tr>';
+      const header=all.map(w=>'<th scope="col" class="'+(w===main?'chosen':'')+'"><button type="button" data-nr-period="'+w.id+
+        '" aria-pressed="'+(w===main)+'" '+(w.stock===null?"disabled":"")+'>'+captions[w.id]+'</button></th>').join("");
+      const dates=step?main.start.date+" "+main.start.clock+" → "+main.end.clock:main.start.date+" → "+main.end.date;
+      const mode=({none:t("不复权","Unadjusted"),forward:t("前复权","Forward adjusted"),backward:t("后复权","Backward adjusted")})[adjust]||"";
+      const range=dates+"　"+figure(main.a.close)+" → "+figure(main.b.close)+(mode?" · "+mode:"");
+      const note=step?t("按完整分钟线收盘价计算，不跨午休或隔夜。","Uses completed intraday closes. No intervals span breaks or nights. "):
+        t("前段止于前收盘，当日从前收盘算至收盘，后段从当日收盘起算。","Day 0 is prior close to session close. Earlier periods end at the prior close. Later periods start at the session close. ");
+      const reason=pending?t("尚无发布后行情。","No post-publication data yet."):
+        !step && ["open","break"].includes(item.phase)?t("当日含发布前波动。","Day 0 includes trading before publication. "):"";
+      const legend=t("相对表现＝标的涨跌幅－同期指数涨跌幅。","Relative return is asset minus index return in percentage points. ");
+      const failed=!prices && !data?.loading;
+      const source=prices?escapeHtml(name+" · "+data.source):failed?t("指数加载失败","Index unavailable"):t("正在加载指数","Loading index");
+      const unit='<span class="nr-unit"> %</span>';
+      const scroll=host.querySelector(".nr-scroll")?.scrollLeft||0;
+      host.innerHTML=summary+'<div class="nr-detail">'+
+        '<div class="nr-scroll"><table><thead><tr><th scope="col">'+t("区间","Window")+'</th>'+header+'</tr></thead><tbody>'+
+        tableRow(t("标的","Asset")+unit,w=>pct(w.stock))+tableRow(name+unit,w=>pct(w.index))+
+        tableRow(t("相对 / 百分点","Relative / pp"),point)+'</tbody></table></div>'+
+        '<div class="nr-line"><span>'+escapeHtml(range)+'</span><span>'+source+(failed?' <button data-nr-retry type="button">'+t("重试","Retry")+'</button>':'')+'</span></div>'+
+        '<div class="nr-help">'+reason+note+legend+t("缺少行情显示 —。时间先后不能证明因果。","A dash indicates missing prices. Timing does not establish causation.")+'</div></div>';
+      const scroller=host.querySelector(".nr-scroll");
+      scroller.scrollLeft=scroll;
+      if (scroller.scrollWidth>scroller.clientWidth) {
+        const cell=scroller.querySelector("th.chosen").getBoundingClientRect();
+        const right=scroller.getBoundingClientRect().right;
+        const left=scroller.querySelector("th").getBoundingClientRect().right;
+        scroller.scrollLeft+=Math.max(0,cell.right-right)+Math.min(0,cell.left-left);
+      }
+    }
+    function load() {
+      const {symbol,step}=context;
+      const ticket={symbol,step,loading:true};
+      data=ticket;
+      render();
+      Promise.resolve().then(()=>window.__FT_KLINE_APP__.action("news_benchmark",{symbol,step},18000))
+        .catch(()=>null).then(response=>{
+          if (data!==ticket || !context) return;
+          ticket.loading=false;
+          ticket.prices=reference(symbol,step,response);
+          ticket.source=String(response?.source||"");
+          ticket.until=Date.now()+(ticket.prices?(step?30000:120000):10000);
+          render();
+        });
+    }
+    function show(next) {
+      const changed=context?.symbol!==next.symbol || context?.step!==next.step ||
+        context?.item.article.id!==next.item.article.id;
+      context=next;
+      if (changed) choice="";
+      if (data?.symbol!==next.symbol || data?.step!==next.step || (!data.loading && Date.now()>=data.until)) data=null;
+      render();
+      if (selected && !data) load();
+    }
+    host.onclick=e=>{
+      const button=e.target.closest("button");
+      if (!context || !button) return;
+      const d=button.dataset;
+      if ("nrRetry" in d) {load();return;}
+      if ("nrExpand" in d) expanded=!expanded;
+      else if ("nrPeriod" in d) choice=d.nrPeriod;
+      else return;
+      render();
+      if ("nrExpand" in d) resize();
+      paint();
+      host.querySelector("nrPeriod" in d?'[data-nr-period="'+choice+'"]':"[data-nr-expand]")?.focus({preventScroll:true});
+    };
+    function clear() {
+      host.hidden=true;
+      host.replaceChildren();
+      host.closest(".nc-dock").classList.remove("nc-expanded");
+      if (data?.loading) data=null;
+      context=selected=null;
+      expanded=false;
+      choice="";
+    }
+    return {show,clear,get range(){return expanded?selected:null;}};
+  }
+  return {mount,calculate,reference};
+})();
+</script>

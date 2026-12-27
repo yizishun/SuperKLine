@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
 
-const html = ['news_time', 'news_chart', 'news'].map(name =>
+const html = ['news_time', 'news_returns', 'news_chart', 'news'].map(name =>
   readFileSync(new URL(`../portfolio/${name}.html`, import.meta.url), 'utf8')).join('\n')
 const cn = '600000.XSHG'
 const time = (day, clock = '15:00') => Date.parse(`2026-05-${day}T${clock}+08:00`) / 1000
@@ -18,7 +18,7 @@ function article(id, title, time, high = false) {
   }
 }
 
-function fixture(t, symbol = cn) {
+function fixture(t, symbol = cn, benchmarks = null) {
   const dom = new JSDOM(`<head>${html}</head><body>
     <div id="viewScroll"><div id="viewContent">
       <section id="chartWorkspacePanel">
@@ -44,7 +44,13 @@ function fixture(t, symbol = cn) {
     el.getBoundingClientRect = () => new w.DOMRect(0, 0, 800, 420)
   }
   Object.assign(w, {
-    __FT_KLINE_APP__: { action: (name, args) => new Promise(resolve => requests.push({ name, args, resolve })) },
+    __FT_KLINE_APP__: { action: (name, args) => {
+      if (name === 'news_benchmark') {
+        if (!benchmarks) return Promise.resolve({ ok:false })
+        return new Promise(resolve => benchmarks.push({args, resolve}))
+      }
+      return new Promise(resolve => requests.push({ name, args, resolve }))
+    } },
     reportSize() {}, dismissActivityNotice() {}, reloadIconMarkup: () => '',
     escapeHtml: value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;'),
     currentSymbol: symbol, currentCandles: candles, sourceCandles: candles, currentRangeKey: '30d',
@@ -313,4 +319,83 @@ test('the left axis and zoom affect all markers and do not merge articles just b
   w.portfolioNewsChart.paint()
   assert.equal(all('[data-nc-marker]').length, 2)
   assert.equal(find('.nc-guide').style.left, '235px')
+})
+
+test('the selected news interval compares matching closes and follows the candles while zooming',async t=>{
+  const benchmarks=[]
+  const {w,find,requests,respond}=fixture(t,cn,benchmarks)
+  w.currentCandles.forEach((r,i)=>{r.close=[100,110,88,92][i]})
+  await respond([article(1,'发布前后',time(12,'10:02'))])
+  assert.equal(benchmarks.length,0)
+  find('[data-nc-marker]').click()
+  await setImmediate()
+  assert.deepEqual(structuredClone(benchmarks[0].args),{symbol:cn,step:0})
+  benchmarks[0].resolve({ok:true,source:'模拟行情',market:'CN',step:0,
+    rows:w.currentCandles.map((r,i)=>({time:r.time,close:[100,102,102,102][i]}))})
+  await setImmediate()
+  assert.match(find('.nr-summary').textContent,/当日.*\+10.00%.*沪深300.*\+2.00%.*跑赢 8.00 个百分点/)
+  find('[data-nr-expand]').click()
+  assert.match(find('.nr-help').textContent,/当日含发布前波动/)
+  assert.equal(find('.nc-band').style.width,'150px')
+  find('[data-nr-period="next"]').click()
+  assert.match(find('.nr-summary').textContent,/次日.*−20.00%.*落后 20.00 个百分点/)
+  assert.match(find('.nr-line').textContent,/2026-05-12 → 2026-05-13/)
+  assert.equal(find('.nc-band').style.left,'250px')
+  assert.equal(find('[data-nr-period="post5"]').disabled,true)
+  w.chartPointForCandle=row=>({x:100+w.currentCandles.indexOf(row)*40,y:140})
+  w.portfolioNewsChart.paint()
+  assert.equal(find('.nc-band').style.width,'40px')
+  find('[data-nr-expand]').click()
+  assert.equal(find('.nc-band').hidden,true)
+  assert.equal(find('.nc-dock h3').textContent,'发布前后')
+  assert.equal(benchmarks.length,1)
+  assert.deepEqual(requests.map(r=>r.name),['news_feed'])
+})
+
+test('benchmark failures leave the stock visible and retries cannot update a different symbol',async t=>{
+  const benchmarks=[]
+  const {w,find,respond}=fixture(t,cn,benchmarks)
+  await respond([article(1,'原始公司',time(12,'11:00'))])
+  find('[data-nc-marker]').click()
+  await setImmediate()
+  benchmarks[0].resolve({ok:false})
+  await setImmediate()
+  assert.match(find('.nr-summary').textContent,/0.00%.*指数暂不可用/)
+  find('[data-nr-expand]').click()
+  find('[data-nr-retry]').click()
+  await setImmediate()
+  w.currentSymbol='000001.XSHE'
+  w.setSecurityTab('chart')
+  await respond([article(2,'新公司',time(13,'14:15'))])
+  find('[data-nc-marker]').click()
+  await setImmediate()
+  const index={ok:true,market:'CN',source:'模拟',step:0,rows:w.currentCandles}
+  benchmarks[2].resolve(index)
+  await setImmediate()
+  benchmarks[1].resolve({...index,rows:w.currentCandles.map((r,i)=>({...r,close:100+i}))})
+  await setImmediate()
+  assert.match(find('.nr-summary').textContent,/持平/)
+  assert.equal(find('.nc-dock h3').textContent,'新公司')
+  assert.equal(find('[data-nr-expand]').getAttribute('aria-expanded'),'false')
+})
+
+test('a daily request cannot overwrite intraday prices after changing interval',async t=>{
+  const benchmarks=[]
+  const {w,find,respond}=fixture(t,cn,benchmarks)
+  await respond([article(1,'午后消息',time(12,'13:10'))])
+  find('[data-nc-marker]').click()
+  await setImmediate()
+  const original=w.currentCandles
+  const bars=Array.from({length:30},(_,i)=>({...candle(time(12,'13:00')+60*(i+1)),close:i+1}))
+  Object.assign(w,{currentRangeKey:'1d',currentCandles:bars,sourceCandles:bars,sourceCandleInterval:'minute',sourceCandleIntervalValue:1})
+  w.portfolioNewsChart.paint()
+  await setImmediate()
+  assert.equal(benchmarks[1].args.step,1)
+  benchmarks[1].resolve({ok:true,market:'CN',step:1,source:'模拟',rows:bars})
+  await setImmediate()
+  benchmarks[0].resolve({ok:true,market:'CN',step:0,source:'模拟',rows:original})
+  await setImmediate()
+  assert.match(find('.nr-summary').textContent,/后15分.*150.00%.*持平/)
+  find('[data-nc-close]').click()
+  assert.equal(find('.nc-returns').hidden,true)
 })

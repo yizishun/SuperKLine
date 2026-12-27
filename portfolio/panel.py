@@ -46,6 +46,7 @@ import market_breadth
 import market_indices
 import news_analysis
 import news_auth
+import news_benchmark
 import overview
 import performance
 import sector
@@ -313,6 +314,9 @@ workbench_edit_status workbench_draw_many ack_render
 async def action(request):
     body = await request.json()
     name, args = body["action"], body["arguments"]
+    if name == "news_benchmark":
+        data = await asyncio.to_thread(news_benchmark.fetch, args.get("symbol"), args.get("step"))
+        return JSONResponse({"structuredContent": data})
     if name == "news_analyze":
         data = await asyncio.to_thread(news_analysis.analyze, args.get("symbol"),
                                        args.get("mode"), args.get("refs"))
@@ -440,7 +444,7 @@ def application(host, root):
     views = "".join((BASE / file).read_text() for file in (
         "etf.html", "overlap.html", "foreign_funds.html", "fundamentals.html", "ownership.html", "company.html", "market.html",
         "industry_chain.html", "sector.html", "foreign_sector.html",
-        "news_time.html", "news_chart.html", "news.html",
+        "news_time.html", "news_returns.html", "news_chart.html", "news.html",
     ))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text().replace("<!-- portfolio-analysis -->", (BASE / "analysis.html").read_text(), 1)

@@ -71,9 +71,12 @@ window.portfolioNewsTime = (() => {
     });
     return days;
   }
-  function map({symbol,rows=[],interval="day",minutes=1,articles=[],dailyRows,historical=false}) {
+  function exchange(symbol) {
     const suffix=String(symbol).split(".").at(-1);
-    const market=markets[["XSHG","XSHE","SH","SZ"].includes(suffix)?"CN":suffix];
+    return ["XSHG","XSHE","SH","SZ"].includes(suffix)?"CN":suffix;
+  }
+  function map({symbol,rows=[],interval="day",minutes=1,articles=[],dailyRows,historical=false}) {
+    const market=markets[exchange(symbol)];
     const minute=interval==="minute";
     const coarse=!minute && interval!=="day" && !dailyRows?.length;
     const days=market ? sessions(market,rows,interval,minutes,dailyRows) : [];
@@ -117,6 +120,6 @@ window.portfolioNewsTime = (() => {
       return {...result,index:bar.index,phase,target:target.date};
     });
   }
-  return {map};
+  return {map,exchange,firstMatch,local:(symbol,stamp)=>localTime(markets[exchange(symbol)],stamp)};
 })();
 </script>

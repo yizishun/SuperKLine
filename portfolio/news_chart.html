@@ -88,11 +88,12 @@ window.portfolioNewsChart=(()=>{
     const wrap=$("#chartWorkspacePanel .chart-wrap"),tools=$("#toolbarActions .toolbar-primary");
     if (!wrap || !tools) return;
     const controls=create("nc-tools",tools,'<button class="btn" data-nc-toggle></button><button class="btn" data-nc-filter aria-expanded="false"><svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" stroke="currentColor" fill="none"/></svg></button><div class="nc-menu" hidden></div>');
-    const layer=create("nc-layer",wrap,'<div class="nc-guide" hidden></div><div class="nc-flags"></div>');
+    const layer=create("nc-layer",wrap,'<div class="nc-band" hidden></div><div class="nc-guide" hidden></div><div class="nc-flags"></div>');
     const strip=create("nc-strip",wrap.parentElement,'<div class="nc-track"></div><button class="nc-status" hidden></button><button class="nc-aside"></button>');
     const dock=create("nc-dock portfolio-news",wrap.parentElement,
       '<div class="nc-grip" role="separator" aria-orientation="horizontal" tabindex="0"></div>'+
       '<div class="nc-head"><button class="pn-plain" data-nc-list></button><strong></strong><span class="nc-time"></span><button class="pn-plain" data-nc-locate></button><button class="pn-plain" data-nc-news></button><button class="pn-plain" data-nc-close>×</button></div>'+
+      '<section class="nc-returns" hidden></section>'+
       '<div class="pn-body reading"><div class="pn-list"></div><div class="pn-reader" tabindex="0"></div></div>');
     dock.hidden=true;
     wrap.after(strip,dock);
@@ -100,6 +101,8 @@ window.portfolioNewsChart=(()=>{
     hint.hidden=true;
     ui={wrap,controls,strip,layer,dock,hint,menu:$(".nc-menu"),guide:$(".nc-guide"),flags:$(".nc-flags"),track:$(".nc-track"),
       aside:$(".nc-aside"),status:$(".nc-status"),list:dock.querySelector(".pn-list"),reader:dock.querySelector(".pn-reader")};
+    ui.band=layer.querySelector(".nc-band");
+    ui.returns=window.portfolioNewsReturns.mount(dock.querySelector(".nc-returns"),fitReader,paint);
     for (const el of [controls,strip,layer,dock]) el.onclick=click;
     for (const el of [strip,layer]) {
       el.onpointerover=el.onfocusin=preview;
@@ -215,7 +218,7 @@ window.portfolioNewsChart=(()=>{
   function clearMarkers() {
     ui.track.replaceChildren();
     ui.flags.replaceChildren();
-    ui.guide.hidden=ui.hint.hidden=true;
+    ui.band.hidden=ui.guide.hidden=ui.hint.hidden=true;
     paintKey="";
     mapped=clusters=[];
     signature=null;
@@ -225,7 +228,8 @@ window.portfolioNewsChart=(()=>{
     selected=rowKey="";
     picked=null;
     focusNext=false;
-    ui.dock.hidden=ui.guide.hidden=ui.hint.hidden=true;
+    ui.returns.clear();
+    ui.dock.hidden=ui.band.hidden=ui.guide.hidden=ui.hint.hidden=true;
     ui.list.replaceChildren();
     ui.reader.replaceChildren();
     if (savedScroll!==null) $("#viewScroll").scrollTop=savedScroll;
@@ -258,7 +262,9 @@ window.portfolioNewsChart=(()=>{
     const rows=currentCandles;
     const interval=sourceCandleInterval==="minute"?"minute":currentInterval;
     const minutes=interval==="minute"?Number(sourceCandleIntervalValue)||(currentRangeKey==="1d"?1:5):0;
-    const next=[rows,rows.length,rows[0]?.time,rows.at(-1)?.time,interval,minutes,currentRangeKey,sourceCandles];
+    const last=rows.at(-1);
+    const next=[rows,rows.length,rows[0]?.time,last?.time,interval,minutes,currentRangeKey,sourceCandles,
+      last?.close,typeof localChartDataMeta!=="undefined"?localChartDataMeta?.updated_at:null];
     if (!signature || next.some((v,i)=>signature[i]!==v)) {
       if (signature && (signature[4]!==interval || signature[5]!==minutes)) picked=null;
       signature=next;
@@ -295,6 +301,24 @@ window.portfolioNewsChart=(()=>{
     }
     ui.guide.hidden=guide===null;
     if (guide!==null) ui.guide.style.left=guide+"px";
+    // Shade only exact endpoints in the current series. A weekly candle
+    // cannot represent a pair of daily closes inside the same week.
+    const range=ui.returns.range;
+    ui.band.hidden=true;
+    if (range && kchart && (interval==="day" || interval==="minute")) {
+      const ends=[range.a,range.b].map(r=>{
+        const i=window.portfolioNewsTime.firstMatch(rows,c=>c.time>=r.time);
+        return rows[i]?.time===r.time ? chartPointForCandle(rows[i])?.x : null;
+      });
+      if (ends.every(Number.isFinite)) {
+        const start=Math.max(left,ends[0]+left),end=Math.min(plot,ends[1]+left);
+        if (end>start) {
+          ui.band.style.left=start+"px";
+          ui.band.style.width=(end-start)+"px";
+          ui.band.hidden=false;
+        }
+      }
+    }
     const visible=[...bars.values()].sort((a,b)=>a.x-b.x);
     const nextKey=[width,gutter,selected,...visible.map(bar=>[bar.items[0].index,bar.x])].join("|");
     if (paintKey!==nextKey) {
@@ -410,7 +434,16 @@ window.portfolioNewsChart=(()=>{
     if (markup!==ui.lastMarkup || !ui.reader.firstChild) ui.reader.innerHTML=ui.lastMarkup=markup;
     ui.reader.scrollTop=oldTop;
     rowKey=selected;
-    if (opening) fitReader();
+    const minute=sourceCandleInterval==="minute";
+    const rows=minute || currentInterval==="day" && sourceCandleInterval!=="day" ? currentCandles :
+      sourceCandleInterval==="day"?sourceCandles:[];
+    const updated=Number(typeof localChartDataMeta!=="undefined"?localChartDataMeta?.updated_at:0);
+    const cutoff=currentRangeKey==="custom"?currentCandles.at(-1)?.time:Infinity;
+    const before=ui.dock.classList.contains("nc-expanded");
+    ui.returns.show({symbol:feed.symbol,item,rows,step:minute?signature[5]:0,label,
+      adjust:typeof currentAdjust==="string"?currentAdjust:"",
+      asOf:Math.min(Date.now()/1000,updated>0?updated:Infinity,cutoff||Infinity)});
+    if (opening || before!==ui.dock.classList.contains("nc-expanded")) fitReader();
   }
   function click(e) {
     const b=e.target.closest("button");
