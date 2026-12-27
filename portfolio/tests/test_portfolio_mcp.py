@@ -140,6 +140,85 @@ class LocalQueries(unittest.TestCase):
         self.assertNotIn("secret", str(data))
 
 
+    def test_refreshing_the_public_directory_leaves_local_research_responsive(self):
+        import threading
+        import panel
+
+        def directory(*,force_refresh):
+            self.assertTrue(force_refresh)
+            self.assertNotEqual(threading.get_ident(), main)
+            return {"ok":True, "items":[]}
+
+        main = threading.get_ident()
+        args = {"context_ref":"fake","refresh":True}
+        with patch.object(panel.kline,"_app_context",return_value="fake") as validate, \
+                patch.object(panel.kline,"_credential_choice",return_value=("","none")), \
+                patch.dict(panel._BACKGROUND_READS,{"symbol_directory":directory}):
+            result = asyncio.run(panel.chart_action("symbol_directory",args,"test"))
+            self.assertTrue(result.structuredContent["ok"])
+            validate.assert_called_once_with(args,"test")
+        with patch.object(panel.kline,"_app_context",return_value="fake"), \
+                patch.object(panel.kline,"_credential_choice",return_value=("","session")), \
+                patch.object(panel.kline,"ft_kline_app_action",AsyncMock()) as original:
+            asyncio.run(panel.chart_action("symbol_directory",args,"test"))
+            original.assert_awaited_once_with("symbol_directory",args,"test")
+
+    def test_public_research_server_denies_personal_queries_and_panel_source(self):
+        from mcp.shared.memory import create_connected_server_and_client_session
+
+        async def test():
+            async with create_connected_server_and_client_session(bridge.create_server(research=True)) as session:
+                tools = {item.name for item in (await session.list_tools()).tools}
+                self.assertEqual(tools, bridge.PUBLIC_TOOLS)
+                for name in ("portfolio","events","current_chart","market_signals","research_records","position_details"):
+                    self.assertNotIn(name,tools)
+                    self.assertTrue((await session.call_tool(name,{})).isError)
+                await session.call_tool("candles", {"symbol":"600000.XSHG"})
+
+        with patch.object(bridge,"query_panel",return_value={"ok":True}) as call:
+            asyncio.run(test())
+            call.assert_called_once()
+            self.assertEqual(call.call_args.args[1]["source"],"auto")
+
+    def test_research_controls_require_private_path_origin_and_fresh_revision(self):
+        import research_store as research
+        import research_worker
+
+        async def test():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),base_url=self.origin) as client:
+                path = "/fake/research"
+                task = {"op":"run","symbol":"600000.SH"}
+                self.assertEqual((await client.get("/research")).status_code,404)
+                self.assertEqual((await client.post(path,json=task)).status_code,403)
+                client.headers.update({"Origin":self.origin})
+                self.assertEqual((await client.post(path,json=task)).status_code,400)
+                body = dict(op="settings", revision=0, settings=dict(research.DEFAULTS,enabled=True))
+                self.assertEqual((await client.post(path,json=body)).status_code,200)
+                self.assertEqual((await client.post(path,json=body)).status_code,409)
+                for payload in ({"op":"run","symbol":"600000"},{"op":"run","symbol":"DEMO.US","prompt":"arbitrary"}):
+                    self.assertEqual((await client.post(path,json=payload)).status_code,400)
+                saved = (await client.post(path,json=task)).json()
+                self.assertEqual(saved["stats"]["calls"],0)
+                self.assertEqual(saved["stats"]["queued"],1)
+                number = saved["selectedId"]
+                self.assertTrue(number)
+                detail = (await client.get(path+"?id="+str(number))).json()
+                self.assertEqual(detail["item"]["symbol"],"600000.XSHG")
+                self.assertNotIn("key",detail["leads"][0])
+                self.assertEqual((await client.get(path+"?kind=market")).json()["items"],[])
+                self.assertEqual(len((await client.get(path+"?status=queued&kind=manual")).json()["items"]),1)
+                self.assertEqual((await client.get(path+"?status=invalid")).status_code,400)
+                return number
+
+        with patch.object(research_worker,"wake"),patch.object(research_worker.codex,"run") as model:
+            number = asyncio.run(test())
+            self.assertEqual(self.query("research_records",op="run").status_code,400)
+            self.assertEqual(self.query("research_records").json()["stats"]["queued"],1)
+            self.assertFalse(self.query("research_records",symbol="ABC.US",job_id=number).json()["ok"])
+            self.assertEqual(self.query("research_records",job_id=number).json()["item"]["id"],number)
+            model.assert_not_called()
+
+
 class Pages(unittest.TestCase):
     def test_revoked_details_are_not_available_through_old_cursors(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(bridge, "HOME", Path(tmp)):

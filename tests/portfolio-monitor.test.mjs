@@ -7,6 +7,7 @@ import { JSDOM } from 'jsdom'
 const page=readFileSync(new URL('../portfolio/monitor.html',import.meta.url),'utf8')
 const now=Date.UTC(2026,1,2,2,30)/1000
 const settings={enabled:false,rise:5,fall:5,move:2,cooldown:30}
+const allMarkets={CN:true,HK:true,US:true}
 const item={market:'CN',symbol:'000001.XSHE',name:'示例 <img>',id:1,active:true,change:6.2,
   rule:'rise',price:10.62,base:10,stamp:now-5,expires:now+1795,source:'公开行情',priority:true}
 const market={market:'CN',day:'2026-02-02',status:'扫描中',open:true,total:1000,checked:80,valid:76,failed:3,stale:1,
@@ -114,7 +115,7 @@ test('explicit save validates settings, preserves drafts across polls and reject
   save.click()
   save.click()
   assert.equal(requests[2].signal.aborted,true)
-  const updated={...settings,rise:3.2,enabled:true}
+  const updated={...settings,rise:3.2,enabled:true,markets:allMarkets}
   assert.deepEqual(requests[3].body,{op:'settings',revision:1,settings:updated})
   requests[3].reply({revision:2,settings:updated})
   await setImmediate()
@@ -124,6 +125,71 @@ test('explicit save validates settings, preserves drafts across polls and reject
   assert.equal(save.disabled,true)
   assert.equal(rise.value,'3.2')
   assert.equal(rise.disabled,false)
+})
+
+test('market switches preserve legacy defaults, unsaved choices and closed market history',async t=>{
+  const {find,requests,tick}=app(t)
+  const active={...settings,enabled:true}
+  requests[0].reply({settings:active})
+  await setImmediate()
+  for(const key of Object.keys(allMarkets))assert.equal(find('#monitor'+key).checked,true)
+  assert.equal(find('#monitorSave').disabled,true)
+  find('#monitorHK').click()
+  find('#monitorUS').click()
+  assert.equal(requests.length,1)
+  assert.match(find('#monitorNotice').textContent,/尚未保存/)
+  tick(10000)
+  requests[1].reply({settings:active})
+  await setImmediate()
+  assert.equal(find('#monitorHK').checked,false)
+  assert.equal(find('#monitorUS').checked,false)
+  const updated={...active,markets:{CN:true,HK:false,US:false}}
+  find('#monitorSave').click()
+  assert.deepEqual(requests[2].body,{op:'settings',revision:1,settings:updated})
+  assert.equal(find('#monitorHK').disabled,true)
+  requests[2].reply({revision:2,settings:updated,markets:[market,{...market,market:'HK',enabled:false}]})
+  await setImmediate()
+  assert.equal(find('#monitorSave').disabled,true)
+  assert.equal(find('#monitorHK').disabled,false)
+  assert.match(find('#monitorNotice').textContent,/已保存/)
+  assert.match(find('#monitorMarkets tbody tr:first-child').textContent,/扫描中.*下次/)
+  const closed=find('#monitorMarkets tbody tr:last-child').textContent
+  assert.match(closed,/港股.*已关闭.*80 \/ 1000.*上次进度/)
+  assert.doesNotMatch(closed,/下次|待查/)
+  find('#monitorCN').click()
+  find('#monitorSave').click()
+  const allOff={...active,markets:{CN:false,HK:false,US:false}}
+  assert.deepEqual(requests[3].body,{op:'settings',revision:2,settings:allOff})
+  requests[3].reply({revision:3,settings:allOff})
+  await setImmediate()
+  assert.match(find('#monitorState').textContent,/全部市场已关闭/)
+  find('#monitorEnabled').click()
+  find('#monitorEnabled').click()
+  assert.equal(find('#monitorSave').disabled,true)
+  find('#monitorUS').click()
+  assert.equal(find('#monitorSave').disabled,false)
+})
+
+test('market-only edits detect other windows and reload the current server selection',async t=>{
+  const {find,requests,tick}=app(t)
+  const initialMarkets={...settings,markets:{CN:true,HK:false,US:false}}
+  requests[0].reply({settings:initialMarkets})
+  await setImmediate()
+  find('#monitorHK').click()
+  tick(30000)
+  const newer={revision:2,settings:{...settings,markets:{CN:true,HK:false,US:true}}}
+  requests[1].reply(newer)
+  await setImmediate()
+  assert.equal(find('#monitorHK').checked,true)
+  assert.equal(find('#monitorUS').checked,false)
+  assert.equal(find('#monitorSave').disabled,true)
+  assert.match(find('#monitorNotice').textContent,/重载/)
+  find('#monitorReset').click()
+  requests[2].reply(newer)
+  await setImmediate()
+  assert.equal(find('#monitorHK').checked,false)
+  assert.equal(find('#monitorUS').checked,true)
+  assert.equal(find('#monitorSave').disabled,true)
 })
 
 test('a conflicting revision requires an explicit reset instead of overwriting another window',async t=>{

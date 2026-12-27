@@ -19,6 +19,7 @@ import overview
 import readonly_news
 import readonly_research
 import scan_worker
+import research_store
 from futu_client import FutuError
 from readonly_schema import QUERIES
 from tools import cn_quotes, fetch
@@ -124,6 +125,16 @@ async def positions(section, valuation, broker, *, details):
 
 
 async def dispatch(tool, args):
+    if tool == "research_records":
+        code = args["symbol"]
+        data = await asyncio.to_thread(research_store.snapshot, code=code, identity=args["job_id"])
+        if args["job_id"]:
+            if code and data["item"]["symbol"] != code:
+                return failure("symbol_mismatch", "研究记录与所选标的不同。")
+            return dict(data, ok=True, source="本机研究记录", symbol=data["item"]["symbol"],
+                        observed_at=data["item"]["finished"] or data["item"]["created"])
+        return dict(ok=True, source="本机研究中心", observed_at=data["now"], stats=data["stats"],
+                    status=data["status"], items=data["items"][:args["limit"]])
     if tool == "market_signals":
         return await asyncio.to_thread(scan_worker.snapshot, readonly=True, **args)
     if tool == "current_chart":

@@ -1,0 +1,18 @@
+<script>
+// Navigate to the selected listing's research history. Opening this view
+// never starts a paid task or discloses the parent panel's private address.
+document.addEventListener('DOMContentLoaded',()=>{
+  const nav=document.getElementById('securityNav');
+  if(!nav)return;
+  const link=document.createElement('button');
+  link.type='button';
+  link.id='securityResearch';
+  link.className='security-nav-tab';
+  link.textContent='研究';
+  link.title='查看当前标的的研究记录';
+  link.onclick=()=>{
+    if(!openingSymbol&&currentSymbol)parent.postMessage({method:'portfolio/open-research',params:{symbol:currentSymbol}},'*');
+  };
+  nav.append(link);
+});
+</script>

@@ -46,7 +46,7 @@ def _run(market, stop):
     now = _now()
     with store.transaction() as db:
         revision, settings, _, _ = store.config(db)
-        if not settings["enabled"]:
+        if not settings["enabled"] or not settings["markets"][market]:
             return 120
         start, end = store.window(market, now)
         if not start:
@@ -179,7 +179,9 @@ async def lifespan(_app):
         wake()
 
 
-def _coverage(market, now, enabled, p, focus):
+def _coverage(market, now, settings, p, focus):
+    selected = settings["markets"][market]
+    enabled = settings["enabled"] and selected
     start, end = store.window(market, now)
     current = p["day"] == store.day(market, now)
     if not enabled:
@@ -205,8 +207,8 @@ def _coverage(market, now, enabled, p, focus):
                                "round", "lag", "last", "day")}
     source, note = SCOPE[market]
     result.update(source=p["source"] or source, note=p["note"] or note)
-    return dict(result, market=market, open=bool(start), status=status, priority=len(focus),
-                priorityValid=sum(store.valid_time(market, row["stamp"], now) for row in focus),
+    return dict(result, market=market, open=bool(start), enabled=selected, status=status, priority=len(focus),
+                priorityValid=sum(store.valid_time(market, row["stamp"], now) for row in focus) if enabled else 0,
                 next=(due if start else end) if enabled else 0)
 
 
@@ -215,10 +217,11 @@ def snapshot(*, readonly=False, **filters):
     focus, error = _priority() if not readonly else ([], "")
     with store.transaction() as db:
         revision, settings, due, test = store.config(db)
+        focus = [r for r in focus if settings["markets"].get(scan_feeds.market_for(r["symbol"]))]
         for item in focus:
             row = db.execute("SELECT stamp FROM observations WHERE symbol=?", (item["symbol"],)).fetchone()
             item["stamp"] = row[0] if row else 0
-        markets = [_coverage(m, now, settings["enabled"], store.progress(db, m),
+        markets = [_coverage(m, now, settings, store.progress(db, m),
                              [r for r in focus if scan_feeds.market_for(r["symbol"]) == m])
                    for m in store.ZONES]
         result = store.candidates(db, now, **filters)

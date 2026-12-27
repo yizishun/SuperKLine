@@ -1,0 +1,277 @@
+"""Private research queue, evidence, reports and accounting for the panel."""
+
+import json
+import sqlite3
+import time
+import uuid
+from contextlib import closing, contextmanager
+
+import holdings
+from scan_feeds import market_for
+from tools.fetch import _canonical_market_symbol
+
+DEFAULTS = dict(enabled=False, limit=30, reserve=6, screen=True, screenLimit=20)
+OPEN = ("screening", "queued")
+EXPIRED = "线索已过期"
+BUDGET = "普通研究额度已用完"
+EXHAUSTED = "今日研究额度已用完"
+SCREEN_LIMIT = "今日筛选额度已用完"
+UNSELECTED = "DeepSeek 未选中"
+SCREEN_OFF = "全市场筛选已关闭"
+DISABLED = "自动研究已关闭"
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS control (
+ id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER DEFAULT 0, settings TEXT,
+ market_since INTEGER DEFAULT 0, news_since INTEGER DEFAULT 0,
+ next_screen INTEGER DEFAULT 0, backoff INTEGER DEFAULT 0, last_clean INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS jobs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, symbol TEXT, name TEXT, market TEXT,
+ priority TEXT, kind TEXT, status TEXT, reason TEXT, message TEXT DEFAULT '',
+ created INTEGER, ready INTEGER, started INTEGER DEFAULT 0, finished INTEGER DEFAULT 0,
+ expires INTEGER, score REAL, conclusion TEXT DEFAULT '', summary TEXT DEFAULT '', report TEXT);
+CREATE INDEX IF NOT EXISTS pending ON jobs(status, priority, ready);
+CREATE INDEX IF NOT EXISTS recent ON jobs(symbol, created DESC);
+CREATE INDEX IF NOT EXISTS calls ON jobs(started);
+CREATE INDEX IF NOT EXISTS outcomes ON jobs(finished);
+CREATE TABLE IF NOT EXISTS evidence (
+ key TEXT PRIMARY KEY, job INTEGER REFERENCES jobs(id) ON DELETE CASCADE,
+ kind TEXT, arrived INTEGER, merged INTEGER, data TEXT);
+CREATE INDEX IF NOT EXISTS by_job ON evidence(job);
+CREATE INDEX IF NOT EXISTS by_time ON evidence(arrived);
+CREATE TABLE IF NOT EXISTS batches (
+ id INTEGER PRIMARY KEY, started INTEGER, state TEXT, selected INTEGER DEFAULT 0, rejected INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS screening_jobs (
+ job INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+ batch INTEGER REFERENCES batches(id) ON DELETE CASCADE);
+PRAGMA user_version=2;
+"""
+FIELDS = ("id,symbol,name,market,priority,kind,status,reason,message,created,started,finished,"
+          "expires,conclusion,summary")
+
+
+class Conflict(Exception):
+    pass
+
+
+@contextmanager
+def transaction(write=False):
+    path = holdings.HOME / "research.sqlite3"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not path.exists():
+        path.touch(mode=0o600, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=5)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+            db.executescript("BEGIN IMMEDIATE;" + SCHEMA)
+            db.execute("INSERT OR IGNORE INTO control(id,settings) VALUES(1,?)", (json.dumps(DEFAULTS),))
+            db.commit()
+        db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        yield db
+
+
+def config(db):
+    row = dict(db.execute("SELECT * FROM control").fetchone())
+    row["settings"] = json.loads(row["settings"])
+    return row
+
+
+def symbol(value):
+    code = _canonical_market_symbol(value) if isinstance(value, str) and value.isascii() else ""
+    if not market_for(code):
+        raise ValueError("请使用带市场后缀的代码，如 600000.XSHG、00700.HK 或 AAPL.US。")
+    return code
+
+
+def day_start(now):
+    return (now + 28800) // 86400 * 86400 - 28800
+
+
+def budget(db, settings, now):
+    start = day_start(now)
+    calls, urgent = db.execute("""SELECT count(*),count(*) FILTER (WHERE priority='P0')
+        FROM jobs WHERE started>=? AND started<?""", (start, start+86400)).fetchone()
+    remaining = max(0, settings["limit"] - calls)
+    regular = max(0, settings["limit"] - settings["reserve"] - (calls - urgent))
+    return dict(calls=calls, urgentCalls=urgent, normalCalls=calls-urgent, remaining=remaining,
+                normalRemaining=min(remaining, regular))
+
+
+def no_budget(counts, priority):
+    if not counts["remaining"]:
+        return EXHAUSTED
+    if priority != "P0" and not counts["normalRemaining"]:
+        return BUDGET
+    return ""
+
+
+def drop(db, now, reason, where, args=()):
+    db.execute("""UPDATE jobs SET status='dropped',finished=?,message=?
+        WHERE status IN ('screening','queued') AND """ + where, (now, reason, *args))
+
+
+def change(db, body, now):
+    if not isinstance(body, dict):
+        raise ValueError()
+    state = config(db)
+    if set(body) == {"op","symbol"} and body["op"] == "run":
+        code = symbol(body["symbol"])
+        if not state["settings"]["enabled"]:
+            raise ValueError("请先开启自动研究并保存。")
+        active = db.execute("""SELECT id FROM jobs WHERE symbol=? AND status='running'""", (code,)).fetchone()
+        if active:
+            return active[0]
+        reason = no_budget(budget(db, state["settings"], now), "P1")
+        if reason:
+            raise ValueError(reason)
+        lead = dict(key="manual-" + uuid.uuid4().hex, kind="manual", market=market_for(code), symbol=code,
+                    name=code, source="手动研究", title="手动发起研究", stamp=now, detected=now, expires=now+1800)
+        return enqueue(db, lead, "P1", now)
+    s = body.get("settings")
+    if (set(body) != {"op","settings","revision"} or body["op"] != "settings"
+            or type(body["revision"]) is not int or not isinstance(s, dict) or s.keys() != DEFAULTS.keys()
+            or any(type(s[k]) is not bool for k in ("enabled", "screen"))
+            or any(type(s[k]) is not int for k in ("limit", "reserve", "screenLimit"))
+            or not (1 <= s["limit"] <= 200 and 0 <= s["reserve"] < s["limit"] and 1 <= s["screenLimit"] <= 200)):
+        raise ValueError("请检查每日上限和紧急预留次数。")
+    if body["revision"] != state["revision"]:
+        raise Conflict()
+    if state["settings"] == s:
+        return 0
+    db.execute("UPDATE control SET settings=?,revision=revision+1", (json.dumps(s),))
+    if state["settings"]["enabled"] != s["enabled"]:
+        # No retroactive dispatch of signals from before opt-in or while paused.
+        db.execute("UPDATE control SET market_since=?,news_since=?,next_screen=0,backoff=0", (now, now))
+    if not s["enabled"]:
+        drop(db,now,DISABLED,"1")
+    elif not s["screen"]:
+        drop(db,now,SCREEN_OFF,"priority='P2'")
+    return 0
+
+
+def evidence(db, identity):
+    return [json.loads(row[0]) for row in db.execute(
+        "SELECT data FROM evidence WHERE job=? ORDER BY arrived,rowid", (identity,))]
+
+
+def enqueue(db, lead, priority, now):
+    """Idempotent across polls. Merge pending work, keep material new evidence after dispatch."""
+    if db.execute("SELECT 1 FROM evidence WHERE key=?", (lead["key"],)).fetchone():
+        return 0
+    code, kind = lead["symbol"], lead["kind"]
+    assert market_for(code) == lead["market"]
+    score = abs(lead.get("change", 0))
+    ready = now + (15 if priority == "P1" and kind != "manual" else 0)
+    status = "screening" if priority == "P2" else "queued"
+    row = db.execute("""SELECT * FROM jobs WHERE symbol=? AND status IN ('queued','screening')
+                         AND expires>? ORDER BY id DESC LIMIT 1""", (code,now)).fetchone()
+    if row:
+        identity = row["id"]
+        mixed = kind if kind == row["kind"] else "mixed"
+        stronger = priority < row["priority"]
+        db.execute("""UPDATE jobs SET priority=min(priority,?),status=?,ready=min(ready,?),kind=?,
+            expires=max(expires,?),score=max(score,?),reason=? WHERE id=?""",
+            (priority, status if stronger else row["status"], ready, mixed, lead["expires"], score,
+             lead["title"] if stronger else row["reason"], identity))
+    else:
+        # Rapid overlapping price rules share one study. An adverse escalation
+        # or a new article always warrants its own check after dispatch.
+        if kind == "market":
+            row = db.execute("""SELECT id FROM jobs WHERE symbol=? AND status IN ('running','done')
+                AND started>=? AND priority<=? AND kind IN ('market','mixed')
+                ORDER BY id DESC LIMIT 1""", (code, now-900, priority)).fetchone()
+        if row:
+            identity = row["id"]
+        else:
+            identity = db.execute("""INSERT INTO jobs(symbol,name,market,priority,kind,status,reason,
+                created,ready,expires,score) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                (code,lead["name"],lead["market"],priority,kind,status,lead["title"],now,ready,
+                 lead["expires"],score)).lastrowid
+    data = json.dumps(dict(lead,tier=priority),ensure_ascii=False)
+    db.execute("INSERT INTO evidence VALUES(?,?,?,?,?,?)",
+               (lead["key"],identity,kind,now,int(row is not None),data))
+    return identity
+
+
+def recover(db, now):
+    # Never run a possibly billed job twice after a service restart.
+    db.execute("""UPDATE jobs SET status='failed',finished=?,message='服务重启中断，未重复提交'
+                  WHERE status='running'""", (now,))
+    drop(db,now,"筛选中断，未重复提交",
+         "status='screening' AND id IN (SELECT job FROM screening_jobs)")
+    db.execute("DELETE FROM screening_jobs")
+    db.execute("UPDATE batches SET state='failed' WHERE state='running'")
+    db.execute("""UPDATE control SET backoff=0 WHERE 'done'=(SELECT status FROM jobs
+                   WHERE status IN ('done','failed') ORDER BY finished DESC,id DESC LIMIT 1)""")
+    drop(db, now, EXPIRED, "expires<=?", (now,))
+
+
+def stats(db, settings, now):
+    start = day_start(now)
+    out = budget(db,settings,now)
+    out.update(dict(db.execute("""SELECT
+        count(*) FILTER(WHERE kind='market') signals, count(*) FILTER(WHERE kind='news') news,
+        coalesce(sum(merged),0) merged FROM evidence WHERE arrived>=?""", (start,)).fetchone()))
+    out.update(dict(db.execute("""SELECT count(*) FILTER(WHERE status='done') success,
+        count(*) FILTER(WHERE status='failed') failed,
+        count(*) FILTER(WHERE status='dropped') dropped,
+        count(*) FILTER(WHERE status='dropped' AND message=?) expired,
+        count(*) FILTER(WHERE conclusion='watch') watch,count(*) FILTER(WHERE conclusion='skip') skip,
+        count(*) FILTER(WHERE conclusion='review') review FROM jobs WHERE finished>=?""",
+                               (EXPIRED,start)).fetchone()))
+    out.update(dict(db.execute("""SELECT count(*) FILTER(WHERE status IN ('screening','queued')) queued,
+        count(*) FILTER(WHERE status='running') running FROM jobs WHERE status IN
+        ('running','queued','screening')""").fetchone()))
+    out.update(dict(db.execute("""SELECT count(*) screenCalls,coalesce(sum(selected),0) screenSelected,
+        coalesce(sum(rejected),0) screenRejected,count(*) FILTER(WHERE state='failed') screenFailed
+        FROM batches WHERE started>=?""", (start,)).fetchone()))
+    out["dropReasons"] = [dict(row) for row in db.execute("""SELECT message reason,count(*) count
+        FROM jobs WHERE status='dropped' AND finished>=? GROUP BY message ORDER BY count(*) DESC""",(start,))]
+    return out
+
+
+def snapshot(now=None, *, code="", identity=0, selected=0, status="", kind=""):
+    now = int(time.time()) if now is None else now
+    with transaction() as db:
+        if identity:
+            row = db.execute("SELECT "+FIELDS+",report FROM jobs WHERE id=?", (identity,)).fetchone()
+            if not row:
+                raise ValueError("未找到这条研究记录。")
+            item = dict(row)
+            report = json.loads(item.pop("report") or "null")
+            leads = [{k:l[k] for k in ("kind","stamp","title","source","change","price","base","rule") if k in l}
+                     for l in evidence(db,identity)]
+            return dict(item=item,report=report,leads=leads)
+        state = config(db)
+        settings = state["settings"]
+        data = stats(db, settings, now)
+        if status and status not in ("queued","screening","running","done","failed","dropped"):
+            raise ValueError("不支持的任务状态。")
+        if kind and kind not in ("manual","news","market","mixed"):
+            raise ValueError("不支持的触发来源。")
+        filters = {k:v for k,v in (("symbol",symbol(code) if code else ""),("status",status),("kind",kind)) if v}
+        where = " WHERE " + " AND ".join(k+"=?" for k in filters) if filters else ""
+        args = tuple(filters.values())
+        items = [dict(row) for row in db.execute("SELECT "+FIELDS+" FROM jobs"+where+
+            " ORDER BY (status='running') DESC,(status='queued') DESC,id DESC LIMIT 100",args)]
+        status = ("已关闭" if not settings["enabled"] else "调用异常，稍后再试" if state["backoff"] > now
+                  else "今日上限已达" if not data["remaining"] else "正在研究" if data["running"] else "已开启")
+        return dict(now=now,revision=state["revision"],settings=settings,stats=data,status=status,error="",
+                    items=items,selectedId=selected)
+
+
+def has_job(identity, code):
+    if not identity or not identity.isdecimal() or len(identity) > 18:
+        return False
+    with transaction() as db:
+        return bool(db.execute("SELECT 1 FROM jobs WHERE id=? AND symbol=?", (identity, code)).fetchone())
+
+
+def overview():
+    with transaction() as db:
+        settings = config(db)["settings"]
+        totals = stats(db, settings, int(time.time()))
+        recent = db.execute("SELECT id,symbol,status FROM jobs WHERE status IN ('running','done','queued') "
+                            "ORDER BY (status='running') DESC,id DESC LIMIT 1").fetchone()
+        return dict(enabled=settings["enabled"], limit=settings["limit"],recent=dict(recent) if recent else None,
+                    **{k:totals[k] for k in ("calls","queued","running","dropped","failed")})

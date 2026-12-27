@@ -79,6 +79,55 @@ class Scanner(unittest.TestCase):
             self.assertEqual(end, ts("16:00", date, "US"))
         self.assertEqual(store.window("US", ts("13:00","2026-03-07","US")), (0, ts("09:30","2026-03-09","US")))
 
+    def test_switches_control_both_directory_and_focus_without_losing_stars(self):
+        self.enable(markets=dict(CN=True, HK=False, US=False))
+        self.priority.return_value = [
+            dict(symbol="00700.HK", name="样例一", kind="holding"),
+            dict(symbol="ABC.US", name="样例二", kind="watchlist"),
+        ]
+        for market in ("HK", "US"):
+            self.now = ts(market=market)
+            p = self.tick(market=market)
+            self.assertTrue(p["open"])
+            self.assertEqual((p["enabled"],p["status"],p["next"]), (False,"已关闭",0))
+        self.assertFalse(worker.snapshot()["priority"])
+        self.directory.assert_not_called()
+        self.quotes.assert_not_called()
+        self.tick(market="US")
+        self.enable(1,markets=dict(CN=True, HK=False, US=True))
+        self.tick(market="US")
+        self.quotes.assert_called_once_with("US",["ABC.US"])
+        self.assertEqual(store.market_scope(),{"CN":0,"US":self.now})
+        self.assertEqual(worker.snapshot()["priority"][0]["symbol"],"ABC.US")
+        self.assertEqual([row["enabled"] for row in worker.snapshot(readonly=True)["markets"]],
+                         [True,False,True])
+
+    def test_switches_are_strict_and_legacy_saves_preserve_market_selection(self):
+        legacy = dict(enabled=True,rise=6,fall=4,move=1,cooldown=12)
+        with store.transaction(True) as db:
+            db.execute("UPDATE config SET settings=?", (json.dumps(legacy),))
+        self.assertEqual(worker.snapshot()["settings"]["markets"],dict(CN=True,HK=True,US=True))
+        for wrong in (None, [], {"HK":True}, dict(CN=True,HK=1,US=True), dict(CN=True,HK=True,US=False,JP=True)):
+            with self.assertRaises(ValueError):
+                self.enable(markets=wrong)
+        self.enable(markets=dict.fromkeys(store.ZONES,False))
+        store.update(dict(op="settings",settings=legacy,revision=1),self.now)
+        self.assertEqual(store.market_scope(),{})
+        self.assertFalse(self.tick()["enabled"])
+        self.directory.assert_not_called()
+
+    def test_pausing_market_in_flight_discards_quote_and_keeps_previous_records(self):
+        self.enable()
+        self.sample(106)
+        self.tick()
+        def pause(market, batch):
+            self.enable(1,markets=dict(CN=False,HK=True,US=True))
+            return {CODE:quote(self.now,90)}
+        self.quotes.side_effect = pause
+        self.assertEqual(self.tick(5)["checked"],0)
+        self.assertEqual(worker.snapshot()["totalCount"],1)
+        self.assertEqual(store.market_scope(),{"HK":0,"US":0})
+
     def test_settings_strict_and_concurrent_edits(self):
         for invalid in ({"enabled":1}, {"move":0}, {"rise":2.25}, {"fall":float("nan")},
                         {"cooldown":1.5}, {"unknown":True}):

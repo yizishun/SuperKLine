@@ -10,12 +10,15 @@
 #monitor h2 { font-size:14px; font-weight:640; margin:0; }
 #monitor .controls label { gap:5px; cursor:pointer; flex-wrap:nowrap; }
 #monitor .controls { padding:11px 0 6px; }
-#monitor .controls label:first-child { font-weight:600; }
+#monitor .controls + .controls { padding-top:2px; }
+#monitor .master { font-weight:600; padding-right:12px; border-right:1px solid var(--border); }
+#monitor .markets { display:flex; gap:12px; }
 #monitor input[type=number] { width:63px; padding-inline:5px; }
-#monitorEnabled { appearance:none; width:28px; height:16px; min-height:0; margin:0; padding:2px; border:0; border-radius:9px; cursor:pointer; background:#a6afb9; }
-#monitorEnabled:after { content:""; display:block; width:12px; height:12px; border-radius:50%; background:white; }
-#monitorEnabled:checked { background:var(--accent); }
-#monitorEnabled:checked:after { transform:translateX(12px); }
+#monitor input[role=switch] { appearance:none; width:28px; height:16px; min-height:0; margin:0; padding:2px; border:0; border-radius:9px; cursor:pointer; background:#a6afb9; }
+#monitor input[role=switch]:after { content:""; display:block; width:12px; height:12px; border-radius:50%; background:white; }
+#monitor input[role=switch]:checked { background:var(--accent); }
+#monitor input[role=switch]:checked:after { transform:translateX(12px); }
+#monitor input[role=switch]:disabled { cursor:default; opacity:.6; }
 #monitorSave:not(:disabled) { border-color:#ffbc90; background:#fff8f2; color:#b74d00; }
 #monitor .warning,#monitorError { color:#994200; }
 #monitorError:not(:empty) { margin:8px 0; }
@@ -31,6 +34,8 @@
 #monitorMarkets th:last-child { width:23%; }
 #monitorMarkets .track { height:3px; margin-top:6px; background:#e8edf1; overflow:hidden; }
 #monitorMarkets .track div { height:100%; background:var(--accent); }
+#monitorMarkets .paused { color:var(--text-soft); }
+#monitorMarkets .paused .track div { background:#a6afb9; }
 #monitor details { margin-left:auto; }
 #monitor summary { cursor:pointer; }
 #monitorPriority { display:grid; grid-template-columns:repeat(auto-fill,minmax(245px,1fr)); gap:6px 15px; max-height:165px; overflow:auto; scrollbar-width:thin; }
@@ -52,6 +57,9 @@
 #monitor .down { color:#008457; }
 #monitorStatus:not(:empty) { padding:35px 12px; text-align:center; color:var(--text-soft); }
 #monitorLimit { margin-top:7px; }
+#monitorResearch { display:flex; flex-wrap:wrap; gap:5px 16px; padding-bottom:9px; }
+#monitorResearch button { font-size:11px; color:var(--text-soft); text-align:left; }
+#monitorResearch #monitorLatest { color:#b74d00; }
 @media(min-width:705px) and (max-width:910px) {
   #monitor .controls { column-gap:9px; }
   #monitor .controls label { gap:3px; }
@@ -83,6 +91,10 @@
 @media(max-width:400px) {
   #monitor .heading { gap:6px; }
   #monitor .controls { gap:6px; }
+  #monitor .controls label { gap:3px; }
+  #monitor .master { padding-right:6px; }
+  #monitor .markets { gap:6px; }
+  #monitor input[type=number] { width:53px; }
   #monitor .toolbar small { flex-basis:100%; }
 }
 </style>
@@ -98,16 +110,24 @@
     <div id="monitorError" role="status"></div>
     <div id="monitorContent" hidden>
       <div class="controls">
-        <label><input id="monitorEnabled" type="checkbox" role="switch" aria-describedby="monitorHelp">自动盯盘</label>
-        <label>较昨收上涨 <input id="monitorRise" type="number" min="0.1" max="100" step="0.1" required> %</label>
-        <label>下跌 <input id="monitorFall" type="number" min="0.1" max="100" step="0.1" required> %</label>
-        <label>重点股 5 分钟涨跌 <input id="monitorMove" type="number" min="0.1" max="100" step="0.1" required> %</label>
-        <label>冷却 <input id="monitorCooldown" type="number" min="1" max="240" step="1" required> 分钟</label>
+        <label class="master"><input id="monitorEnabled" type="checkbox" role="switch" aria-describedby="monitorHelp">自动盯盘</label>
+        <div class="markets" role="group" aria-label="盯盘市场" aria-describedby="monitorHelp">
+          <label><input id="monitorCN" type="checkbox" role="switch">A 股</label>
+          <label><input id="monitorHK" type="checkbox" role="switch">港股</label>
+          <label><input id="monitorUS" type="checkbox" role="switch">美股</label>
+        </div>
         <button id="monitorSave" class="btn" disabled>保存设置</button>
         <button id="monitorReset" class="btn" hidden>重载设置</button>
         <small id="monitorNotice" role="status"></small>
       </div>
-      <p id="monitorHelp">保存后生效。电脑保持唤醒且本机服务运行时，关掉网页仍会盯盘。同一标的、同一规则在冷却期内只记一次。仅记录候选，不发消息、不交易。</p>
+      <div class="controls">
+        <label>较昨收上涨 <input id="monitorRise" type="number" min="0.1" max="100" step="0.1" required> %</label>
+        <label>下跌 <input id="monitorFall" type="number" min="0.1" max="100" step="0.1" required> %</label>
+        <label>重点股 5 分钟涨跌 <input id="monitorMove" type="number" min="0.1" max="100" step="0.1" required> %</label>
+        <label>冷却 <input id="monitorCooldown" type="number" min="1" max="240" step="1" required> 分钟</label>
+      </div>
+      <p id="monitorHelp">保存后生效。关闭某个市场后，系统会暂停扫描该市场，也不会自动发起新的研究。手动查询和事件追踪不受影响。</p>
+      <p>电脑保持唤醒且本机服务运行时，关掉网页仍会盯盘。同一标的、同一规则在冷却期内只记一次。不发消息、不交易。</p>
       <div class="toolbar">
         <h2>市场覆盖</h2><small>各市场按常规交易时段分批扫描，时间均为北京时间</small>
         <details id="monitorDetails"><summary id="monitorCount" aria-controls="monitorPriority"></summary></details>
@@ -134,6 +154,10 @@
           <input id="monitorSearch" type="search" aria-label="搜索候选名称或代码" placeholder="搜索名称或代码">
         </div>
       </div>
+      <div id="monitorResearch" hidden>
+        <button type="button" id="monitorJobs"></button>
+        <button type="button" id="monitorLatest"></button>
+      </div>
       <table id="monitorSignals" aria-label="研究候选列表" hidden>
         <thead><tr><th>股票 / 代码</th><th>触发规则</th><th>触发价 / 参考价</th><th>行情时间 / 来源</th><th>失效时间</th><th>操作</th></tr></thead>
         <tbody></tbody>
@@ -148,6 +172,7 @@ window.portfolioMonitor=(()=>{
   const panel=$('#monitor'), trigger=$('#monitorToggle'), content=$('#monitorContent');
   const refresh=$('#monitorRefresh'), save=$('#monitorSave'), reset=$('#monitorReset'), test=$('#monitorTest');
   const enabled=$('#monitorEnabled'), fields={rise:$('#monitorRise'),fall:$('#monitorFall'),move:$('#monitorMove'),cooldown:$('#monitorCooldown')};
+  const switches={CN:$('#monitorCN'),HK:$('#monitorHK'),US:$('#monitorUS')};
   const notice=$('#monitorNotice'), error=$('#monitorError'), details=$('#monitorDetails'), priority=$('#monitorPriority');
   const filter=$('#monitorFilter'), search=$('#monitorSearch'), tabs=[$('#monitorActive'),$('#monitorExpired')];
   const names={CN:'A 股',HK:'港股',US:'美股'}, kinds={holding:'持仓',watchlist:'自选',ai:'AI 观察'};
@@ -158,10 +183,14 @@ window.portfolioMonitor=(()=>{
   let data, base, request, writing, timer, expired=false, conflict=false;
 
   function inputs(){
-    return {enabled:enabled.checked,...Object.fromEntries(Object.entries(fields).map(([key,input])=>[key,input.valueAsNumber]))};
+    const markets=Object.fromEntries(Object.entries(switches).map(([key,input])=>[key,input.checked]));
+    return {enabled:enabled.checked,markets,...Object.fromEntries(Object.entries(fields).map(([key,input])=>[key,input.valueAsNumber]))};
   }
   function edited(){
-    return base && Object.entries(inputs()).some(([key,value])=>value!==base.settings[key]);
+    if(!base)return false;
+    const {markets,...rules}=inputs();
+    return Object.entries(rules).some(([key,value])=>value!==base.settings[key])||
+      Object.entries(markets).some(([key,value])=>value!==(base.settings.markets?.[key]??true));
   }
   function feedback(message,warning=false){
     notice.textContent=message;
@@ -169,7 +198,7 @@ window.portfolioMonitor=(()=>{
   }
   function controls(){
     enabled.disabled=!!writing;
-    for(const field of Object.values(fields))field.disabled=!!writing;
+    for(const field of [...Object.values(fields),...Object.values(switches)])field.disabled=!!writing;
     refresh.disabled=!!request;
     save.disabled=!!writing||!edited()||conflict;
     test.disabled=!!writing||!!data?.testDue;
@@ -179,6 +208,7 @@ window.portfolioMonitor=(()=>{
   function applySettings(){
     base={settings:data.settings,revision:data.revision};
     enabled.checked=base.settings.enabled;
+    for(const [key,input] of Object.entries(switches))input.checked=base.settings.markets?.[key]??true;
     for(const [key,field] of Object.entries(fields))field.value=base.settings[key];
     conflict=false;
     feedback('');
@@ -188,6 +218,7 @@ window.portfolioMonitor=(()=>{
     controls();
   }
   enabled.onchange=changed;
+  for(const input of Object.values(switches))input.onchange=changed;
   for(const field of Object.values(fields))field.oninput=changed;
   save.onclick=()=>{
     const invalid=Object.values(fields).find(input=>!input.checkValidity());
@@ -207,7 +238,9 @@ window.portfolioMonitor=(()=>{
     return td;
   }
   function marketRow(m){
-    const row=el('tr',''), market=cell(names[m.market],m.status);
+    const paused=m.enabled===false||data.settings.markets?.[m.market]===false;
+    const row=el('tr',''), market=cell(names[m.market],paused?'已关闭':m.status);
+    row.classList.toggle('paused',paused);
     market.title=m.open?'常规交易时段内':'常规交易时段外';
     if(m.day)market.append(el('small',m.day));
     const progress=cell(m.total?m.checked+' / '+m.total:'—','','已查');
@@ -216,13 +249,13 @@ window.portfolioMonitor=(()=>{
       track.className='track';
       fill.style.width=Math.min(100,100*m.checked/m.total)+'%';
       track.append(fill);
-      progress.append(track,el('small','第 '+m.round+' 轮 · 待查 '+Math.max(0,m.total-m.checked)));
+      progress.append(track,el('small',paused?'上次进度':'第 '+m.round+' 轮 · 待查 '+Math.max(0,m.total-m.checked)));
     }
     const quality=cell(m.checked?m.valid:'—',m.checked?'缺报 '+m.failed+' · 过期 '+m.stale:'','采样时有效');
     if(m.failed||m.stale)quality.lastElementChild?.classList.add('warning');
     if(m.valid)quality.append(el('small','最大延时 '+m.lag+' 秒'));
     row.append(market,progress,quality,cell(m.priorityValid+' / '+m.priority,'','重点'),
-      cell(stamp(m.last),m.next?'下次 '+stamp(m.next):'','上次'),cell(m.source||'—',m.note));
+      cell(stamp(m.last),!paused&&m.next?'下次 '+stamp(m.next):'','上次'),cell(m.source||'—',m.note));
     return row;
   }
   function showPriority(){
@@ -272,8 +305,24 @@ window.portfolioMonitor=(()=>{
   search.oninput=filter.onchange=showSignals;
   function render(){
     content.hidden=false;
-    $('#monitorState').textContent=(data.settings.enabled?'已开启':'已关闭')+' · '+stamp(data.now).slice(6)+' 更新';
+    const allOff=Object.keys(switches).every(key=>data.settings.markets?.[key]===false);
+    const status=!data.settings.enabled?'已关闭':allOff?'全部市场已关闭':'已开启';
+    $('#monitorState').textContent=status+' · '+stamp(data.now).slice(6)+' 更新';
     error.textContent=data.error||'';
+    const stats=data.research;
+    $('#monitorResearch').hidden=!stats;
+    if(stats){
+      $('#monitorJobs').textContent=(stats.enabled?'自动研究':'自动研究已关闭')+
+        ' · 今日 Codex '+stats.calls+'/'+stats.limit+' 次 · 研究中 '+stats.running+
+        ' · 排队 '+stats.queued+' · 放弃 '+stats.dropped+' · 失败 '+stats.failed+' ›';
+      $('#monitorJobs').onclick=()=>window.portfolioResearch?.open();
+      const recent=stats.recent, link=$('#monitorLatest');
+      link.hidden=!recent;
+      if(recent){
+        link.textContent=recent.symbol+' · '+({done:'查看报告',running:'研究中',queued:'排队中'})[recent.status]+' ›';
+        link.onclick=()=>window.portfolioResearch?.open('',recent.id);
+      }
+    }
     $('#monitorMarkets tbody').replaceChildren(...data.markets.map(marketRow));
     $('#monitorCount').textContent='优先跟踪 '+data.priority.length+' 只';
     showPriority();

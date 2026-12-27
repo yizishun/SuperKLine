@@ -58,6 +58,8 @@ import sector_tags
 import sector_trend
 import chart_presence
 import readonly_api
+import research_store
+import research_worker
 import scan_priority
 import scan_store
 import scan_worker
@@ -300,9 +302,11 @@ async def initial(request):
         event_id = request.query_params.get("event")
         record = await asyncio.to_thread(news_events.handle, dict(op="get", id=event_id)) if event_id else {}
         signal_id = request.query_params.get("signal")
-        if not symbol or (record.get("event", {}).get("symbol") != symbol and not (
-                signal_id and await asyncio.to_thread(scan_store.has_candidate, signal_id, symbol))):
-            return error("请选择当前持仓、追踪事件或盯盘候选。")
+        job_id = request.query_params.get("research")
+        if not symbol or not (record.get("event", {}).get("symbol") == symbol
+                              or (signal_id and await asyncio.to_thread(scan_store.has_candidate, signal_id, symbol))
+                              or (job_id and await asyncio.to_thread(research_store.has_job, job_id, symbol))):
+            return error("请选择持仓、追踪事件、盯盘候选或研究记录。")
     token = opening_broker.set(broker)
     try:
         result = await kline.analyze_kline_tool(
@@ -333,6 +337,36 @@ workbench_edit_status workbench_draw_many ack_render
 async def event_badges(request):
     data = await asyncio.to_thread(news_events.handle, dict(op="badges"))
     return JSONResponse({key: data[key] for key in ("ok", "unread", "pending") if key in data})
+
+
+_BACKGROUND_READS = {
+    "symbol_directory": kline.symbol_directory,
+    "market_ticker": kline.fetch_market_ticker,
+    "fetch_market_ticker": kline.fetch_market_ticker,
+    "fetch_security_workspace": kline.fetch_security_workspace,
+    "fetch_security_intelligence": kline.fetch_security_intelligence,
+}
+
+
+async def chart_action(name, args, instance):
+    # Directory refreshes and workspace data can take many seconds. Keep
+    # local reports responsive. Validate the app session on the event loop,
+    # and never move a temporary process-wide credential swap to a thread.
+    if name in _BACKGROUND_READS:
+        try:
+            ref = kline._app_context(args, instance)
+            if kline._credential_choice(ref)[1] in ("none", "environment"):
+                params = dict(args)
+                params.pop("context_ref", None)
+                if name == "symbol_directory":
+                    params = {"force_refresh": bool(params.get("refresh"))}
+                data = await asyncio.to_thread(_BACKGROUND_READS[name], **params)
+                ok = bool(data.get("ok"))
+                return kline.result(data, "app action ok" if ok else str(data.get("message") or data.get("error")),
+                                    chart=True, error=not ok)
+        except Exception as exc:
+            return kline.failure(exc)
+    return await kline.ft_kline_app_action(name, args, instance)
 
 
 async def action(request):
@@ -449,7 +483,7 @@ async def action(request):
         return JSONResponse(
             {"isError": True, "structuredContent": {"ok": False, "message": "持仓面板未启用该功能。"}}
         )
-    result = await kline.ft_kline_app_action(name, args, body["app_instance"])
+    result = await chart_action(name, args, body["app_instance"])
     return JSONResponse(result.model_dump(mode="json", by_alias=True, exclude_none=True))
 
 
@@ -477,20 +511,66 @@ async def monitor(request):
         if request.method == "POST":
             if int(request.headers["content-length"]) > 2048:
                 return error("盯盘请求过大。", 413)
-            await asyncio.to_thread(scan_store.update, await request.json(), int(time.time()))
+            changed = await asyncio.to_thread(scan_store.update, await request.json(), int(time.time()))
             scan_worker.wake()
-        return JSONResponse(await asyncio.to_thread(scan_worker.snapshot))
+            if changed:
+                await asyncio.to_thread(research_worker.markets_changed)
+        data = await asyncio.to_thread(scan_worker.snapshot)
+        try:
+            data["research"] = await asyncio.to_thread(research_store.overview)
+        except (OSError, sqlite3.Error):
+            data["research"] = None
+        return JSONResponse(data)
     except scan_store.Conflict:
         return error("设置已在其他窗口更新，请重载后再保存。", 409)
     except (ValueError, RecursionError):
-        return error("请检查涨跌幅和冷却时间。")
+        return error("请检查市场开关、涨跌幅和冷却时间。")
     except (OSError, sqlite3.Error):
         return error("本机盯盘记录暂不可用，请重试。", 503)
 
 
+def research_action(body, code, identity, status, kind):
+    selected = 0
+    if body is not None:
+        with research_store.transaction(True) as db:
+            selected = research_store.change(db, body, int(time.time()))
+        research_worker.wake(cancel=body["op"] == "settings" and not body["settings"]["enabled"])
+        code, identity, status, kind = "", 0, "", ""
+    data = research_store.snapshot(code=code,identity=identity,selected=selected,status=status,kind=kind)
+    if not identity:
+        data["error"] = research_worker.health()
+    return data
+
+
+async def research(request):
+    try:
+        identity = request.query_params.get("id", "0")
+        if not re.fullmatch(r"[0-9]{1,18}", identity):
+            return error("研究编号无效。")
+        body = None
+        if request.method == "POST":
+            if int(request.headers["content-length"]) > 2048:
+                return error("研究请求过大。", 413)
+            body = await request.json()
+            if not isinstance(body,dict):
+                return error("研究请求无效。")
+        query = request.query_params
+        data = await asyncio.to_thread(research_action, body, query.get("symbol",""), int(identity),
+                                       query.get("status",""), query.get("kind",""))
+        return JSONResponse(data)
+    except research_store.Conflict:
+        return error("其他页面已更新设置，请重新加载。", 409)
+    except (json.JSONDecodeError, RecursionError, UnicodeError):
+        return error("研究请求无效。")
+    except ValueError as exc:
+        return error(str(exc) or "请检查研究设置和证券代码。")
+    except (OSError, sqlite3.Error):
+        return error("本机研究记录暂不可用，请稍后重试。", 503)
+
+
 @asynccontextmanager
 async def lifespan(app):
-    async with news_event_worker.lifespan(app), scan_worker.lifespan(app):
+    async with news_event_worker.lifespan(app), scan_worker.lifespan(app), research_worker.lifespan(app):
         yield
 
 
@@ -500,11 +580,13 @@ def application(host, root):
         "industry_chain.html", "sector.html", "foreign_sector.html",
         "news_time.html", "news_returns.html", "news_event_returns.html", "news_events.html",
         "news_review_days.html", "news_review.html", "news_chart.html", "news.html", "mcp_presence.html",
+        "research_link.html",
     ))
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text().replace("<!-- portfolio-analysis -->", (BASE / "analysis.html").read_text(), 1)
     page = page.replace("<!-- event-center -->", (BASE / "event_center.html").read_text(), 1)
     page = page.replace("<!-- monitor -->", (BASE / "monitor.html").read_text(), 1)
+    page = page.replace("<!-- research-center -->", (BASE / "research_center.html").read_text(), 1)
     app = Starlette(
         lifespan=lifespan,
         routes=[
@@ -523,6 +605,7 @@ def application(host, root):
             Route(root + "accounts", accounts),
             Route(root + "event-badges", event_badges),
             Route(root + "monitor", monitor, methods=["GET", "POST"]),
+            Route(root + "research", research, methods=["GET", "POST"]),
             Route(root + "initial", initial),
             Route(root + "book", order_book),
             Route(root + "analysis/{part}", analysis, methods=["GET", "POST"]),

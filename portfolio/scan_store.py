@@ -9,9 +9,9 @@ from zoneinfo import ZoneInfo
 
 import holdings
 
-DEFAULTS = dict(enabled=False, rise=5, fall=5, move=2, cooldown=30)
 ZONES = {m: ZoneInfo(z) for m, z in (("CN", "Asia/Shanghai"), ("HK", "Asia/Hong_Kong"),
                                     ("US", "America/New_York"))}
+DEFAULTS = dict(enabled=False, rise=5, fall=5, move=2, cooldown=30, markets=dict.fromkeys(ZONES, True))
 HOURS = {"CN": ((570, 690), (780, 900)), "HK": ((570, 720), (780, 960)), "US": ((570, 960),)}
 MAX_AGE = {"CN": 180, "HK": 1200, "US": 1200}
 TTL = 30 * 60
@@ -55,7 +55,20 @@ def transaction(write=False):
 
 def config(db):
     row = db.execute("SELECT * FROM config").fetchone()
-    return row["revision"], json.loads(row["settings"]), row["test_due"], json.loads(row["test"] or "null")
+    settings = json.loads(row["settings"])
+    # Installations predating individual market switches scanned all three.
+    settings.setdefault("markets", DEFAULTS["markets"].copy())
+    return row["revision"], settings, row["test_due"], json.loads(row["test"] or "null")
+
+
+def market_scope():
+    """Markets open to automatic research, with their last explicit resume time.
+
+    The global price switch does not control separately opted-in event tracking.
+    """
+    with transaction() as db:
+        flags = config(db)[1]["markets"]
+        return {m: progress(db, m).get("resumed", 0) for m in ZONES if flags[m]}
 
 
 class Conflict(Exception):
@@ -71,9 +84,15 @@ def update(body, now):
             or body["op"] != "settings" or type(body["revision"]) is not int):
         raise ValueError()
     s = body["settings"]
-    if (not isinstance(s, dict) or s.keys() != DEFAULTS.keys() or type(s["enabled"]) is not bool
+    if (not isinstance(s, dict) or s.keys() - {"markets"} != DEFAULTS.keys() - {"markets"}
+            or type(s["enabled"]) is not bool
             or type(s["cooldown"]) is not int or not 1 <= s["cooldown"] <= 240):
         raise ValueError()
+    if "markets" in s:
+        flags = s["markets"]
+        if (not isinstance(flags, dict) or flags.keys() != ZONES.keys()
+                or any(type(value) is not bool for value in flags.values())):
+            raise ValueError()
     for key in ("rise", "fall", "move"):
         v = s[key]
         if type(v) not in (int, float) or not 0.1 <= v <= 100 or v != round(v, 1):
@@ -82,14 +101,21 @@ def update(body, now):
         revision, old, _, _ = config(db)
         if revision != body["revision"]:
             raise Conflict()
+        # Never re-enable a market when an older page only saves price rules.
+        s = {"markets": old["markets"], **s}
         if old != s:
             db.execute("UPDATE config SET settings=?,revision=revision+1", (json.dumps(s),))
             # Re-evaluate scheduling on resume. Retain the cursor and prior prices
             # so editing a rule never replays the same quote as a new crossing.
             for market in ZONES:
                 p = progress(db, market)
+                if old["markets"][market] != s["markets"][market]:
+                    p["focusWarning"] = ""
+                    if s["markets"][market]:
+                        p["resumed"] = now
                 p.update(due=0, focusDue=0, retry=0, issues=0, warning="")
                 save(db, market, p)
+        return old["markets"] != s["markets"]
 
 
 def progress(db, market):

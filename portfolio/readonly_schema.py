@@ -102,6 +102,14 @@ class Signals(Query):
     limit: Limit = 30
 
 
+class ResearchRecords(Query):
+    """只读查询自动研究今日统计、最近记录和已有报告。可按 symbol 筛选，或用 job_id 查详情。不会启动研究或修改设置。"""
+
+    symbol: Symbol | None = None
+    job_id: int | None = Field(default=None, ge=1, le=10**18-1)
+    limit: Limit = 15
+
+
 class Positions(Query):
     """仅在用户需要组合分析时查本机账单持仓或 ETF 穿透。默认只返回标的、比例和日期，非实时账户。exposure 会按 ETF 代码查询公开成分。"""
 
@@ -125,4 +133,5 @@ class Page(Query):
 
 QUERIES = dict(current_chart=Current, search_securities=Search, quote_book=Book, candles=Candles,
                company=Company, sector=Sector, etf=Fund, market=Market, news=News,
-               news_article=Article, events=Events, market_signals=Signals, portfolio=Positions, position_details=Details)
+               news_article=Article, events=Events, market_signals=Signals, research_records=ResearchRecords,
+               portfolio=Positions, position_details=Details)

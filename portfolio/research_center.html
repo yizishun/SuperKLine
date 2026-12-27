@@ -1,0 +1,516 @@
+<style>
+#researchCenter { flex:1; min-height:0; overflow:auto; background:white; font-size:12px; scrollbar-width:thin; scrollbar-color:#d7dee6 transparent; }
+#researchCenter .sheet { max-width:1440px; padding:0 20px 24px; margin:auto; }
+#researchCenter :where(.heading,.barline,.controls,.controls label,.tools,.statsLine) { display:flex; align-items:center; flex-wrap:wrap; gap:7px 12px; }
+#researchCenter .heading { min-height:45px; border-bottom:1px solid var(--border); }
+#researchCenter .tools { margin-left:auto; gap:6px; }
+#researchCenter .btn { display:inline-flex; align-items:center; gap:5px; }
+#researchCenter svg { width:14px; height:14px; }
+#researchCenter small,#researchCenter .help,#researchCenter dt { font-size:11px; font-weight:400; color:var(--text-soft); }
+#researchCenter .help { margin:5px 0 0; }
+#researchCenter h2 { font-size:14px; font-weight:640; margin:0; }
+#researchCenter .barline { padding:13px 0 7px; }
+#researchCenter .statsLine { gap:4px 16px; padding-bottom:5px; }
+#researchCenter .statsLine strong { min-width:86px; font-weight:550; }
+#researchCenter details { padding:5px 0 10px; border-bottom:1px solid var(--border); }
+#researchCenter summary { cursor:pointer; width:fit-content; color:var(--text-soft); }
+#researchCenter details[open] summary { margin-bottom:9px; }
+#researchCenter .controls { padding-top:11px; }
+#researchCenter .controls label { gap:5px; cursor:pointer; flex-wrap:nowrap; }
+#researchCenter input[type=number] { width:60px; padding-inline:5px; }
+#researchCenter input[role=switch] { appearance:none; width:28px; height:16px; min-height:0; margin:0; padding:2px; border:0; border-radius:9px; cursor:pointer; background:#a6afb9; }
+#researchCenter input[role=switch]:after { content:""; display:block; width:12px; height:12px; border-radius:50%; background:white; }
+#researchCenter input[role=switch]:checked { background:var(--accent); }
+#researchCenter input[role=switch]:checked:after { transform:translateX(12px); }
+#researchCenter .action:not(:disabled) { border-color:#ffbc90; background:#fff8f2; color:#b74d00; }
+#researchCenter .warning,#researchError { color:#994200; }
+#researchError:not(:empty) { margin:8px 0; }
+#researchMetrics { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); margin:4px 0; }
+#researchMetrics > div { padding-left:15px; border-left:1px solid var(--border); }
+#researchMetrics > div:first-child { border:none; padding-left:0; }
+#researchMetrics dd { margin:2px 0 0; font-size:18px; font-weight:580; line-height:1.25; }
+#researchMetrics dd small { font-size:12px; }
+#researchSymbol { width:176px; }
+#researchScope { color:#b74d00; }
+#researchCenter table { width:100%; margin-top:8px; table-layout:fixed; border-collapse:collapse; text-align:left; }
+#researchCenter :is(th,td) { padding:8px; border-bottom:1px solid var(--border); overflow-wrap:anywhere; }
+#researchCenter th { background:var(--bg-soft); border-top:1px solid var(--border); font-weight:520; font-size:11px; color:var(--text-soft); }
+#researchCenter th:first-child { width:19%; }
+#researchCenter th:nth-child(2) { width:17%; }
+#researchCenter th:nth-child(3) { width:13%; }
+#researchCenter th:last-child { width:54px; }
+#researchCenter tbody tr:hover { background:var(--bg-soft); }
+#researchCenter td small { display:block; margin-top:2px; }
+#researchCenter td:first-child button { font-weight:600; overflow-wrap:anywhere; text-align:left; }
+#researchCenter td:last-child button { color:#b74d00; padding-block:5px; }
+#researchCenter td > span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+#researchCenter button:not(.btn):hover,#researchCenter summary:hover,#researchCenter a:hover { color:var(--accent); }
+#researchEmpty:not(:empty) { padding:35px 12px; text-align:center; color:var(--text-soft); }
+#researchDetail { max-width:930px; margin:auto; }
+#researchDetail .barline { border-bottom:1px solid var(--border); padding-bottom:12px; }
+#researchArticle { padding:12px 0; font-size:13px; line-height:1.8; overflow-wrap:anywhere; }
+#researchArticle h3 { font-size:16px; font-weight:640; margin:0; }
+#researchArticle h4 { font-size:13px; margin:15px 0 4px; }
+#researchArticle p { margin:4px 0 8px; white-space:pre-line; }
+#researchArticle ul { padding-left:20px; margin:0; }
+#researchArticle li { margin-bottom:4px; }
+#researchArticle a { color:#ac4800; text-decoration:none; }
+@media(max-width:820px) {
+  #researchCenter .sheet { padding-inline:12px; }
+  #researchCenter .btn { padding-inline:6px; }
+  #researchCenter .controls { column-gap:9px; }
+  #researchCenter input[type=number] { width:52px; }
+  #researchCenter :is(th,td) { padding-inline:5px; }
+  #researchMetrics > div { padding-left:9px; }
+}
+@media(max-width:680px) {
+  #researchRefresh span { display:none; }
+  #researchMetrics { grid-template-columns:repeat(3,minmax(0,1fr)); row-gap:12px; }
+  #researchMetrics > div:nth-child(4) { padding-left:0; border:none; }
+  #researchCenter .lookup { flex:1 0 100%; }
+  #researchSymbol { flex:1; width:0; }
+  #researchCenter :is(table,tbody) { display:block; }
+  #researchCenter thead { display:none; }
+  #researchCenter tbody tr { display:grid; grid-template-columns:minmax(0,1fr) auto auto 36px; align-items:start; gap:6px 12px; padding:10px 3px; border-top:1px solid var(--border); }
+  #researchCenter tbody td { padding:0; border:0; width:auto; }
+  #researchCenter td:nth-child(4) { grid-column:1/-1; }
+  #researchCenter td:last-child { grid-area:1/4; text-align:right; }
+}
+@media(max-width:460px) {
+  #researchCenter .heading { gap:5px; padding-block:6px; }
+  #researchState { order:3; width:100%; }
+  #researchCenter .statsLine { gap:2px 10px; }
+  #researchCenter .statsLine strong { width:100%; }
+  #researchCenter .barline { gap:7px; }
+  #researchCenter tbody tr { column-gap:7px; }
+}
+</style>
+<section id="researchCenter" aria-label="研究中心" hidden>
+  <div class="sheet">
+    <div class="heading">
+      <h2>研究中心</h2><small id="researchState"></small>
+      <div class="tools">
+        <button class="btn" id="researchRefresh" aria-label="刷新研究中心"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg><span>刷新</span></button>
+        <button class="btn" id="researchClose">返回图表</button>
+      </div>
+    </div>
+    <div id="researchError" role="status"></div>
+    <div id="researchList" hidden>
+      <div class="barline">
+        <h2>今日统计</h2><small id="researchDate"></small>
+        <span class="tools" id="researchQueue"></span>
+      </div>
+      <dl id="researchMetrics"></dl>
+      <details id="researchCounts">
+        <summary>查看调用明细与放弃原因</summary>
+        <div id="researchBreakdown"></div>
+        <p class="help">每日按北京时间归零。Codex 按启动的研究任务计数，单个任务可能请求模型多次。放弃指调用前终止，合并的线索单列。</p>
+      </details>
+      <div class="controls">
+        <label><input id="researchEnabled" type="checkbox" role="switch">自动研究</label>
+        <label>Codex 每日上限 <input id="researchLimit" type="number" min="1" max="200" required></label>
+        <label>紧急预留 <input id="researchReserve" type="number" min="0" max="199" required></label>
+        <label><input id="researchScreen" type="checkbox" role="switch">DeepSeek 全市场筛选</label>
+        <label>每日上限 <input id="researchScreenLimit" aria-label="DeepSeek 筛选每日上限" type="number" min="1" max="200" required></label>
+        <button id="researchSave" class="btn action" disabled>保存设置</button>
+        <button id="researchReset" class="btn" hidden>重载设置</button>
+        <small id="researchNotice" role="status"></small>
+      </div>
+      <p class="help">保存后生效。紧急任务可用全部剩余额度。普通额度最多一半用于全市场探索（至少 1 次）。关闭筛选后，普通全市场异动只留记录，重点标的和事件仍可触发研究。</p>
+      <div class="barline">
+        <h2>研究记录</h2>
+        <select id="researchFilter" aria-label="筛选研究状态">
+          <option value="">全部状态</option><option value="done">已完成</option><option value="running">研究中</option>
+          <option value="queued">排队中</option><option value="screening">筛选中</option><option value="dropped">已放弃</option><option value="failed">失败</option>
+        </select>
+        <select id="researchKind" aria-label="筛选触发来源">
+          <option value="">全部来源</option><option value="market">行情</option><option value="news">新闻</option>
+          <option value="mixed">多来源</option><option value="manual">手动</option>
+        </select>
+        <div class="tools lookup">
+          <input type="search" id="researchSymbol" aria-label="含交易所的证券代码" placeholder="如 600000.SH、AAPL.US" maxlength="30" autocapitalize="characters">
+          <button class="btn" id="researchLookup">查记录</button>
+          <button class="btn action" id="researchRun" aria-describedby="researchCost">立即研究</button>
+        </div>
+      </div>
+      <button id="researchScope" hidden></button>
+      <small id="researchCost"></small>
+      <div id="researchFeedback" role="status"></div>
+      <table id="researchTable" aria-label="研究记录" hidden>
+        <thead><tr><th>证券 / 代码</th><th>时间 / 来源</th><th>状态</th><th>研究结论或原因</th><th>操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div id="researchEmpty" role="status"></div>
+      <p class="help">在全部记录中筛选，最多显示 100 条。点击证券可查同一标的的历史研究。研究报告仅供核对，不推送、不交易。</p>
+    </div>
+    <div id="researchDetail" hidden>
+      <div class="barline">
+        <button id="researchBack">‹ 返回研究记录</button>
+        <div class="tools">
+          <button id="researchSame" class="btn">同股记录</button>
+          <button id="researchChart" class="btn">查看 K 线</button>
+        </div>
+      </div>
+      <article id="researchArticle"></article>
+    </div>
+  </div>
+</section>
+<script>
+window.portfolioResearch=(()=>{
+  const panel=$('#researchCenter'),trigger=$('#researchToggle'),listView=$('#researchList'),detailView=$('#researchDetail');
+  const refresh=$('#researchRefresh'),save=$('#researchSave'),reset=$('#researchReset'),notice=$('#researchNotice');
+  const state=$('#researchState'),error=$('#researchError'),feedback=$('#researchFeedback'),scopeButton=$('#researchScope');
+  const lookup=$('#researchLookup'),run=$('#researchRun'),symbol=$('#researchSymbol'),filter=$('#researchFilter'),kind=$('#researchKind');
+  const fields={enabled:$('#researchEnabled'),limit:$('#researchLimit'),reserve:$('#researchReserve'),screen:$('#researchScreen'),screenLimit:$('#researchScreenLimit')};
+  const table=$('#researchTable'),body=table.querySelector('tbody'),article=$('#researchArticle');
+  const statuses={queued:'排队中',running:'研究中',done:'已完成',failed:'失败',dropped:'已放弃',screening:'筛选中'};
+  const kinds={market:'行情',news:'新闻',mixed:'多来源',manual:'手动'};
+  const conclusions={skip:'暂不跟进',watch:'继续关注',review:'需要复核'};
+  const clock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',
+    hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+  const stamp=t=>t?clock.format(t*1000):'—';
+  const pending=item=>['queued','running','screening'].includes(item.status);
+  let timer,request,writing,data,detail,base,conflict,scope='',id=0,offset=0;
+
+  function inputs(){
+    return Object.fromEntries(Object.entries(fields).map(([key,input])=>
+      [key,input.type==='checkbox'?input.checked:input.valueAsNumber]));
+  }
+  function edited(){
+    return base && Object.entries(inputs()).some(([k,v])=>v!==base.settings[k]);
+  }
+  function notify(msg,bad=false){
+    notice.textContent=msg;
+    notice.classList.toggle('warning',bad);
+  }
+  function controls(){
+    for(const input of Object.values(fields))input.disabled=!!writing;
+    save.disabled=!!writing||!edited()||conflict;
+    reset.hidden=!conflict;
+    reset.disabled=lookup.disabled=symbol.disabled=scopeButton.disabled=filter.disabled=kind.disabled=!!writing;
+    refresh.disabled=!!request;
+    if(!data)return;
+    const blocked=conflict||edited()?'请先保存或重载设置。':!data.settings.enabled?'开启自动研究并保存后才可发起任务。':
+      !data.stats.normalRemaining?'今日普通额度已用完。':'';
+    run.disabled=!!writing||!!blocked;
+    $('#researchCost').textContent=blocked||'手动研究启动时占用 1 次普通额度，同一标的的任务可能合并。';
+  }
+  function applySettings(){
+    base={settings:data.settings,revision:data.revision};
+    for(const [key,input] of Object.entries(fields)){
+      if(input.type==='checkbox')input.checked=base.settings[key];
+      else input.value=base.settings[key];
+    }
+    conflict=false;
+    notify('');
+  }
+  for(const field of Object.values(fields)){
+    field.oninput=()=>{
+      if(!conflict)notify(edited()?'尚未保存':'');
+      controls();
+    };
+  }
+  save.onclick=()=>{
+    const settings=inputs();
+    const invalid=Object.values(fields).find(input=>!input.checkValidity());
+    if(invalid||settings.reserve>=settings.limit){
+      notify(invalid && invalid!==fields.reserve?'每日上限须为 1 至 200 的整数。':'紧急预留须为非负整数且小于 Codex 每日上限。',true);
+      (invalid||fields.reserve).focus();
+      return;
+    }
+    load({op:'settings',settings,revision:base.revision});
+  };
+  reset.onclick=()=>load(null,true);
+
+  function statsLine(label,...parts){
+    const row=el('div','');
+    row.className='statsLine';
+    row.append(el('strong',label),...parts.map(text=>el('span',text)));
+    return row;
+  }
+  function metrics(){
+    const {stats:s,settings:c}=data;
+    $('#researchDate').textContent=stamp(data.now).slice(0,10)+' · 北京时间';
+    $('#researchQueue').textContent='当前排队 '+s.queued+' · 研究中 '+s.running;
+    const categories=[['Codex 已调用',s.calls,c.limit],['已完成',s.success],['失败',s.failed],
+      ['放弃',s.dropped],['合并',s.merged],['DeepSeek 筛选',s.screenCalls,c.screenLimit]];
+    $('#researchMetrics').replaceChildren(...categories.map(([title,count,limit])=>{
+      const group=el('div',''),value=el('dd',count);
+      if(limit)value.append(el('small',' / '+limit));
+      group.append(el('dt',title),value);
+      return group;
+    }));
+    $('#researchBreakdown').replaceChildren(
+      statsLine('Codex 调用','普通 '+s.normalCalls,'紧急 '+s.urgentCalls,'普通剩余 '+s.normalRemaining,'总剩余 '+s.remaining),
+      statsLine('收到线索','行情 '+s.signals,'新闻 '+s.news),
+      statsLine('DeepSeek 筛选','入选 '+s.screenSelected,'未入选 '+s.screenRejected,'筛选失败 '+s.screenFailed),
+      statsLine('放弃原因',...(s.dropReasons.length?s.dropReasons.map(r=>r.reason+' '+r.count):['暂无放弃记录'])),
+      statsLine('研究结论','暂不跟进 '+s.skip,'继续关注 '+s.watch,'需要复核 '+s.review));
+    $('#researchCounts summary').textContent='查看调用明细与放弃原因 · 其中过期 '+s.expired+' 条';
+  }
+  function cell(text,sub=''){
+    const td=el('td','');
+    td.append(el('span',text));
+    if(sub)td.append(el('small',sub));
+    return td;
+  }
+  function taskRow(item){
+    const row=el('tr',''),stock=el('td',''),action=el('td','');
+    const name=el('button',item.name||item.symbol),link=el('button',item.status==='done'?'报告':'详情');
+    name.onclick=()=>selectScope(item.symbol);
+    link.onclick=()=>selectDetail(item.id);
+    link.setAttribute('aria-label','查看 '+item.symbol+' '+link.textContent);
+    name.disabled=link.disabled=!!writing;
+    stock.append(name);
+    if(item.symbol!==name.textContent)stock.append(el('small',item.symbol));
+    action.append(link);
+    const status=cell(statuses[item.status],conclusions[item.conclusion]);
+    if(item.status==='failed')status.className='warning';
+    row.append(stock,cell(stamp(item.created).slice(5,16),kinds[item.kind]+' · '+item.priority),
+      status,cell(item.summary||item.message||item.reason),action);
+    return row;
+  }
+  function tasks(){
+    if(!data)return;
+    scopeButton.hidden=!scope;
+    scopeButton.textContent=scope+' ×';
+    scopeButton.setAttribute('aria-label','清除证券筛选');
+    const items=data.items.filter(item=>(!filter.value||item.status===filter.value)&&(!kind.value||item.kind===kind.value));
+    body.replaceChildren(...items.map(taskRow));
+    table.hidden=!items.length;
+    $('#researchEmpty').textContent=items.length?'':scope||kind.value||filter.value?'没有符合筛选条件的记录。':
+      '还没有研究任务。可输入带交易所的代码，发起一次研究。';
+  }
+  function sourceLink(source){
+    const li=el('li','');
+    try{
+      const url=new URL(source.url);
+      if(url.protocol==='https:'&&!url.username&&!url.password&&/\.[a-z]{2,}$/i.test(url.hostname)&&
+        !/\.(local|localhost|internal)$/i.test(url.hostname)){
+        const link=el('a',source.title||url.hostname);
+        link.href=url.href;
+        link.target='_blank';
+        link.rel='noopener noreferrer';
+        li.append(link,el('small',' · '+url.hostname+' ↗'));
+        return li;
+      }
+    }catch{}
+    li.textContent=source.title||'来源地址不可用';
+    return li;
+  }
+  function showDetail(){
+    const {item,report,leads}=detail;
+    const stock=[...new Set([item.name,item.symbol].filter(Boolean))].join(' ');
+    const lines=[el('h3',stock+' · '+(conclusions[report?.conclusion]||statuses[item.status])),
+      el('small',[item.priority,kinds[item.kind],statuses[item.status],'创建于 '+stamp(item.created)+' 北京时间',
+        item.started&&'启动 '+stamp(item.started),item.finished&&'结束 '+stamp(item.finished),
+        pending(item)&&item.expires&&'有效至 '+stamp(item.expires)].filter(Boolean).join(' · '))];
+    const section=(title,text)=>{if(text)lines.push(el('h4',title),el('p',text))};
+    if(item.message)lines.push(el('p',item.message));
+    if(report){
+      const model=report.model==='gpt-6.3-astra'?'GPT-6.3 Astra':report.model;
+      const effort=report.reasoningEffort==='medium'?'中等':report.reasoningEffort;
+      if(model){
+        const attribution=el('div','');
+        attribution.append(el('small',[model,effort].filter(Boolean).join(' · ')));
+        lines.push(attribution);
+      }
+      section('结论',report.summary);
+      section('研究分析',report.analysis);
+      section('风险与反证',report.risks);
+      section('后续关注',report.followUp);
+      if(report.sources?.length){
+        const links=el('ul','');
+        links.append(...report.sources.map(sourceLink));
+        lines.push(el('h4','参考来源'),links);
+      }
+    }
+    section('触发原因',item.reason);
+    if(leads.length){
+      const list=el('ul','');
+      for(const lead of leads){
+        const price=Number.isFinite(lead.price)?'价格 '+lead.price:'';
+        const move=Number.isFinite(lead.change)?(lead.change>0?'+':'')+lead.change.toFixed(2)+'%':'';
+        const entry=el('li',[lead.title,price,move].filter(Boolean).join(' · '));
+        entry.append(el('small','　'+[kinds[lead.kind],lead.source,stamp(lead.stamp)].filter(Boolean).join(' · ')));
+        list.append(entry);
+      }
+      lines.push(el('h4','研究线索'),list);
+    }
+    if(report){
+      const usage=[['MCP 调用',report.mcpCalls],['联网搜索',report.webSearches],['输入 token',report.inputTokens],['输出 token',report.outputTokens]];
+      lines.push(el('p','研究结果反映生成时的资料，请结合最新行情核对。'),el('small',usage.filter(([,n])=>Number.isFinite(n)).map(([k,n])=>k+' '+n).join(' · ')));
+    }
+    article.replaceChildren(...lines);
+    $('#researchSame').disabled=$('#researchChart').disabled=false;
+  }
+
+  function schedule(){
+    clearTimeout(timer);
+    if(panel.hidden||document.hidden||id&&detail&&!pending(detail.item))return;
+    const active=id||data?.stats.running||data?.stats.queued||data?.items.some(pending);
+    timer=setTimeout(()=>load(),active?5000:30000);
+  }
+  async function load(post=null,reload=false){
+    if(writing||panel.hidden)return;
+    clearTimeout(timer);
+    request?.abort();
+    const control=request=new AbortController();
+    writing=post?.op;
+    error.textContent='';
+    if(writing==='settings')notify('正在保存…');
+    if(writing==='run')feedback.textContent='正在提交研究任务…';
+    if(!data||id&&!detail)state.textContent='正在读取…';
+    controls();
+    const params=new URLSearchParams();
+    if(scope)params.set('symbol',scope);
+    if(filter.value)params.set('status',filter.value);
+    if(kind.value)params.set('kind',kind.value);
+    const path=id?'research?id='+id:params.toString()?'research?'+params:'research';
+    let next=0,saved=false;
+    try{
+      let response=await api(post?'research':path,post?JSON.stringify(post):null,control.signal);
+      if(control!==request)return;
+      if(id){
+        if(response.item?.id!==id)throw Error();
+        detail=response;
+        state.textContent='任务 #'+id+' · '+statuses[detail.item.status];
+        showDetail();
+        return;
+      }
+      if(writing==='settings'&&path!=='research'){
+        saved=true;
+        response=await api(path,null,control.signal);
+        if(control!==request)return;
+      }
+      data=response;
+      if(reload||writing==='settings'||(!edited()&&!conflict)){
+        applySettings();
+        if(writing==='settings')notify('设置已保存');
+      }else if(base.revision!==data.revision){
+        conflict=true;
+        notify('设置已在其他页面更新，请重载。',true);
+      }
+      if(writing==='run'){
+        feedback.textContent='研究任务已提交。';
+        next=data.selectedId;
+        scope=post.symbol;
+        symbol.value=scope;
+        filter.value=kind.value='';
+      }
+      if(writing==='run')data.items=data.items.filter(item=>item.symbol===scope);
+      state.textContent=[data.status,'Codex 中等思考',stamp(data.now).slice(11)+' 更新'].filter(Boolean).join(' · ');
+      error.textContent=data.error||'';
+      listView.hidden=false;
+      metrics();
+    }catch(err){
+      if(control!==request)return;
+      if(writing==='settings'){
+        conflict=saved||err.status===409;
+        notify(saved?'设置已保存，读取记录失败，请重载。':conflict?'设置已变更，请重载后再修改。':'未收到保存结果，请刷新核对。',true);
+      }else if(writing==='run'){
+        feedback.textContent=[400,409,422,429].includes(err.status)?err.message:'未收到提交结果，请刷新核对任务记录后再试。';
+      }else{
+        if(!data||id&&!detail)state.textContent='';
+        error.textContent=err.status===400?err.message:'读取失败，请刷新重试。';
+      }
+    }finally{
+      if(control===request){
+        request=writing=null;
+        if(!id)tasks();
+        controls();
+        if(next)selectDetail(next);
+        else schedule();
+      }
+    }
+  }
+
+  function selectDetail(next){
+    if(writing)return;
+    if(next)offset=panel.scrollTop;
+    detail=null;
+    id=next;
+    article.replaceChildren();
+    $('#researchSame').disabled=$('#researchChart').disabled=true;
+    listView.hidden=!!id||!data;
+    detailView.hidden=!id;
+    panel.scrollTop=id?0:offset;
+    load();
+  }
+  function selectScope(code){
+    if(writing)return;
+    scope=symbol.value=code;
+    feedback.textContent='';
+    offset=0;
+    if(data)data.items=[];
+    tasks();
+    selectDetail(0);
+  }
+  function readSymbol(manual){
+    let code=symbol.value.trim().toUpperCase().replace(/\.SH$/,'.XSHG').replace(/\.SZ$/,'.XSHE');
+    if(/^\d{1,5}\.HK$/.test(code))code=code.padStart(8,'0');
+    if(!code&&!manual)return selectScope('');
+    if(!/^(?:\d{6}\.XS(?:HG|HE)|\d{5}\.HK|[A-Z][A-Z0-9.-]{0,23}\.US)$/.test(code)){
+      feedback.textContent='请填写含交易所的代码，如 600000.SH、00700.HK、AAPL.US。';
+      symbol.focus();
+      return;
+    }
+    if(manual)load({op:'run',symbol:code});
+    else selectScope(code);
+  }
+  kind.onchange=filter.onchange=()=>{tasks();load()};
+  lookup.onclick=()=>readSymbol(false);
+  run.onclick=()=>readSymbol(true);
+  symbol.oninput=()=>{feedback.textContent=''};
+  symbol.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)readSymbol(false)};
+  scopeButton.onclick=()=>selectScope('');
+  $('#researchSame').onclick=()=>selectScope(detail.item.symbol);
+  $('#researchBack').onclick=()=>selectDetail(0);
+  $('#researchChart').onclick=()=>openResearchChart(detail.item);
+  refresh.onclick=()=>load();
+
+  function close(){
+    if(panel.hidden)return;
+    clearTimeout(timer);
+    request?.abort();
+    request=writing=base=data=detail=null;
+    conflict=false;
+    $('#researchCounts').open=false;
+    body.replaceChildren();
+    article.replaceChildren();
+    panel.hidden=detailView.hidden=listView.hidden=true;
+    document.body.classList.remove('analyzing');
+    trigger.setAttribute('aria-expanded','false');
+    trigger.focus({preventScroll:true});
+    loadBook();
+  }
+  function open(code='',taskId=0){
+    if(writing)return;
+    window.portfolioAnalysis?.close();
+    window.portfolioEventCenter?.close();
+    window.portfolioMonitor?.close();
+    pauseBook();
+    panel.hidden=false;
+    document.body.classList.add('analyzing');
+    trigger.setAttribute('aria-expanded','true');
+    scope=symbol.value=code;
+    filter.value=kind.value=feedback.textContent='';
+    offset=panel.scrollTop=0;
+    selectDetail(taskId);
+  }
+  trigger.onclick=()=>panel.hidden?open():close();
+  $('#researchClose').onclick=close;
+  for(const other of ['#analysisToggle','#eventsToggle','#monitorToggle'])$(other).addEventListener('click',close,true);
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)clearTimeout(timer);
+    else if(!panel.hidden&&!request)load();
+  });
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&!panel.hidden&&!dialog.open&&!list.matches(':popover-open')&&!(e.target===symbol&&symbol.value)){
+      if(id)selectDetail(0);
+      else close();
+    }
+  });
+  return {open,close};
+})();
+</script>
