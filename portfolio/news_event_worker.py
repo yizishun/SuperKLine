@@ -1,6 +1,7 @@
 """One background poller for the local panel. No browser or portfolio access."""
 
 import json
+import re
 import threading
 import time
 from collections import deque
@@ -8,9 +9,11 @@ from contextlib import asynccontextmanager
 
 import news_article
 import news_event_ai
+import news_event_search as search
 import news_events as store
 import news_feed
 import news_model
+from news_publisher import text_key
 
 INTERVAL = 600
 MAX_READS = 32
@@ -33,6 +36,34 @@ def _current(db, event):
     """, event).fetchone() is not None
 
 
+def _identity(article):
+    link = article.get("url", "")
+    if not link.startswith("https://gu.qq.com/"):
+        link = link.partition("#")[0]
+    title = text_key(article["title"])
+    return link, title if len(title) >= 8 and not article["title"].endswith("…") else ""
+
+
+def _seen(db, params):
+    """Index older editions once per batch, before spending a full-text read."""
+    links, titles = set(), {}
+    def remember(url, title, stamp):
+        if url:
+            links.add(url)
+        if title:
+            titles.setdefault(title, []).append(stamp)
+
+    for row in db.execute("SELECT link,headline,published FROM event_matches WHERE event_id=? AND symbol=?", params):
+        remember(*row)
+    for row in db.execute("SELECT url,title,time FROM event_articles WHERE event_id=? AND symbol=?", params):
+        remember(*_identity(dict(row)), row["time"])
+
+    def duplicate(article):
+        link, title = _identity(article)
+        return link in links or any(abs(article["time"] - ts) < 86400 for ts in titles.get(title, ()))
+    return duplicate
+
+
 def _reserve(event, article):
     """Take an attempt and the deduplication slot in the same transaction."""
     key = (event["id"], event["symbol"], article["id"])
@@ -44,6 +75,8 @@ def _reserve(event, article):
             return False
         if db.execute("SELECT 1 FROM event_checks WHERE event_id=? AND symbol=? AND id=?", key).fetchone():
             return False
+        if _seen(db, key[:2])(article):
+            return False
         settings = store.tracking(db, now)
         if settings["used"] >= settings["limit"]:
             return False
@@ -51,6 +84,8 @@ def _reserve(event, article):
                    "ON CONFLICT(day) DO UPDATE SET used=used+1", (store.day(now),))
         db.execute("INSERT INTO event_checks(event_id,symbol,id,state,checked) VALUES(?,?,?,'reserved',?)",
                    (*key, now))
+        db.execute("""INSERT INTO event_matches(event_id,symbol,id,phrase,link,headline,published)
+                      VALUES(?,?,?,?,?,?,?)""", (*key, article.get("_query", ""), *_identity(article), article["time"]))
         db.execute("UPDATE event_watches SET last_call=? WHERE event_id=? AND symbol=?", (now,*key[:2]))
         return True
 
@@ -73,23 +108,33 @@ def _finish(event, article, level, reason):
         db.execute("UPDATE events SET updated=? WHERE id=?", (int(time.time()),event["id"]))
 
 
-def _candidates(event, feed, now):
+def _candidates(event, feed, now, extra=()):
     params = (event["id"], event["symbol"])
     with store.transaction() as db:
         known = {r[0] for r in db.execute("SELECT id FROM event_articles WHERE event_id=? AND symbol=?", params)}
+        duplicate = _seen(db, params)
         deferred = set()
         for key, state in db.execute("SELECT id,state FROM event_checks WHERE event_id=? AND symbol=?", params):
             (deferred if state=="unavailable" else known).add(key)
     eligible = []
     sources = {s["provider"] for s in feed["sources"] if s["state"] == "ok"}
-    for group in feed["items"]:
+    groups = feed["items"]
+    if extra:
+        # Never revive stale ticker results just because a keyword request succeeded.
+        rows = [edition for group in groups for edition in
+                [{k:v for k,v in group.items() if k!="related"}, *group.get("related", [])]
+                if edition["provider"] in sources]
+        # Prefer the fresh keyword result for identical IDs. Its verified
+        # edition can be read without issuing another Futu search.
+        groups = news_feed._group([*extra, *rows])
+    for group in groups:
         # Keep editions of one syndicated story together. Do not forward
         # group metadata into the publisher's exact-edition verification.
         main = dict(group)
         editions = [main, *main.pop("related", [])]
-        if any(row["id"] in known for row in editions):
+        if any(row["id"] in known or duplicate(row) for row in editions):
             continue
-        choices = [row for row in editions if row["id"] not in deferred and row["provider"] in sources
+        choices = [row for row in editions if row["id"] not in deferred and (row.get("_query") or row["provider"] in sources)
                    and event["since"] < row["time"] <= now]
         if not choices:
             continue
@@ -123,6 +168,7 @@ def _scan(watches, stop):
     if not news_model.available():
         return "model", 0
     feeds, queue = {}, deque()
+    searches = search.Round(store, _current, stop)
     status, unavailable = "ok", 0
     for event in watches:
         if not _ready(event, stop):
@@ -133,13 +179,12 @@ def _scan(watches, stop):
                 feeds[symbol] = news_feed.fetch(symbol)
             except (ValueError, OSError, RuntimeError):
                 feeds[symbol] = None
-        feed = feeds[symbol]
-        if not feed or not any(s["state"] == "ok" for s in feed["sources"]):
+        feed = feeds[symbol] or dict(sources=[], items=[])
+        if (not any(s["state"] == "ok" for s in feed["sources"]) or
+                any(s["state"] not in ("ok", "missing") for s in feed["sources"])):
             status = "source"
-            continue
-        if any(s["state"] not in ("ok", "missing") for s in feed["sources"]):
-            status = "source"
-        candidates = _candidates(event, feed, int(time.time()))
+        extra = searches.fetch(event)
+        candidates = _candidates(event, feed, int(time.time()), extra)
         if candidates:
             queue.append((event, candidates))
 
@@ -177,6 +222,15 @@ def _scan(watches, stop):
             # it or burn the rest of the budget on a broken model endpoint.
             _finish(event, article, None, "")
             return "model", unavailable
+        if level == "high" and article.get("_query"):
+            # An untagged industry or product lead needs confirmation even
+            # when the model thinks it directly advances the event.
+            name = text_key(event["name"])
+            code = event["symbol"].split(".")[0]
+            named = (len(name) >= 2 and name in text_key(body)) or (
+                code.isdigit() and re.search(r"(?<![0-9])" + re.escape(code) + r"(?![0-9])", body))
+            if not named:
+                level = "medium"
         _finish(event, article, level, reason)
     return status, unavailable
 

@@ -236,8 +236,8 @@ def _authorized(path, **options):
 
 def news_search(name):
     """WebAPI news.search returns HTML alongside each result. Never put it in the quote cache."""
-    if not isinstance(name, str) or not re.fullmatch(r"[\u3400-\u9fffA-Za-z0-9＊* -]{2,32}", name):
-        raise FutuError("无效的证券简称。", 400)
+    if not isinstance(name, str) or not re.fullmatch(r"[\u3400-\u9fffA-Za-z0-9＊* .&+-]{2,32}", name):
+        raise FutuError("无效的资讯关键词。", 400)
     response = _authorized("/api/v1.0/news/search", params={
         "keyword": name, "lang": "zh-CN", "news_type": "POST", "sort_type": "TIME", "page_size": 50,
     })

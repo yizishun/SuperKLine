@@ -59,13 +59,28 @@
   .pe-dialog header { font-size:15px; font-weight:650; margin-bottom:11px; }
   .pe-dialog header span,.pe-dialog small { font-size:11px; font-weight:400; color:var(--text-soft); }
   .pe-dialog .pe-field { display:block; margin-bottom:12px; }
+  .pe-dialog .pe-label,.pe-dialog .pe-sources,.pe-dialog .pe-sources label {
+    display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; }
+  .pe-dialog .pe-sources label { gap:5px; cursor:pointer; }
+  .pe-dialog .pe-sources input { margin:0; }
+  .pe-dialog .pe-label button,.pe-dialog .pe-sources button,.pe-dialog .pe-alt button {
+    margin-left:auto; color:var(--accent); padding:0; font:inherit; background:none; border:0; cursor:pointer; }
+  .pe-dialog .pe-label button:disabled,.pe-dialog .pe-sources button:disabled { color:var(--text-soft); cursor:default; }
+  .pe-dialog .pe-hint { display:block; margin:5px 0 10px; line-height:1.6; }
+  .pe-dialog .pe-alt:not(:empty) { line-height:1.7; margin:6px 0; color:var(--text-soft); }
+  .pe-dialog .pe-alt button { margin-left:10px; white-space:nowrap; }
+  .pe-dialog .pe-sample:not(:empty) { border-block:1px solid var(--border); padding-block:8px; margin-bottom:10px; }
+  .pe-sample div { margin-top:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .pe-sample small { margin-right:8px; }
+  .pe-search-line { margin-top:5px; }
   .pe-dialog :is(input:not([type=checkbox]),textarea,select) { font:inherit; color:var(--text); background:var(--bg);
     padding:7px 8px; margin-top:5px; border:1px solid var(--border); width:100%; border-radius:4px; }
   .pe-dialog textarea { resize:vertical; line-height:1.6; vertical-align:top; }
   .pe-dialog input[type=checkbox] { accent-color:var(--accent); margin:3px 0 0; }
   .pe-dialog [hidden] { display:none !important; }
-  .pe-dialog footer { justify-content:flex-end; margin-top:13px; }
-  .pe-dialog [role=alert] { color:var(--warn); margin-right:auto; }
+  .pe-dialog footer { justify-content:flex-end; position:sticky; bottom:-16px; background:var(--bg);
+    padding:12px 0 16px; margin:1px 0 -16px; }
+  .pe-dialog [role=alert] { color:var(--warn); flex:1; min-width:0; }
   .pe-dialog [data-save] { color:var(--accent); border-color:var(--accent); }
   .pe-dialog [data-save]:disabled { opacity:.5; cursor:default; }
   .pe-choices { border-block:1px solid var(--border); max-height:30dvh; margin-top:6px; }
@@ -92,7 +107,8 @@ window.portfolioEvents=(()=>{
   let state, modal, navigation=0;
   const esc=v=>escapeHtml(v??"");
   const t=(zh,en)=>state.api.text(zh,en);
-  const action=args=>window.__FT_KLINE_APP__.action("news_events",args,30000)
+  const action=args=>window.__FT_KLINE_APP__.action("news_events",args,
+    (args.generate || args.op==="keywords" || args.op==="preview")?65000:30000)
     .catch(()=>({ok:false,error:"connection"}));
   // A delayed bridge reply can time out after SQLite has already committed.
   // Read back the expected state without resending the write.
@@ -115,7 +131,9 @@ window.portfolioEvents=(()=>{
     }
     if (args.op==="read") return item.articles.some(a=>a.unread && args.articles.includes(a.id))?null:result;
     if (args.op==="create" || args.op==="edit") {
-      if (["title","note","keywords"].some(key=>item[key]!==args[key])) return null;
+      if (["title","note"].some(key=>item[key]!==args[key])) return null;
+      if (args.generate?!item.keywords:item.keywords!==args.keywords) return null;
+      if (args.searchSources && [...(item.searchSources||[])].sort().join()!==[...args.searchSources].sort().join()) return null;
     }
     const linked=new Set(item.articles.map(a=>a.id));
     return (args.articles||[]).every(key=>linked.has(key)===(args.op!=="unlink"))?result:null;
@@ -129,6 +147,8 @@ window.portfolioEvents=(()=>{
       case "not_found":return t("找不到事件，请刷新。","Event unavailable. Please refresh.");
       case "stale":return t("资讯或股票已变更，请刷新后重试。","News or symbol changed. Please refresh.");
       case "invalid":return t("请检查事件名称和股票代码。","Check the event title and symbol.");
+      case "keywords":return t("请填 1–6 组关键词，每组 2–32 字，含中文或英文。用逗号分组，可含数字、空格和 . + & -。","Enter 1–6 comma-separated phrases of 2–32 characters, including Chinese or English letters.");
+      case "suggest":return t("AI 暂时没能生成关键词，可以手填或关闭自动生成后保存。","Couldn’t generate keywords. Enter them manually or turn off generation and save.");
       case "limit":return t("内容过长，请缩短后重试。","Text too long. Please shorten it.");
       case "configuration":
       case "model":return t("请在事件中心检查模型设置。","Check the model in the event center.");
@@ -210,6 +230,7 @@ window.portfolioEvents=(()=>{
     const version=s.version;
     const result=await action({op:"badges",symbol:s.feed.symbol});
     if (s!==state || version!==s.version || s.feed.chart || !result?.ok || !result.events) return;
+    const switched=s.tracking?.enabled!==result.tracking?.enabled;
     s.tracking=result.tracking;
     updateBadges(s,result.events);
     const item=s.selected,latest=s.rows.get(item?.id);
@@ -217,7 +238,7 @@ window.portfolioEvents=(()=>{
     const status=s.work.querySelector(".pe-state");
     if (!status) return;
     status.textContent=trackingStatus(item);
-    if (["auto","pending","unread","count","updated"].some(field=>latest[field]!==item[field])) {
+    if (switched || ["auto","pending","unread","count","updated","searchChecked"].some(field=>latest[field]!==item[field])) {
       await select(item.id,s.work.classList.contains("reading"),false,true);
     }
   }
@@ -325,6 +346,7 @@ window.portfolioEvents=(()=>{
     return `<article class="${candidate?"pe-candidate":"pe-node"}${a.unread?" pe-unread":""}" data-pe-entry="${esc(a.id)}">
       <div class="pe-row">${a.unread?`<span class="pe-link">${t("未读","Unread")}</span>`:""}
         <time>${stamp(a.time)}</time><span>${esc(api.byline(a))}</span>
+        ${a.matchedQuery?`<span>${t("匹配","Matched")} · ${esc(a.matchedQuery)}</span>`:""}
         ${candidate?"":`<span data-pe-point="${esc(a.id)}"></span>`}</div>
       <strong>${esc(api.title(a))}</strong>
       ${a.summary && a.summary!==a.title?`<p>${esc(a.summary)}</p>`:""}
@@ -336,6 +358,25 @@ window.portfolioEvents=(()=>{
         ${a.url?`<button class="pn-plain" data-news-open="${esc(a.url)}">${t("原文","Original")} ↗</button>`:""}
         ${selected.archived||candidate?"":`<button class="pn-plain" data-pe-unlink="${esc(a.id)}">${t("移除","Unlink")}</button>`}
       </div></article>`;
+  }
+  const searchName=p=>p==="futu"?t("富途","Futu"):t("长桥","Longbridge");
+  function searchState(row) {
+    const labels={missing:t("未连接","Not connected"),expired:t("需重新连接","Reconnect"),
+      limited:t("已限流","Rate limited"),forbidden:t("暂无权限","No access"),idle:t("待检查","Waiting")};
+    const hits=row.hits+t(" 篇"," hits");
+    return searchName(row.provider)+" "+(row.state==="ok"?hits:
+      (row.hits?hits+" · ":"")+(labels[row.state]||t("查询失败","Unavailable")));
+  }
+  function searchLine(item) {
+    if(item.archived)return "";
+    const rows=item.searches||[];
+    if(!rows.length)return `<div class="pe-row pe-search-line">${t("仅查个股资讯","Company news only")}
+      <button class="pn-plain pe-link" data-pe-edit>${t("设置关键词搜索","Set up keyword search")}</button></div>`;
+    const running=state.tracking?.enabled && item.auto;
+    return `<div class="pe-row pe-search-line"><span>${running?t("上次匹配","Last matches"):t("关键词搜索","Keyword search")}</span>${rows.map(row=>
+      `<span>${esc(running?searchState(row):searchName(row.provider))}${running&&row.checked?" · "+stamp(row.checked).slice(5):""}</span>`).join("")}
+      ${!running?`<span>${t("随自动追踪启用","Runs with AI tracking")}</span>`:""}
+      ${rows.some(r=>["missing","expired","forbidden"].includes(r.state))?`<button class="pn-plain pe-link" data-news-settings>${t("资讯源","Sources")} ↗</button>`:""}</div>`;
   }
   function detail(item) {
     const {feed}=state;
@@ -352,6 +393,7 @@ window.portfolioEvents=(()=>{
       <h3>${esc(item.title)}</h3>
       ${item.note?`<div class="pe-focus"><span>${t("关注问题","Watch")}</span>${esc(item.note)}</div>`:""}
       ${item.keywords?`<div class="pe-row">${t("关键词","Keywords")}　${esc(item.keywords)}</div>`:""}
+      ${searchLine(item)}
       ${item.archived?"":`<div class="pe-auto">
         <button class="pn-plain" data-pe-auto role="switch" aria-checked="${!!item.auto}">${t("AI 自动追踪","AI tracking")}</button>
         <span class="pe-state">${esc(trackingStatus(item))}</span>
@@ -429,14 +471,18 @@ window.portfolioEvents=(()=>{
       const args=submit(d);
       if (!args) return;
       alert.textContent="";
-      button.textContent=t("保存中…","Saving…");
+      button.textContent=args.generate?t("AI 生成中…","Generating…"):t("保存中…","Saving…");
       cancel.disabled=button.disabled=true;
+      const controls=Array.from(d.querySelectorAll("input,textarea,select,[data-suggest],[data-preview],.pe-alt button"))
+        .filter(el=>!el.disabled);
+      for(const control of controls)control.disabled=true;
       const result=await write(s,args,button);
       if (s!==state || d!==modal) return;
       if (!result?.ok || !result.event?.id) {
         alert.textContent=error(result?.error);
         button.textContent=caption;
         cancel.disabled=button.disabled=false;
+        for(const control of controls)control.disabled=false;
         return;
       }
       dismiss();
@@ -456,6 +502,8 @@ window.portfolioEvents=(()=>{
     const a=items[0],s=state;
     const title=item?.title??(items.length===1?a.ai?.title||s.api.title(a):"");
     const note=item?.note??draft.note??a?.ai?.watch??"";
+    const sources=item?(item.searchSources||[]):["futu","longbridge"];
+    const chosen=root=>Array.from(root.querySelectorAll('[name="searchSource"]:checked'),el=>el.value);
     const fields=`${items.length?`<label class="pe-field" hidden>${t("加入事件","Add to")}
         <select name="event"><option value="">${t("新建事件","New event")}</option></select></label>`:""}
       <div class="pe-inputs">
@@ -463,8 +511,21 @@ window.portfolioEvents=(()=>{
           placeholder="${t("如 新产品量产进度","e.g. Production milestones")}" value="${esc(title.slice(0,120))}"></label>
         <label class="pe-field">${t("关注问题","What to watch")} <small>${!item && note?t("沿用 AI 解读，可修改","AI draft, editable"):t("选填","Optional")}</small>
           <textarea name="note" rows="3" maxlength="2000">${esc(note.slice(0,2000))}</textarea></label>
-        <label class="pe-field">${t("关键词","Keywords")} <small>${t("选填，用于筛选报道和搜索事件","Optional, for filtering reports and searching events")}</small>
-          <input name="keywords" maxlength="240" value="${esc(item?.keywords)}"></label>
+        <div class="pe-label"><label for="pe-keywords">${t("关键词","Keywords")}</label>
+          <small>${t("最多 6 组，逗号分隔，空格表示同时匹配","Up to 6 phrases. Comma separates, space requires both.")}</small>
+          <button type="button" data-suggest>${t("AI 生成","Suggest")}</button></div>
+        <input id="pe-keywords" name="keywords" maxlength="240" value="${esc(item?.keywords)}"
+          placeholder="${t("如 光模块、1.6T 量产","e.g. Optical transceiver, 1.6T production")}">
+        <div class="pe-alt" role="status"></div>
+        ${item?"":`<div class="pe-sources" style="margin-top:8px"><label><input type="checkbox" name="generate" checked>
+          ${t("关键词留空则在保存时自动生成","Generate on save if blank")}</label></div>`}
+        <small class="pe-hint">${t("生成关键词会将股票名称、代码和事件名称发给模型，不占后台追踪额度。","Each generation sends the stock name, symbol and event title to the model, outside the background limit.")}</small>
+        <div class="pe-sources"><span>${t("关键词搜索","Search")}</span>
+          ${["futu","longbridge"].map(p=>`<label><input type="checkbox" name="searchSource" value="${p}" ${sources.includes(p)?"checked":""}>
+            ${searchName(p)}<small>${p==="futu"?t("30 分钟","30 min"):t("1 小时","1 h")}</small></label>`).join("")}
+          <button type="button" data-preview>${t("试搜近 7 天","Preview 7 days")}</button></div>
+        <small class="pe-hint">${t("试搜或开启自动追踪后，所选来源会收到关键词。个股资讯始终保留。","Preview and tracking send phrases to selected sources. Company news is always included.")}</small>
+        <div class="pe-sample" role="status"></div>
         ${item?.auto?`<small>${t("自动追踪会将这些内容发送给模型，请勿填写个人敏感信息。","Tracking sends these details to the model. Omit sensitive information.")}</small>`:""}
       </div>
       ${items.length?t("关联报道","Linked reports")+choices(items,true):""}`;
@@ -473,17 +534,86 @@ window.portfolioEvents=(()=>{
       const id=value("event");
       if (id) return {op:"link",id,articles:ids(root)};
       const values={title:value("subject"),note:value("note"),keywords:value("keywords")};
+      const generate=!values.keywords && root.querySelector('[name="generate"]')?.checked;
+      if(generate) values.generate=true;
+      values.searchSources=chosen(root);
+      if(!values.keywords && !generate && values.searchSources.length){
+        root.querySelector("[role=alert]").textContent=t("请填写关键词或取消勾选搜索源。","Enter keywords or deselect search sources.");
+        root.querySelector('[name="keywords"]').focus();
+        return null;
+      }
       return item?{op:"edit",id:item.id,...values}:
         {op:"create",...values,name:s.feed.name||"",articles:ids(root)};
     });
-    if (!items.length) return;
-    const select=d.querySelector("select");
+    const select=d.querySelector("select"),subject=d.querySelector('[name="subject"]'),terms=d.querySelector('[name="keywords"]');
+    const suggest=d.querySelector("[data-suggest]"),preview=d.querySelector("[data-preview]"),save=d.querySelector("[data-save]");
+    const alert=d.querySelector("[role=alert]"),sample=d.querySelector(".pe-sample"),alt=d.querySelector(".pe-alt");
+    const generate=d.querySelector('[name="generate"]');
+    let busy=false;
     function update() {
-      d.querySelector(".pe-inputs").hidden=!!select.value;
-      d.querySelector('[name="subject"]').required=!select.value;
-      d.querySelector("[data-save]").disabled=!!select.value && !ids(d).length;
+      const link=!!select?.value;
+      d.querySelector(".pe-inputs").hidden=link;
+      subject.required=!link;
+      save.disabled=busy || (link && !ids(d).length) || d.querySelector("[data-cancel]").disabled;
+      preview.disabled=busy || !terms.value.trim() || !chosen(d).length;
+      suggest.disabled=busy;
+      if(generate)generate.disabled=!!terms.value.trim() || busy;
     }
-    d.onchange=update;
+    d.onchange=e=>{
+      if(e.target.name==="searchSource")sample.textContent="";
+      if(e.target===generate && !generate.checked && !terms.value.trim()){
+        for(const input of d.querySelectorAll('[name="searchSource"]'))input.checked=false;
+      }
+      update();
+    };
+    subject.oninput=terms.oninput=()=>{
+      alert.textContent=sample.textContent=alt.textContent="";
+      update();
+    };
+    async function request(button,op){
+      const title=subject.value.trim(),keywords=terms.value.trim(),searchSources=chosen(d);
+      if(op==="keywords" && !title){
+        alert.textContent=t("请先填写事件名称。","Enter an event name first.");
+        subject.focus();
+        return;
+      }
+      const caption=button.textContent;
+      busy=true;
+      update();
+      alert.textContent=sample.textContent=alt.textContent="";
+      button.textContent=op==="keywords"?t("生成中…","Generating…"):t("搜索中…","Searching…");
+      const result=await action({op,symbol:s.feed.symbol,...(op==="keywords"?{title,name:s.feed.name||""}:{keywords,searchSources})});
+      if(s!==state || d!==modal)return;
+      busy=false;
+      button.textContent=caption;
+      update();
+      if(select?.value || subject.value.trim()!==title || terms.value.trim()!==keywords ||
+         chosen(d).join()!==searchSources.join())return;
+      if(!result?.ok){alert.textContent=error(result?.error);return;}
+      if(op==="keywords"){
+        const value=result.keywords.join("、");
+        function apply(){
+          terms.value=value;
+          terms.oninput();
+          terms.focus();
+        }
+        if(!keywords)return apply();
+        alt.textContent=value;
+        const use=document.createElement("button");
+        use.type="button";
+        use.textContent=t("采用这组","Use these");
+        use.onclick=apply;
+        alt.append(use);
+      } else {
+        const limit=result.count>result.items.length?t("显示最新 5 篇 · ","Latest 5 · "):"";
+        sample.innerHTML=`<small>${result.sources.map(row=>esc(searchState(row))).join("　")} · ${limit}${t("仅预览，不加入时间线","Preview only")}</small>`+
+          result.items.map(row=>`<div title="${esc(row.title)}"><small>${stamp(row.time).slice(5,10)} · ${esc(searchName(row.provider))} · ${esc(row.query)}</small>${esc(row.title)}</div>`).join("");
+      }
+    }
+    suggest.onclick=()=>request(suggest,"keywords");
+    preview.onclick=()=>request(preview,"preview");
+    update();
+    if (!items.length) return;
     action({op:"list",symbol:s.feed.symbol}).then(result=>{
       if (d!==modal || !result.ok) return;
       for (const row of result.events) if (!row.archived) select.add(new Option(row.title,row.id));
@@ -547,7 +677,7 @@ window.portfolioEvents=(()=>{
     const button=e.target.closest("button");
     if (!button) return;
     const d=button.dataset,s=state,item=s.selected;
-    if ("newsOpen" in d) return s.api.onClick(e);
+    if ("newsOpen" in d || "newsSettings" in d) return s.api.onClick(e);
     if ("peNew" in d) return editor(null);
     if (d.peTab) {
       mode(d.peTab);

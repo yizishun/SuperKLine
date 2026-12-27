@@ -8,6 +8,8 @@ import time
 import unicodedata
 from contextlib import closing, contextmanager
 
+import news_event_ai
+import news_event_search as search
 import news_feed
 import news_model
 from holdings import HOME
@@ -91,8 +93,9 @@ def transaction(write=False):
     with closing(sqlite3.connect(DATABASE, timeout=3)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] == 0:
-            db.executescript("BEGIN IMMEDIATE;"+_SCHEMA+"COMMIT;")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version < 2:
+            db.executescript("BEGIN IMMEDIATE;" + (_SCHEMA if not version else "") + search.SCHEMA + "COMMIT;")
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db
 
@@ -210,6 +213,10 @@ def _get(db, event_id):
         raise EventError("not_found")
     event = events[0]
     params = (event_id, event["symbol"])
+    event["searches"] = search.sources(db, *params)
+    event["searchSources"] = [r["provider"] for r in event["searches"]]
+    event["searchChecked"] = max((r["checked"] for r in event["searches"] if r["checked"]), default=None)
+    matches = dict(db.execute("SELECT id,phrase FROM event_matches WHERE event_id=? AND symbol=? AND phrase!=''", params))
     articles = db.execute("""
         SELECT a.id,a.title,a.time,a.publisher,a.provider,a.url,a.summary,
                c.state,coalesce(c.reason,'') AS reason,c.unread
@@ -224,6 +231,9 @@ def _get(db, event_id):
     candidates = db.execute("SELECT snapshot,reason FROM event_checks "
                             "WHERE event_id=? AND symbol=? AND state='pending' ORDER BY checked DESC", params)
     event["candidates"] = [dict(json.loads(row["snapshot"]), reason=row["reason"]) for row in candidates]
+    for article in event["articles"] + event["candidates"]:
+        if article["id"] in matches:
+            article["matchedQuery"] = matches[article["id"]]
     return event
 
 
@@ -262,6 +272,8 @@ def _watch(db, event_id, symbol, enabled, now):
                    (event_id, symbol, now, secrets.token_hex(12)))
     else:
         db.execute("DELETE FROM event_watches WHERE event_id=? AND symbol=?", (event_id, symbol))
+        db.execute("UPDATE event_searches SET state='idle',checked=NULL,hits=0 WHERE event_id=? AND symbol=?",
+                   (event_id, symbol))
     db.execute("UPDATE tracking SET next_run=? WHERE id=1", (now,))
 
 
@@ -273,6 +285,7 @@ def _apply(db, args, op):
         symbol = _symbol(args["symbol"]) if "symbol" in args else None
         rows = db.execute("""
             SELECT e.id,e.updated,w.event_id IS NOT NULL AS auto,
+                (SELECT max(x.checked) FROM event_searches x WHERE x.event_id=e.id AND x.symbol=s.symbol) AS searchChecked,
                 (SELECT count(*) FROM event_articles a WHERE a.event_id=e.id AND a.symbol=s.symbol) AS count,
                 coalesce(sum(c.unread),0) AS unread,coalesce(sum(c.state='pending'),0) AS pending
             FROM events e JOIN event_symbols s ON s.event_id=e.id
@@ -300,11 +313,11 @@ def _apply(db, args, op):
             raise EventError("invalid")
         if op == "get":
             return dict(ok=True, event=_get(db, event_id))
-        record = db.execute("SELECT s.symbol, e.archived FROM events e JOIN event_symbols s ON s.event_id=e.id "
+        record = db.execute("SELECT s.symbol, e.archived,e.keywords FROM events e JOIN event_symbols s ON s.event_id=e.id "
                             "WHERE e.id=?", (event_id,)).fetchone()
         if not record:
             raise EventError("not_found")
-        symbol, archived = record
+        symbol, archived, previous_keywords = record
         if op in ("link", "unlink", "auto", "decide", "read") or "symbol" in args:
             if _symbol(args.get("symbol")) != symbol:
                 raise EventError("invalid")
@@ -330,14 +343,47 @@ def _apply(db, args, op):
                        (secrets.token_hex(12),event_id,symbol))
         elif _articles(db, op, event_id, symbol, args.get("articles")):
             db.execute("UPDATE events SET updated=? WHERE id=?", (now, event_id))
+    if op in ("create", "edit"):
+        try:
+            search.configure(db, event_id, symbol, args.get("searchSources"), fields[-1],
+                             op == "edit" and previous_keywords != fields[-1], now)
+        except ValueError:
+            raise EventError("keywords") from None
     return dict(ok=True, event=_get(db, event_id))
+
+
+def _suggest(args):
+    symbol = _symbol(args.get("symbol"))
+    title = _text(args.get("title"), 120)
+    name = _text(args.get("name", ""), 240)
+    if not title:
+        raise EventError("invalid")
+    if args["op"] == "create":
+        # Reject duplicate names before spending a call. Do not hold a write
+        # transaction while waiting for the model. The insert checks again.
+        with transaction() as db:
+            _fields(db, args, symbol, "")
+    try:
+        return news_event_ai.suggest(symbol, name, title)
+    except news_model.NewsModelError:
+        raise EventError("suggest") from None
 
 
 def handle(args):
     op = args.get("op") if isinstance(args, dict) else None
-    if op not in ("list", "get", "create", "edit", "archive", "link", "unlink", "settings", "auto", "decide", "read", "badges"):
+    if op not in ("preview", "keywords", "list", "get", "create", "edit", "archive", "link", "unlink", "settings", "auto", "decide", "read", "badges"):
         return dict(ok=False, error="invalid")
     try:
+        if op == "preview":
+            _symbol(args.get("symbol"))
+            try:
+                return search.preview(args.get("searchSources"), _text(args.get("keywords"), 240))
+            except ValueError:
+                raise EventError("keywords") from None
+        if op == "keywords":
+            return dict(ok=True, keywords=_suggest(args))
+        if op == "create" and args.get("generate") is True and not args.get("keywords"):
+            args = dict(args, keywords="、".join(_suggest(args)))
         with transaction(write=op not in ("list", "get", "badges")) as db:
             result = _apply(db, args, op)
             result["tracking"] = tracking(db, int(time.time()))

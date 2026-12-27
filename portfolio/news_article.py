@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 import news_http
 import news_futu
+import news_finance_search
 from news_publisher import extract, text_key
 from news_http import ArticleError
 
@@ -46,7 +47,9 @@ def _longbridge(article):
 
 def read(article, *, futu_rows=None):
     """Return normalized public text and display host. Never slice a long article."""
-    if article["provider"] == "longbridge":
+    if article.get("_lb_search") or "_futu_rows" in article:
+        body, host = news_finance_search.read(article)
+    elif article["provider"] == "longbridge":
         body = _longbridge(article)
         host = "longbridge.com"
     elif article["provider"] == "futu":

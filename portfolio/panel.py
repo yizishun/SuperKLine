@@ -331,7 +331,7 @@ async def action(request):
     name, args = body["action"], body["arguments"]
     if name == "news_events":
         data = await asyncio.to_thread(news_events.handle, args)
-        if data.get("ok") and args.get("op") in ("auto", "archive", "settings"):
+        if data.get("ok") and args.get("op") in ("auto", "archive", "settings", "edit"):
             news_event_worker.wake()
         return JSONResponse({"structuredContent": data})
     if name == "news_review":

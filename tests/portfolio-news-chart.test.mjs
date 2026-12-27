@@ -800,7 +800,8 @@ async function eventApp(t) {
     if(op==='list')return {ok:true,events:snapshot(),tracking:{...tracking}}
     if(op==='create'){
       if(event)return {ok:false,error:'duplicate'}
-      event={id,symbol:cn,title:args.title,note:args.note,keywords:args.keywords,articles:[],archived:false,auto:false,candidates:[]}
+      event={id,symbol:cn,title:args.title,note:args.note,keywords:args.generate?'示例工厂、产能释放':args.keywords,
+        searchSources:args.searchSources,articles:[],archived:false,auto:false,candidates:[]}
     }
     if(op==='link'||op==='create')event.articles.push(...pool.filter(a=>args.articles.includes(a.id)))
     if(op==='unlink')event.articles=event.articles.filter(a=>!args.articles.includes(a.id))
@@ -878,7 +879,7 @@ test('track from news, link selected reports, edit, view a snapshot on chart and
   await create()
   assert.equal(w.portfolioEvents.visible,true)
   assert.deepEqual(calls[1],{op:'create',symbol:cn,name:'示例股票',title:'项目进度 <img>',note:'产能释放？',
-    keywords:'',articles:[first.id]})
+    keywords:'',generate:true,searchSources:['futu','longbridge'],articles:[first.id]})
   assert.equal(find('.pe-work img'),null)
   assert.match(find('.pe-prices').textContent,/\+0.80 个百分点/)
   assert.match(find('[data-pe-point]').textContent,/−2.00%/)
@@ -1157,4 +1158,76 @@ test('a timed-out AI decision must match the stored outcome before being treated
   await setImmediate()
   assert.equal(find('.pe-reader [role=alert]').textContent,'')
   assert.match(find('.pe-node').textContent,/产品补充说明/)
+})
+
+test('event draft generates editable keywords and previews only chosen sources without saving',async t=>{
+  const {w,find,all,save,calls}=await eventApp(t)
+  const action=w.__FT_KLINE_APP__.action
+  const requests=[]
+  w.__FT_KLINE_APP__.action=async(name,args)=>{
+    if(args.op==='keywords'){
+      requests.push(structuredClone(args))
+      return {ok:true,keywords:['示例芯片','芯片 量产']}
+    }
+    if(args.op==='preview'){
+      requests.push(structuredClone(args))
+      return {ok:true,sources:[{provider:'futu',state:'ok',hits:1}],
+        items:[{title:'芯片量产 <img>',query:'芯片 量产',time:time(12),provider:'futu'}]}
+    }
+    return action(name,args)
+  }
+  find('[data-pe-new]').click()
+  const subject=find('[name=subject]'),terms=find('[name=keywords]')
+  subject.value='芯片量产'
+  find('[name=note]').value='仅本机编辑草稿'
+  find('[data-suggest]').click()
+  assert.equal(find('[data-save]').disabled,true)
+  await setImmediate()
+  assert.equal(terms.value,'示例芯片、芯片 量产')
+  assert.deepEqual(requests[0],{op:'keywords',title:'芯片量产',symbol:cn,name:'示例股票'})
+  terms.value='芯片 量产'
+  terms.dispatchEvent(new w.Event('input'))
+  find('[name=searchSource][value=longbridge]').click()
+  find('[data-preview]').click()
+  await setImmediate()
+  assert.deepEqual(requests[1],{op:'preview',symbol:cn,keywords:'芯片 量产',searchSources:['futu']})
+  assert.match(find('.pe-sample').textContent,/富途.*1 篇.*芯片量产 <img>/s)
+  assert.equal(find('.pe-sample img'),null)
+  assert.equal(calls.some(c=>c.op==='create'),false)
+  await save()
+  const create=calls.find(c=>c.op==='create')
+  assert.equal(create.generate,undefined)
+  assert.deepEqual(create.searchSources,['futu'])
+  assert.equal(create.keywords,'芯片 量产')
+  find('[data-pe-edit]').click()
+  assert.deepEqual(all('[name=searchSource]:checked').map(n=>n.value),['futu'])
+  find('[data-suggest]').click()
+  await setImmediate()
+  assert.equal(find('[name=keywords]').value,'芯片 量产')
+  find('.pe-alt button').click()
+  assert.equal(find('[name=keywords]').value,'示例芯片、芯片 量产')
+})
+
+test('a late keyword suggestion never replaces typing and a manual event can skip all AI and searches',async t=>{
+  const {w,find,save,calls}=await eventApp(t)
+  const action=w.__FT_KLINE_APP__.action
+  let resolve
+  w.__FT_KLINE_APP__.action=(name,args)=>args.op==='keywords'?new Promise(r=>resolve=r):action(name,args)
+  find('[data-pe-new]').click()
+  const subject=find('[name=subject]'),terms=find('[name=keywords]')
+  subject.value='新厂建设'
+  find('[data-suggest]').click()
+  terms.value='我的手动输入'
+  terms.dispatchEvent(new w.Event('input'))
+  resolve({ok:true,keywords:['过时的内容']})
+  await setImmediate()
+  assert.equal(terms.value,'我的手动输入')
+  terms.value=''
+  terms.dispatchEvent(new w.Event('input'))
+  find('[name=generate]').click()
+  await save()
+  const create=calls.find(c=>c.op==='create')
+  assert.deepEqual(create.searchSources,[])
+  assert.equal(create.generate,undefined)
+  assert.equal(create.keywords,'')
 })
