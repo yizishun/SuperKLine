@@ -719,7 +719,19 @@ window.portfolioEvents=(()=>{
     return refresh(id,true,chart);
   }
   window.addEventListener("message",async e=>{
-    if (e.source!==parent || e.data?.method!=="portfolio/open-event") return;
+    if (e.source!==parent) return;
+    if (e.data?.method==="portfolio/open-candidate") {
+      const {symbol,name}=e.data.params||{};
+      if (!symbol) return;
+      ++navigation;
+      try {
+        await openTickerSymbolChart(symbol,name);
+      } catch {
+        parent.postMessage({method:"portfolio/notice",message:"暂时无法打开候选标的，请检查行情连接后重试。"},"*");
+      }
+      return;
+    }
+    if (e.data?.method!=="portfolio/open-event") return;
     const {symbol,name,id,chart}=e.data.params||{};
     if (!symbol || !/^[a-f0-9]{32}$/.test(id)) return;
     const request=++navigation;

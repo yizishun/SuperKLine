@@ -93,6 +93,15 @@ class Events(Query):
     limit: Limit = 20
 
 
+class Signals(Query):
+    """查看本机盯盘覆盖和行情异动候选。默认只看有效候选，按行情时间到期。不会启动扫描、研究或通知。"""
+
+    market: Literal["CN", "HK", "US"] | None = None
+    symbol: Symbol | None = None
+    active_only: bool = True
+    limit: Limit = 30
+
+
 class Positions(Query):
     """仅在用户需要组合分析时查本机账单持仓或 ETF 穿透。默认只返回标的、比例和日期，非实时账户。exposure 会按 ETF 代码查询公开成分。"""
 
@@ -116,4 +125,4 @@ class Page(Query):
 
 QUERIES = dict(current_chart=Current, search_securities=Search, quote_book=Book, candles=Candles,
                company=Company, sector=Sector, etf=Fund, market=Market, news=News,
-               news_article=Article, events=Events, portfolio=Positions, position_details=Details)
+               news_article=Article, events=Events, market_signals=Signals, portfolio=Positions, position_details=Details)

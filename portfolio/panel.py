@@ -6,11 +6,12 @@ import os
 import re
 import secrets
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
 import webbrowser
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -57,11 +58,14 @@ import sector_tags
 import sector_trend
 import chart_presence
 import readonly_api
+import scan_priority
+import scan_store
+import scan_worker
 
 opening_broker = ContextVar("opening_broker", default=DEFAULT_BROKER)
 
 
-class PortfolioStore(kline.CodexChartStore):
+class PortfolioStore(scan_priority.WatchlistMixin, kline.CodexChartStore):
     def create(self, payload, *, inherit_context_ref=None):
         # Initial charts and restored tabs read their zone from data_meta.
         # A US 16:00 close falls on the following calendar day in Shanghai.
@@ -87,10 +91,11 @@ class PortfolioStore(kline.CodexChartStore):
             state.watchlist.update(
                 revision=1,
                 updated_at=int(time.time() * 1000),
-                groups=[dict(id=broker, name=BROKERS[broker].name + "持仓")],
+                groups=[dict(id=broker, name=BROKERS[broker].name + "持仓与自选")],
                 activeGroupId=broker,
                 items=[dict(symbol=p["symbol"], name=p["name"], groupId=broker) for p in data["items"][:240]],
             )
+            scan_priority.restore(state.watchlist, broker)
         return state
 
 
@@ -290,12 +295,14 @@ async def initial(request):
     if broker not in BROKERS:
         return error("请选择当前持仓。")
     if symbol not in {p["symbol"] for p in snapshot(broker)["items"]}:
-        # A tracked security can outlive a holding. Allow an empty workspace
-        # to reopen it only when the local event belongs to that listing.
+        # An empty workspace can reopen a local event or a recorded candidate
+        # only when the record belongs to that exact listing.
         event_id = request.query_params.get("event")
         record = await asyncio.to_thread(news_events.handle, dict(op="get", id=event_id)) if event_id else {}
-        if not symbol or record.get("event", {}).get("symbol") != symbol:
-            return error("请选择当前持仓或追踪事件。")
+        signal_id = request.query_params.get("signal")
+        if not symbol or (record.get("event", {}).get("symbol") != symbol and not (
+                signal_id and await asyncio.to_thread(scan_store.has_candidate, signal_id, symbol))):
+            return error("请选择当前持仓、追踪事件或盯盘候选。")
     token = opening_broker.set(broker)
     try:
         result = await kline.analyze_kline_tool(
@@ -465,6 +472,28 @@ async def upload(request):
     return Response(run.stdout, media_type="application/json")
 
 
+async def monitor(request):
+    try:
+        if request.method == "POST":
+            if int(request.headers["content-length"]) > 2048:
+                return error("盯盘请求过大。", 413)
+            await asyncio.to_thread(scan_store.update, await request.json(), int(time.time()))
+            scan_worker.wake()
+        return JSONResponse(await asyncio.to_thread(scan_worker.snapshot))
+    except scan_store.Conflict:
+        return error("设置已在其他窗口更新，请重载后再保存。", 409)
+    except (ValueError, RecursionError):
+        return error("请检查涨跌幅和冷却时间。")
+    except (OSError, sqlite3.Error):
+        return error("本机盯盘记录暂不可用，请重试。", 503)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    async with news_event_worker.lifespan(app), scan_worker.lifespan(app):
+        yield
+
+
 def application(host, root):
     views = "".join((BASE / file).read_text() for file in (
         "etf.html", "overlap.html", "foreign_funds.html", "fundamentals.html", "ownership.html", "company.html", "market.html",
@@ -475,8 +504,9 @@ def application(host, root):
     chart = mcp_app_html().replace("</head>", views + "</head>", 1)
     page = (BASE / "panel.html").read_text().replace("<!-- portfolio-analysis -->", (BASE / "analysis.html").read_text(), 1)
     page = page.replace("<!-- event-center -->", (BASE / "event_center.html").read_text(), 1)
+    page = page.replace("<!-- monitor -->", (BASE / "monitor.html").read_text(), 1)
     app = Starlette(
-        lifespan=news_event_worker.lifespan,
+        lifespan=lifespan,
         routes=[
             # The public shell contains no access path or portfolio data.
             Route("/", lambda req: HTMLResponse(page)),
@@ -492,6 +522,7 @@ def application(host, root):
             Route(root + "sources", lambda req: JSONResponse(cn_quotes.SOURCES)),
             Route(root + "accounts", accounts),
             Route(root + "event-badges", event_badges),
+            Route(root + "monitor", monitor, methods=["GET", "POST"]),
             Route(root + "initial", initial),
             Route(root + "book", order_book),
             Route(root + "analysis/{part}", analysis, methods=["GET", "POST"]),

@@ -143,7 +143,7 @@ def create_server():
     async def tools():
         return [types.Tool(name=name, description=schema.__doc__, inputSchema=schema.model_json_schema(),
                            annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False,
-                                                             openWorldHint=name not in ("current_chart", "events", "read_page")))
+                                                             openWorldHint=name not in ("current_chart", "events", "market_signals", "read_page")))
                 for name, schema in schemas.items()]
 
     @server.call_tool(validate_input=False)

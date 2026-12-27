@@ -18,6 +18,7 @@ import holdings
 import overview
 import readonly_news
 import readonly_research
+import scan_worker
 from futu_client import FutuError
 from readonly_schema import QUERIES
 from tools import cn_quotes, fetch
@@ -123,6 +124,8 @@ async def positions(section, valuation, broker, *, details):
 
 
 async def dispatch(tool, args):
+    if tool == "market_signals":
+        return await asyncio.to_thread(scan_worker.snapshot, readonly=True, **args)
     if tool == "current_chart":
         return chart_presence.current()
     if tool == "search_securities":
