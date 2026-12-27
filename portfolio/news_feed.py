@@ -222,9 +222,20 @@ def _source(provider, listing, refresh):
                 stale=state != "ok" and updated is not None), rows
 
 
+def _providers(listing):
+    return ("longbridge", "finnhub") if listing.endswith(".US") else ("longbridge",)
+
+
+def cached_articles(symbol):
+    """Resolve analysis selections against our own public snapshots, without network I/O."""
+    listing = _listing(symbol)
+    now = int(time.time())
+    return [row for key in _providers(listing) for row in _cache(key, listing, now)[1]]
+
+
 def fetch(symbol, *, refresh=False):
     listing = _listing(symbol)
-    providers = ("longbridge", "finnhub") if listing.endswith(".US") else ("longbridge",)
+    providers = _providers(listing)
     with _LOCK:
         batch = _INFLIGHT.get(listing)
         if not batch:

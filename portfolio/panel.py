@@ -44,8 +44,8 @@ import industry_chain
 import market
 import market_breadth
 import market_indices
+import news_analysis
 import news_auth
-import news_feed
 import overview
 import performance
 import sector
@@ -313,9 +313,13 @@ workbench_edit_status workbench_draw_many ack_render
 async def action(request):
     body = await request.json()
     name, args = body["action"], body["arguments"]
+    if name == "news_analyze":
+        data = await asyncio.to_thread(news_analysis.analyze, args.get("symbol"),
+                                       args.get("mode"), args.get("refs"))
+        return JSONResponse({"structuredContent": data})
     if name == "news_feed":
         try:
-            data = await asyncio.to_thread(news_feed.fetch, args.get("symbol"),
+            data = await asyncio.to_thread(news_analysis.feed, args.get("symbol"),
                                            refresh=args.get("refresh") is True)
         except ValueError:
             return JSONResponse({"structuredContent": {"ok": False, "error": "unsupported_news",

@@ -10,7 +10,7 @@
   .portfolio-news .pn-caption { flex:1; min-width:0; display:flex; align-items:baseline; gap:9px; }
   .portfolio-news .pn-caption strong, .portfolio-news .pn-by { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
   .portfolio-news .pn-caption strong { font-size:13px; font-weight:650; }
-  .portfolio-news .pn-caption .pn-note { flex:none; }
+  .portfolio-news .pn-caption .pn-note { flex:0 1 auto; }
   .portfolio-news .pn-note, .portfolio-news .pn-meta, .portfolio-news .pn-details { color:var(--text-soft); font-size:11px; }
   .portfolio-news .pn-note { text-overflow:ellipsis; overflow:hidden; }
   .portfolio-news .pn-note, .portfolio-news time, .portfolio-news .pn-by { white-space:nowrap; }
@@ -30,6 +30,13 @@
   .portfolio-news .pn-headline { display:-webkit-box; overflow:hidden; -webkit-line-clamp:2; -webkit-box-orient:vertical; font-size:13px; line-height:1.55; font-weight:550; }
   .portfolio-news .pn-meta { margin-top:5px; }
   .portfolio-news .pn-by { min-width:0; flex:1; }
+  .portfolio-news .btn:disabled { color:var(--text-soft); cursor:default; }
+  .portfolio-news [data-news-important] { display:flex; align-items:center; gap:5px; font-size:12px; white-space:nowrap; }
+  .portfolio-news [data-news-important]::before { content:""; width:11px; height:11px; line-height:11px; border-radius:2px; border:1px solid var(--border); }
+  .portfolio-news [data-news-important][aria-pressed=true]::before { content:"✓"; border-color:var(--accent); background:var(--accent); color:#fff; }
+  .portfolio-news .pn-rank { font-size:11px; margin-right:6px; font-weight:500; color:var(--text-soft); }
+  .portfolio-news .pn-high { color:var(--accent); font-weight:650; }
+  .portfolio-news .pn-category { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; max-width:33%; }
   .portfolio-news .pn-reader { padding:16px clamp(14px,2.4cqw,34px) 26px; }
   .portfolio-news .pn-details { gap:5px; }
   .portfolio-news .pn-details .pn-by { font-size:12px; }
@@ -40,6 +47,22 @@
   .portfolio-news .pn-plain:not(:disabled):hover { color:var(--accent); }
   .portfolio-news article { margin:0 auto; max-width:70ch; }
   .portfolio-news h3 { font-size:clamp(16px,1.75cqw,20px); margin:12px 0 8px; line-height:1.5; font-weight:650; text-wrap:pretty; }
+  .portfolio-news .pn-original-title { margin:0 0 8px; font-size:13px; line-height:1.5; color:var(--text-soft); }
+  .portfolio-news .pn-published, .portfolio-news .pn-ai-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; }
+  .portfolio-news .pn-ai { margin-top:16px; line-height:1.7; }
+  .portfolio-news .pn-ai-bar { justify-content:flex-start; }
+  .portfolio-news .pn-ai-bar strong { font-size:13px; }
+  .portfolio-news .pn-ai-bar .pn-rank { font-size:12px; }
+  .portfolio-news .pn-ai-bar [data-news-analyze] { margin-left:auto; }
+  .portfolio-news .pn-ai p { font-size:14px; margin:8px 0; }
+  .portfolio-news .pn-ai ul { margin:4px 0 0; padding-left:1.35em; }
+  .portfolio-news .pn-ai li { margin:3px 0; }
+  .portfolio-news .pn-ai li::marker { color:var(--text-soft); }
+  .portfolio-news .pn-ai dl { font-size:13px; margin:12px 0; }
+  .portfolio-news .pn-ai dt { font-weight:650; margin-top:9px; }
+  .portfolio-news .pn-ai dd { margin:2px 0 0; }
+  .portfolio-news .pn-ai small { font-size:11px; color:var(--text-soft); }
+  .portfolio-news .pn-ai-error { color:var(--warn); }
   .portfolio-news .pn-summary { margin:20px 0; padding-top:17px; border-top:1px solid var(--border); }
   .portfolio-news .pn-summary p { font-size:14px; line-height:1.85; white-space:pre-line; margin:7px 0 0; }
   .portfolio-news [data-news-original] { color:var(--accent); font-weight:600; }
@@ -47,7 +70,7 @@
   .portfolio-news .pn-more { border-top:1px solid var(--border); margin-top:22px; padding-top:13px; }
   .portfolio-news .pn-more button { width:100%; text-align:left; display:block; padding:8px 0; }
   .portfolio-news .pn-empty { flex:1; min-height:0; overflow:auto; }
-  @container (max-width:840px) {
+  @container (max-width:910px) {
     .portfolio-news .pn-bar { flex-wrap:wrap; gap:0 7px; padding-top:8px; }
     .portfolio-news .pn-filters { order:1; flex:1 0 100%; height:42px; gap:12px; }
     .portfolio-news .pn-filters .security-nav-tab { height:42px; }
@@ -70,6 +93,8 @@
     .portfolio-news [data-news-back] { display:inline; color:var(--accent); font-size:12px; margin-right:8px; }
     .portfolio-news .workspace-reload span { display:none; }
     .portfolio-news .pn-caption { gap:5px; }
+    .portfolio-news .pn-filters { gap:8px; }
+    .portfolio-news .pn-bar .btn { padding-inline:6px; }
   }
 </style>
 <script>
@@ -90,6 +115,7 @@ window.portfolioNews = (() => {
     return date.slice(0,4)===today.slice(0,4) ? date.slice(5) : date;
   };
   const title = a => a.title || a.summary?.slice(0,96) || text("未提供标题","Untitled");
+  const articles = data => (data?.items||[]).flatMap(a=>[a,...(a.related||[])]);
   function caption(s) {
     const el=get(".pn-caption strong");
     el.textContent=s.name && s.name.length<=28 ? s.name : s.symbol;
@@ -105,7 +131,7 @@ window.portfolioNews = (() => {
 
   function layout() {
     const s=current;
-    const label=text("搜索标题、摘要或媒体","Search titles, summaries or publishers");
+    const label=text("搜索标题、译文、摘要或媒体","Search titles, translations, summaries or publishers");
     const filters=s.symbol.endsWith(".US")
       ? [["",text("全部","All")],["longbridge",source("longbridge")],["finnhub","Finnhub"]]
       : [];
@@ -115,12 +141,15 @@ window.portfolioNews = (() => {
         <div class="pn-filters">
           ${filters.map(([id,name])=>`<button class="security-nav-tab" data-news-provider="${id}">${name}</button>`).join("") ||
             `<span class="pn-note">${text("来源 · 长桥","Source · Longbridge")}</span>`}
+          <button class="pn-plain" data-news-important hidden title="${text("仅显示 AI 已标记为重要的报道","Show only reports marked as important by AI")}">${text("只看重要","High only")}</button>
           <input type="search" placeholder="${text("搜索当前资讯","Search news")}" aria-label="${label}" title="${label}" value="${escapeHtml(s.query)}">
         </div>
+        <button class="btn" data-news-brief hidden></button>
         <button class="btn" data-news-settings>${text("资讯源","Sources")}</button>
         <button class="btn workspace-reload" data-news-refresh aria-label="${text("刷新资讯","Refresh news")}">${reloadIconMarkup()}<span>${text("刷新","Refresh")}</span></button>
       </div>
       <div class="pn-notice" role="status" hidden></div>
+      <div class="pn-notice pn-ai-notice" role="status" hidden></div>
       <div class="pn-body" hidden>
         <div class="pn-list" role="group" aria-label="${text("资讯列表","News list")}"></div>
         <div class="pn-reader" tabindex="0" aria-label="${text("资讯详情","News detail")}"></div>
@@ -150,8 +179,90 @@ window.portfolioNews = (() => {
   function groupMatches(item,query) {
     const reports=[item,...(item.related||[])];
     const match=reports.find(a=>(!current.provider||a.provider===current.provider)&&
-      (!query||[a.title,a.summary,byline(a)].join(" ").toLowerCase().includes(query)));
+      (!current.important || a.ai?.importance==="high") &&
+      (!query||[a.title,a.summary,byline(a),a.ai?.title,a.ai?.summary,a.ai?.category].join(" ").toLowerCase().includes(query)));
     return match && {main:match,more:reports.filter(a=>a!==match)};
+  }
+
+  function rank(ai) {
+    const label={high:text("重要","High"),medium:text("关注","Medium"),low:text("一般","Low")};
+    return `<span class="pn-rank ${ai.importance==="high"?"pn-high":""}">${label[ai.importance]}</span>`;
+  }
+  function analysisError(code) {
+    switch (code) {
+      case "configuration": return text("请检查本机 Pi 的模型和密钥配置","Check the local Pi configuration");
+      case "auth": return text("模型授权失败，请检查 Pi 密钥和权限","Check the model key and access in Pi");
+      case "limited": return text("模型请求受限，请稍后再试","Model rate limit reached. Try later.");
+      case "timeout": return text("分析超时，请重试","Analysis timed out. Try again.");
+      case "busy": return text("另一条分析正在进行，请稍后再试","Another analysis is in progress.");
+      case "restricted": return text("来源限制访问，未能读取全文。可点「查看原文」核对。","Access restricted. Open the original to read it.");
+      case "article_limited": return text("原文网站限制了访问频率，请稍后重试。","Publisher rate limit reached. Try again later.");
+      case "article_unavailable": return text("暂时无法读取原文，未进行全文解读。","The original is unavailable. No full-text analysis was generated.");
+      case "incomplete": return text("无法确认正文完整，已停止解读。可点「查看原文」核对。","The article appears incomplete. Open the original to check.");
+      case "mismatch": return text("原文与当前报道不匹配，已停止解读。","The original does not match this headline. Analysis stopped.");
+      case "too_long": return text("原文超出处理上限，未截断分析。","The article is too long to analyze in full.");
+      case "stale": return text("这篇报道已更新或缓存过期，请刷新资讯","Article changed or expired. Refresh news.");
+      case "invalid": return text("分析结果不完整，请重试","Incomplete analysis. Try again.");
+      default: return text("模型暂时不可用，请稍后重试","Model unavailable. Try again later.");
+    }
+  }
+  function nextBatch(s) {
+    return s.groups.map(g=>g.main).filter(a=>a.ref && !a.ai).slice(0,10).map(a=>a.ref);
+  }
+  function analysisBar(s) {
+    const brief=get("[data-news-brief]"), filter=get("[data-news-important]"), notice=get(".pn-ai-notice");
+    const running=s.pending?.mode==="brief";
+    const count=nextBatch(s).length;
+    brief.hidden=!s.data?.model || !s.data.items.length || (s.important && !running);
+    brief.disabled=!!s.pending || !count;
+    brief.textContent=running ? text("速览中…","Analyzing…") : count ? text("AI 速览 · "+count,"AI brief · "+count) :
+      (s.groups.length ? text("已速览","Reviewed") : text("AI 速览","AI brief"));
+    brief.title=count ? text("按时间顺序分析当前筛选中尚未解读的前 "+count+" 条，生成中文标题、摘要和重要性。","Review the next "+count+" unprocessed reports in Chinese. ")+(s.data?.model||"")
+      : text("当前筛选中没有待分析的资讯","No more reports to analyze in this view.");
+    filter.hidden=!s.important && !articles(s.data).some(a=>a.ai);
+    filter.setAttribute("aria-pressed",String(!!s.important));
+    notice.hidden=!s.briefError;
+    notice.textContent=s.briefError ? analysisError(s.briefError) : "";
+  }
+  async function analyze(mode) {
+    const s=current;
+    if (!s.data?.model || s.pending) return;
+    const refs=mode==="brief" ? nextBatch(s) : [s.groups[s.index].main.ref];
+    if (!refs.length || !refs[0]) return;
+    s.pending={mode,refs};
+    s.briefError=s.detailError=null;
+    render();
+    let error;
+    try {
+      const result=await window.__FT_KLINE_APP__.action("news_analyze",{symbol:s.symbol,mode,refs},mode==="detail"?80000:65000);
+      if (s!==current) return;
+      if (!result?.ok || result.symbol!==s.symbol || result.model!==s.data.model ||
+          !refs.every(ref=>result.results?.[ref]?.summary) ||
+          (mode==="detail" && !fullReading(result.results[refs[0]]))) error=result?.error||"invalid";
+      else {
+        for (const a of articles(s.data)) {
+          if (refs.includes(a.ref) && !(mode==="brief" && a.ai?.impact)) a.ai=result.results[a.ref];
+        }
+        // A more detailed reading can revise the rank or translation. Keep the
+        // requested article open if that change would filter it out mid-read.
+        const selected=s.groups[s.index]?.main;
+        if (mode==="detail" && selected?.ref===refs[0]) {
+          if (selected.ai.importance!=="high") s.important=false;
+          if (!groupMatches({...selected,related:[]},s.query.trim().toLowerCase())) {
+            s.query="";
+            get("input").value="";
+          }
+        }
+      }
+    } catch { error="unavailable"; }
+    finally {
+      if (s===current) {
+        s.pending=null;
+        if (error && mode==="brief") s.briefError=error;
+        if (error && mode==="detail") s.detailError={ref:refs[0],error};
+        render();
+      }
+    }
   }
 
   function render(reset=false) {
@@ -181,6 +292,7 @@ window.portfolioNews = (() => {
     const alert=get(".pn-notice");
     alert.textContent=notices();
     alert.hidden=!count || !alert.textContent;
+    analysisBar(s);
     body.hidden=!count;
     empty.hidden=!!count;
     if (!count) {
@@ -191,7 +303,10 @@ window.portfolioNews = (() => {
       const needSetup=selected.length && selected.every(r=>["missing","expired"].includes(r.state));
       let heading=text("暂无相关资讯","No recent news"), hint="", action="";
       if (s.busy) heading=text("正在加载资讯…","Loading news…");
-      else if (query && s.data?.items?.some(a=>groupMatches(a,""))) {
+      else if (s.important) {
+        heading=text("当前筛选中没有标为重要的资讯","No high-importance reports in this view");
+        hint=text("取消「只看重要」可返回全部报道。","Turn off High only to see other reports.");
+      } else if (query && s.data?.items?.some(a=>groupMatches(a,""))) {
         heading=text("没有匹配的资讯","No matching news");
         hint=notices();
       } else if (s.error) heading=s.error;
@@ -212,8 +327,9 @@ window.portfolioNews = (() => {
       if (index<0) body.classList.remove("reading");
       s.index=index<0 ? 0 : index;
       list.innerHTML=s.groups.map(({main,more},i)=>`<button class="pn-item" data-news-index="${i}" aria-current="${s.index===i}" tabindex="${s.index===i?0:-1}">
-        <span class="pn-headline">${escapeHtml(title(main))}</span>
+        <span class="pn-headline">${main.ai?rank(main.ai):""}${escapeHtml(main.ai?.title||title(main))}</span>
         <span class="pn-meta"><time>${stamp(main.time)}</time><span class="pn-by">${escapeHtml(byline(main))}</span>
+          ${main.ai?`<span class="pn-category">${escapeHtml(main.ai.category)}</span>`:""}
           ${more.length?`<span>${text((more.length+1)+" 篇",(more.length+1)+" reports")}</span>`:""}</span></button>`).join("");
       const row=list.children[s.index];
       list.scrollTop=index<0 ? 0 : oldTop;
@@ -223,6 +339,39 @@ window.portfolioNews = (() => {
       reader.scrollTop=index<0 ? 0 : readTop;
     }
     reportSize();
+  }
+
+  function fullReading(ai) {
+    return ai?.bodyChars>0 && ai.host && ai.impact && Array.isArray(ai.points) && ai.points.length>0;
+  }
+  function analysisView(main,summary) {
+    const s=current, ai=main.ai;
+    if (!s.data.model || !main.ref) return "";
+    const running=s.pending?.mode==="detail" && s.pending.refs.includes(main.ref);
+    const failed=s.detailError?.ref===main.ref;
+    const hasExcerpt=summary.replace(/https?:\/\/\S+/gi,"").trim();
+    const full=fullReading(ai);
+    const scope=hasExcerpt ? text("依据标题和摘要","Based on headline and excerpt") : text("仅依据标题","Headline only");
+    const description=text("读取原文并将正文发给模型，无法获取全文时停止。","Send the article text to the model only if available in full. ");
+    const length=full ? ai.bodyChars.toLocaleString("en-US") : "";
+    const fields=[[text("关联与重要性","Relevance"),ai?.reason],
+      [text("可能影响","Potential impact"),ai?.impact],[text("接下来关注","What to watch"),ai?.watch]];
+    return `<section class="pn-ai" role="status">
+      <div class="pn-ai-bar">
+        ${ai?`<strong>${full?text("AI 全文解读","Full article analysis"):text("AI 速览","AI brief")}</strong>
+          ${rank(ai)}<span class="pn-note">${escapeHtml(ai.category)}</span>`:""}
+        ${full ? "" : `<button class="btn" data-news-analyze ${s.pending?"disabled":""}
+          title="${description}${escapeHtml(s.data.model)}">${running ? text("正在读取并解读全文…","Reading article…") :
+            failed ? text("重试全文解读","Retry full article") : text("AI 全文解读","Analyze full article")}</button>`}
+      </div>
+      ${full?`<small class="pn-ai-source">${escapeHtml(ai.host)} · ${text("已读正文 "+length+" 个字符",length+" characters read")}</small>`:""}
+      ${failed?`<div class="pn-ai-error">${analysisError(s.detailError.error)}</div>`:""}
+      ${ai?`<p>${escapeHtml(ai.summary)}</p>
+        ${full?`<dl><dt>${text("正文要点","Key points")}</dt>
+          <dd><ul>${ai.points.map(p=>`<li>${escapeHtml(p)}</li>`).join("")}</ul></dd>
+          ${fields.map(([label,value])=>`<dt>${label}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>`:""}
+        <small>${escapeHtml(s.data.model)} · ${full?"":scope+" · "}${text("仅供参考","For reference only")}</small>`:""}
+    </section>`;
   }
 
   function detail() {
@@ -239,11 +388,15 @@ window.portfolioNews = (() => {
         <span>${index+1} / ${groups.length}</span>
         ${arrow(-1,"‹",text("上一条","Previous article"))}${arrow(1,"›",text("下一条","Next article"))}
       </div>
-      <h3>${escapeHtml(title(main))}</h3>
-      <time class="pn-note">${fullDate(main.time)} ${text("北京时间","UTC+8")}</time>
-      <div class="pn-summary">${summary ? `<span class="pn-note">${text("摘要","Summary")}</span><p>${escapeHtml(summary)}</p>`
+      <h3>${escapeHtml(main.ai?.title||title(main))}</h3>
+      ${main.ai?.title ? `<p class="pn-original-title">${escapeHtml(title(main))}</p>`:""}
+      <div class="pn-published">
+        <time class="pn-note">${fullDate(main.time)} ${text("北京时间","UTC+8")}</time>
+        ${canOpen(main.url) ? `<button class="pn-plain" data-news-original data-news-open="${escapeHtml(main.url)}">${text("查看原文","Open original")} ↗</button>` : ""}
+      </div>
+      ${analysisView(main,summary)}
+      <div class="pn-summary">${summary ? `<span class="pn-note">${text("来源摘要","Source summary")}</span><p>${escapeHtml(summary)}</p>`
         : `<span class="muted">${text("来源未提供单独摘要。","The source has no separate summary.")}</span>`}</div>
-      ${canOpen(main.url) ? `<button class="pn-plain" data-news-original data-news-open="${escapeHtml(main.url)}">${text("查看原文","Open original")} ↗</button>` : ""}
       ${related ? `<div class="pn-more"><strong>${text("其他报道","Other reports")}</strong>${related}</div>` : ""}
     </article>`;
   }
@@ -272,6 +425,12 @@ window.portfolioNews = (() => {
       if ("newsSettings" in d) current.settingsOpened=true;
       if (url==="/news/connect" || canOpen(url)) parent.postMessage({method:"portfolio/news-open",params:{url}},"*");
     } else if ("newsRefresh" in d) load(current,true);
+    else if ("newsBrief" in d) analyze("brief");
+    else if ("newsAnalyze" in d) analyze("detail");
+    else if ("newsImportant" in d) {
+      current.important=!current.important;
+      render(true);
+    }
     else if ("newsProvider" in d) {
       if (current.provider===d.newsProvider) return;
       current.provider=d.newsProvider;
@@ -327,6 +486,17 @@ window.portfolioNews = (() => {
         return;
       }
       if (!result?.ok || result.symbol!==s.symbol || !Array.isArray(result.items)) throw Error();
+      // A refresh may have started just before the model replied. Keep the stronger
+      // result only for the exact same article revision and model.
+      if (s.data?.model && s.data.model===result.model) {
+        const previous=new Map(articles(s.data).filter(a=>a.ai).map(a=>[a.ref,a.ai]));
+        for (const a of articles(result)) {
+          const existing=previous.get(a.ref);
+          if (existing && (!a.ai || (existing.impact && !a.ai.impact))) a.ai=existing;
+        }
+      }
+      if (!result.model) s.important=false;
+      s.briefError=s.detailError=null;
       s.data=result;
       s.error="";
     } catch {

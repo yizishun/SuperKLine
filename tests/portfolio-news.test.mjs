@@ -7,8 +7,9 @@ import { JSDOM } from 'jsdom'
 const html = readFileSync(new URL('../portfolio/news.html', import.meta.url), 'utf8')
 const us = 'TEST.US', hk = '09888.HK', cn = '600000.XSHG'
 const now = Math.floor(Date.now() / 1000)
+const model = 'DeepSeek-test'
 function article(provider, id, title) {
-  return { provider, id: provider + ':' + id, title, summary: '摘要 ' + id,
+  return { provider, id: provider + ':' + id, ref: provider + '-' + id, title, summary: '摘要 ' + id,
     publisher: '媒体 ' + id, url: 'https://example.org/news/' + id, time: now - id * 60, related: [] }
 }
 function feed(symbol, items, states = {}) {
@@ -18,7 +19,7 @@ function feed(symbol, items, states = {}) {
     provider, state: 'ok', count: reports.filter(item => item.provider === provider).length,
     stale: false, updated: now, ...states[provider],
   }))
-  return { ok: true, symbol, sources, items, updated: now }
+  return { ok: true, symbol, model, sources, items, updated: now }
 }
 
 function fixture(t) {
@@ -198,5 +199,157 @@ test('news checks for updates on return when due and after trusted source change
   assert.equal(requests.length, 2)
   await respond(feed(hk, []))
   changed(w.parent)
+  assert.equal(requests.length, 3)
+})
+
+const brief = { title: '公布业绩', summary: '收入同比增长', importance: 'medium', category: '财报' }
+const detail = { ...brief, bodyChars: 4280, host: 'news.example.org', points: ['第一条事实', '文末补充条件'],
+  reason: '涉及核心业务', impact: '若增长持续，可能改善盈利', watch: '下季毛利率' }
+
+test('AI overview uses only the first ten uncached references in the filtered feed', async t => {
+  const { w, sync, respond, find, requests, rows } = fixture(t)
+  const main = article('longbridge', 1, '公司公告')
+  const reports = Array.from({ length: 12 }, (_, i) => article('finnhub', i + 2, 'Earnings ' + i))
+  main.related.push(reports[0])
+  reports[1].ai = brief
+  sync()
+  await respond(feed(us, [main, ...reports.slice(1)]))
+  find('[data-news-provider="finnhub"]').click()
+  assert.match(rows()[1].textContent, /公布业绩/)
+  assert.equal(requests.length, 1)
+  find('[data-news-brief]').click()
+  const refs = reports.filter(item => !item.ai).slice(0, 10).map(item => item.ref)
+  assert.equal(requests.at(-1).name, 'news_analyze')
+  assert.deepEqual(structuredClone(requests.at(-1).args), { symbol: us, mode: 'brief', refs })
+  const results = Object.fromEntries(refs.map(ref => [ref, brief]))
+  results[refs[0]] = { ...brief, title: '季度利润创新高', importance: 'high' }
+  await respond({ ok: true, symbol: us, model, results })
+  assert.equal(requests.length, 2)
+  find('[data-news-brief]').click()
+  const pending = reports.at(-1).ref
+  assert.deepEqual(structuredClone(requests.at(-1).args), { symbol: us, mode: 'brief', refs: [pending] })
+  await respond({ ok: true, symbol: us, model, results: { [pending]: brief } })
+  find('[data-news-provider=""]').click()
+  find('[data-news-important]').click()
+  assert.equal(rows().length, 1)
+  assert.match(rows()[0].textContent, /季度利润创新高/)
+  find('[data-news-important]').click()
+  assert.equal(rows().length, 12)
+  const search = find('input[type="search"]')
+  search.value = '利润创新高'
+  search.dispatchEvent(new w.Event('input', { bubbles: true }))
+  assert.equal(rows().length, 1)
+  assert.match(find('.pn-reader').textContent, /Earnings 0/)
+  assert.equal(requests.length, 3)
+})
+
+test('AI details follow the requested story and model output is rendered as plain text', async t => {
+  const { sync, respond, find, requests, rows, panel } = fixture(t)
+  const item = { ...article('finnhub', 1, 'First'), ai: brief }
+  sync()
+  await respond(feed(us, [item, article('finnhub', 2, 'Second')]))
+  find('[data-news-analyze]').click()
+  assert.equal(requests.at(-1).name, 'news_analyze')
+  assert.deepEqual(structuredClone(requests.at(-1).args), { symbol: us, mode: 'detail', refs: [item.ref] })
+  rows()[1].click()
+  const result = { ...detail, title: '<img>译文', impact: '<script>测试</script>' }
+  await respond({ ok: true, symbol: us, model, results: { [item.ref]: result } })
+  assert.doesNotMatch(find('.pn-reader').textContent, /测试|译文/)
+  rows()[0].click()
+  for (const field of ['title', 'summary', 'reason', 'impact', 'watch']) {
+    assert.ok(find('.pn-reader').textContent.includes(result[field]), field)
+  }
+  assert.equal(panel.querySelector('script,img'), null)
+  assert.match(find('.pn-ai').textContent, /AI 全文解读/)
+  assert.match(find('.pn-ai').textContent, /文末补充条件/)
+  assert.match(find('.pn-ai-source').textContent, /news.example.org.*4,280/)
+  assert.doesNotMatch(find('.pn-ai').textContent, /依据标题和摘要/)
+  assert.equal(find('[data-news-original]').dataset.newsOpen, item.url)
+  assert.equal(requests.length, 2)
+})
+
+test('AI replies cannot overwrite a new symbol or a revised article sharing the same ID', async t => {
+  const { sync, respond, find, panel } = fixture(t)
+  const item = article('longbridge', 1, '初稿')
+  sync(hk)
+  await respond(feed(hk, [item]))
+  find('[data-news-analyze]').click()
+  sync(cn)
+  await respond(feed(cn, [{ ...item }]))
+  await respond({ ok: true, symbol: hk, model, results: { [item.ref]: detail } }, 1)
+  assert.doesNotMatch(panel.textContent, /下季毛利率/)
+  find('[data-news-analyze]').click()
+  find('[data-news-refresh]').click()
+  await respond(feed(cn, [{ ...item, title: '修订稿', ref: 'revised' }]))
+  await respond({ ok: true, symbol: cn, model, results: { [item.ref]: detail } }, 3)
+  assert.match(panel.textContent, /修订稿/)
+  assert.doesNotMatch(panel.textContent, /下季毛利率/)
+})
+
+test('AI failures retain the article, hide diagnostics and allow an explicit retry', async t => {
+  const { sync, respond, find, requests, panel } = fixture(t)
+  const item = article('longbridge', 1, '公告')
+  sync(hk)
+  await respond(feed(hk, [item]))
+  find('[data-news-brief]').click()
+  await respond({ ok: false, error: 'limited', message: 'private diagnostic' })
+  assert.ok(find('.pn-ai-notice').textContent.trim())
+  find('[data-news-analyze]').click()
+  requests.at(-1).reject(new Error('private diagnostic'))
+  await setImmediate()
+  assert.doesNotMatch(panel.textContent, /private diagnostic/)
+  assert.match(find('.pn-reader').textContent, /公告/)
+  assert.equal(requests.length, 3)
+  find('[data-news-analyze]').click()
+  assert.equal(requests.length, 4)
+  await respond({ ok: true, symbol: hk, model, results: { [item.ref]: detail } })
+  assert.match(find('.pn-ai').textContent, /下季毛利率/)
+})
+
+test('detail remains readable if the updated rank and translation no longer match the filters', async t => {
+  const { w, sync, respond, find, rows } = fixture(t)
+  const item = { ...article('finnhub', 1, 'Quarterly report'), ai: { ...brief, title: '初始译题', importance: 'high' } }
+  sync()
+  await respond(feed(us, [item, article('finnhub', 2, 'Other article')]))
+  find('[data-news-important]').click()
+  const input = find('input')
+  input.value = '初始译题'
+  input.dispatchEvent(new w.Event('input', { bubbles: true }))
+  rows()[0].click()
+  find('[data-news-analyze]').click()
+  await respond({ ok: true, symbol: us, model, results: { [item.ref]: detail } })
+  assert.equal(input.value, '')
+  assert.equal(find('[data-news-important]').getAttribute('aria-pressed'), 'false')
+  assert.match(find('.pn-reader').textContent, /下季毛利率/)
+  assert.equal(find('.pn-body').classList.contains('reading'), true)
+})
+
+test('no local model leaves ordinary news available without AI controls', async t => {
+  const { sync, respond, find, requests } = fixture(t)
+  sync()
+  await respond({ ...feed(us, [article('finnhub', 1, 'Report')]), model: '' })
+  assert.equal(find('[data-news-brief]').hidden, true)
+  assert.equal(find('[data-news-important]').hidden, true)
+  assert.equal(find('[data-news-analyze]'), null)
+  assert.match(find('.pn-reader').textContent, /Report/)
+  assert.equal(requests.length, 1)
+})
+
+test('a restricted or partial article leaves the brief intact and cannot be labeled as a full reading', async t => {
+  const { sync, respond, find, requests } = fixture(t)
+  const item = { ...article('finnhub', 1, 'Original'), ai: brief }
+  sync()
+  await respond(feed(us, [item]))
+  assert.match(find('[data-news-analyze]').textContent, /全文解读/)
+  find('[data-news-analyze]').click()
+  await respond({ ok: false, error: 'restricted' })
+  assert.match(find('.pn-ai-error').textContent, /限制访问/)
+  assert.match(find('.pn-ai').textContent, /依据标题和摘要/)
+  assert.equal(find('.pn-ai-source'), null)
+  assert.equal(find('[data-news-original]').dataset.newsOpen, item.url)
+  find('[data-news-analyze]').click()
+  await respond({ ok: true, symbol: us, model, results: { [item.ref]: { ...detail, bodyChars: 0 } } })
+  assert.equal(find('.pn-ai-source'), null)
+  assert.doesNotMatch(find('.pn-ai').textContent, /文末补充条件/)
   assert.equal(requests.length, 3)
 })
