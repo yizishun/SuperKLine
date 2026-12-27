@@ -1,0 +1,122 @@
+<script>
+window.portfolioNewsTime = (() => {
+  const markets = {
+    CN: {zone:"Asia/Shanghai", lunch:690, close:900},
+    HK: {zone:"Asia/Hong_Kong", lunch:720, close:960},
+    US: {zone:"America/New_York", close:960},
+  };
+  const formatters = new Map();
+  function localTime(market, stamp) {
+    if (!Number.isFinite(stamp) || stamp<=0 || stamp>=1e11) return null;
+    if (!formatters.has(market)) formatters.set(market, new Intl.DateTimeFormat("en-CA", {
+      timeZone:market.zone, year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23",
+    }));
+    const parts = {};
+    for (const part of formatters.get(market).formatToParts(stamp*1000)) parts[part.type]=part.value;
+    return {date:parts.year+"-"+parts.month+"-"+parts.day, clock:parts.hour+":"+parts.minute,
+      at:(Number(parts.hour)*60+Number(parts.minute))*60+stamp%60};
+  }
+  function phaseAt(market, at) {
+    if (at<570*60) return "pre";
+    if (at>=market.close*60) return "after";
+    if (market.lunch && at>=market.lunch*60 && at<780*60) return "break";
+    return "open";
+  }
+  // Match aggregateRowsForInterval: weeks start on Monday in the exchange's calendar.
+  function period(date, interval) {
+    switch (interval) {
+      case "week": return Math.floor((Date.parse(date)/86400000+3)/7);
+      case "month": return date.slice(0,7);
+      case "quarter": return date.slice(0,4)+"-Q"+Math.ceil(Number(date.slice(5,7))/3);
+      case "year": return date.slice(0,4);
+      default: return date;
+    }
+  }
+  function firstMatch(array, condition) {
+    let lo=0, hi=array.length;
+    while (lo<hi) {
+      const mid=(lo+hi)>>>1;
+      if (condition(array[mid])) hi=mid;
+      else lo=mid+1;
+    }
+    return lo;
+  }
+  // Session days come from actual candles, not a list of weekdays. Keep the
+  // original row index even when the source also returned extended sessions.
+  function sessions(market, rows, interval, minutes, dailyRows) {
+    const days=[], buckets=new Map();
+    const aggregated = interval!=="minute" && interval!=="day";
+    const underlying = aggregated && dailyRows?.length;
+    if (underlying) rows.forEach((row,index)=>{
+      const local=localTime(market,Number(row?.time));
+      if (local) buckets.set(period(local.date,interval),index);
+    });
+    (underlying ? dailyRows : rows).forEach((row,i)=>{
+      const local=localTime(market,Number(row?.time));
+      if (!local) return;
+      const {date,at}=local;
+      if (interval!=="minute") {
+        const index=underlying ? buckets.get(period(date,interval)) : i;
+        if (index!=null) days.push({date,index});
+        return;
+      }
+      if (at<570*60 || at>market.close*60 || (market.lunch && at>market.lunch*60 && at<780*60)
+          || ["pre_market","after_hours","overnight","outside_regular"].includes(row.session)) return;
+      const start=market.lunch && at>=780*60 ? 780*60 : 570*60;
+      const duration=Number(row.time)-Number(row.open_time ?? Number(row.time)-minutes*60);
+      if (!Number.isFinite(duration) || duration<0 || (duration===0 && at!==start)) return;
+      const from=Math.max(start,at-Math.min(duration,minutes*60));
+      if (days.at(-1)?.date!==date) days.push({date,bars:[]});
+      days.at(-1).bars.push({from,to:at,index:i});
+    });
+    return days;
+  }
+  function map({symbol,rows=[],interval="day",minutes=1,articles=[],dailyRows,historical=false}) {
+    const suffix=String(symbol).split(".").at(-1);
+    const market=markets[["XSHG","XSHE","SH","SZ"].includes(suffix)?"CN":suffix];
+    const minute=interval==="minute";
+    const coarse=!minute && interval!=="day" && !dailyRows?.length;
+    const days=market ? sessions(market,rows,interval,minutes,dailyRows) : [];
+    // A 1D chart starts at today's open. A previously loaded daily series can
+    // establish the previous trading day, even across a holiday or weekend.
+    let prior;
+    if (days.length && dailyRows?.length && (minute || interval==="day")) {
+      const first=firstMatch(dailyRows,row=>localTime(market,Number(row.time))?.date>=days[0].date);
+      if (first>0 && first<dailyRows.length && localTime(market,Number(dailyRows[first].time))?.date===days[0].date)
+        prior=localTime(market,Number(dailyRows[first-1].time))?.date;
+    }
+    const endPhase=historical?"outside":"pending";
+    return articles.map(article=>{
+      const local=market && localTime(market,Number(article?.time));
+      const result={article,index:-1,phase:"outside",date:local?.date||"",clock:local?.clock||"",target:""};
+      if (!local || !days.length) return result;
+      const {date,at}=local;
+      let pos=firstMatch(days,day=>day.date>=date);
+      const day=days[pos];
+      if (!day) return {...result,phase:endPhase};
+      // Aggregate candles normally have the full underlying daily series.
+      // With only period-end data we can locate a period, not infer holidays.
+      const samePeriod=coarse && period(date,interval)===period(day.date,interval);
+      const afterPrior=date===prior && phaseAt(market,at)==="after";
+      if (!pos && date<day.date && !samePeriod && !afterPrior && !(prior && date>prior)) return result;
+      const weekday=samePeriod ? new Date(date).getUTCDay() : 0;
+      const known=date===day.date || afterPrior || (weekday>0 && weekday<6);
+      const phase=known ? phaseAt(market,at) : "closed";
+      if (date===day.date && phase==="after") pos++;
+      const target=days[pos];
+      if (!target) return {...result,phase:endPhase};
+      if (!minute) return {...result,index:target.index,phase,target:target.date};
+
+      // Minute timestamps are closes. An item at 10:05 belongs to the
+      // 10:05–10:10 bar, not to a bar that has already finished trading.
+      const instant=phase==="open"?at:phase==="break"?780*60:570*60;
+      const bars=target.bars;
+      const bar=bars[firstMatch(bars,b=>b.to>instant || (b.from===b.to && b.to===instant))];
+      if (!bar && pos===days.length-1) return {...result,phase:endPhase};
+      if (!bar || bar.from>instant) return {...result,phase:"gap"};
+      return {...result,index:bar.index,phase,target:target.date};
+    });
+  }
+  return {map};
+})();
+</script>
