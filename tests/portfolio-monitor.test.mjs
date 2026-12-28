@@ -4,7 +4,13 @@ import { readFileSync } from 'node:fs'
 import { setImmediate } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
 
-const page=readFileSync(new URL('../portfolio/monitor.html',import.meta.url),'utf8')
+const read=file=>readFileSync(new URL('../portfolio/'+file,import.meta.url),'utf8')
+const page=read('research_center.html')
+  .replace('<!-- monitor -->',()=>read('monitor.html'))
+  .replace('<!-- research-watch -->',()=>read('research_watch.html'))
+  .replace('<!-- research-schedule -->',()=>read('research_schedule.html'))
+  .replace('<!-- paper-trading -->',()=>read('paper_trading.html'))
+  .replace('<!-- message-center -->',()=>read('message_center.html'))
 const now=Date.UTC(2026,1,2,2,30)/1000
 const settings={enabled:false,rise:5,fall:5,move:2,cooldown:30}
 const allMarkets={CN:true,HK:true,US:true}
@@ -17,7 +23,7 @@ const initial={now,revision:1,settings,markets:[market],priority:[{...item,kind:
   activeCount:1,totalCount:2,error:''}
 
 function app(t){
-  const dom=new JSDOM('<button id="monitorToggle"></button><button id="analysisToggle"></button><button id="eventsToggle"></button>'+page,
+  const dom=new JSDOM('<button id="researchToggle"></button><button id="analysisToggle"></button><button id="eventsToggle"></button>'+page,
     {pretendToBeVisual:true,runScripts:'outside-only'})
   const w=dom.window
   t.after(()=>w.close())
@@ -35,14 +41,15 @@ function app(t){
     $:find,el:(tag,text)=>Object.assign(w.document.createElement(tag),{textContent:text}),
     pauseBook:()=>actions.push('pause'),loadBook:()=>actions.push('resume'),
     portfolioEventCenter:{close:()=>actions.push('events')},portfolioAnalysis:{close:()=>actions.push('analysis')},
-    openMonitorChart:row=>actions.push(row.id),
-    api:(path,body,signal)=>new Promise((resolve,reject)=>requests.push({
+    openMonitorChart:row=>actions.push(row.id),dialog:{open:false},list:{matches:()=>false},
+    api:(path,body,signal)=>path==='research'?new Promise(()=>{}):new Promise((resolve,reject)=>requests.push({
       path,body:JSON.parse(body),signal,reply:(changes={})=>resolve({...initial,...changes}),reject,
     })),
   })
-  w.eval(find('script').textContent)
+  w.eval([...w.document.scripts].map(script=>script.textContent).join('\n'))
   assert.equal(requests.length,0)
-  find('#monitorToggle').click()
+  find('#researchToggle').click()
+  find('#researchMonitorTab').click()
   return {find,w,actions,requests,tick,jobs}
 }
 
@@ -162,7 +169,7 @@ test('market switches preserve legacy defaults, unsaved choices and closed marke
   assert.deepEqual(requests[3].body,{op:'settings',revision:2,settings:allOff})
   requests[3].reply({revision:3,settings:allOff})
   await setImmediate()
-  assert.match(find('#monitorState').textContent,/全部市场已关闭/)
+  assert.match(find('#researchState').textContent,/全部市场已关闭/)
   find('#monitorEnabled').click()
   find('#monitorEnabled').click()
   assert.equal(find('#monitorSave').disabled,true)
@@ -226,7 +233,8 @@ test('a simulated test never enables scans and its status survives closing and r
   assert.equal(find('#monitor').hidden,true)
   assert.equal(actions.at(-1),'resume')
   assert.equal(jobs.size,0)
-  find('#monitorToggle').click()
+  find('#researchToggle').click()
+  find('#researchMonitorTab').click()
   requests[3].reply({test:{...item,id:10,stamp:now+30},signals:[],totalCount:0,activeCount:0})
   await setImmediate()
   requests[2].reply()
@@ -234,12 +242,12 @@ test('a simulated test never enables scans and its status survives closing and r
   assert.match(find('#monitorTestState').textContent,/已生成/)
   assert.equal(find('#monitorSignals').hidden,true)
   assert.equal(find('#monitorEnabled').checked,false)
-  find('#monitorRefresh').click()
+  find('#researchRefresh').click()
   requests[4].reply({test:{missed:true}})
   await setImmediate()
   assert.match(find('#monitorTestState').textContent,/已超时/)
   assert.equal(find('#monitorTest').disabled,false)
-  find('#monitorClose').click()
+  find('#researchClose').click()
   assert.equal(jobs.size,0)
 })
 
@@ -247,12 +255,12 @@ test('failed loads show local feedback without provider or storage details',asyn
   const {find,requests}=app(t)
   requests[0].reject(new Error('internal'))
   await setImmediate()
-  assert.match(find('#monitorError').textContent,/刷新重试/)
-  assert.doesNotMatch(find('#monitorError').textContent,/internal/)
-  find('#monitorRefresh').click()
+  assert.match(find('#researchError').textContent,/刷新重试/)
+  assert.doesNotMatch(find('#researchError').textContent,/internal/)
+  find('#researchRefresh').click()
   requests[1].reply({error:'目录暂不可用'})
   await setImmediate()
-  assert.equal(find('#monitorError').textContent,'目录暂不可用')
+  assert.equal(find('#researchError').textContent,'目录暂不可用')
   assert.equal(find('#monitorContent').hidden,false)
 })
 
@@ -261,7 +269,7 @@ test('the local panel keeps chart, events and monitor mutually exclusive and ope
   const html=read('panel.html')
     .replace('<!-- portfolio-analysis -->',()=>read('analysis.html'))
     .replace('<!-- event-center -->',()=>read('event_center.html'))
-    .replace('<!-- monitor -->',()=>page)
+    .replace('<!-- research-center -->',()=>page)
   const dom=new JSDOM(html,{url:'https://example.invalid/'+'a'.repeat(32)+'/',pretendToBeVisual:true,runScripts:'outside-only'})
   const w=dom.window
   t.after(()=>w.close())
@@ -278,7 +286,8 @@ test('the local panel keeps chart, events and monitor mutually exclusive and ope
   w.eval([...w.document.scripts].map(script=>script.textContent).join('\n'))
   await setImmediate()
   find('#eventsToggle').click()
-  find('#monitorToggle').click()
+  find('#researchToggle').click()
+  find('#researchMonitorTab').click()
   await setImmediate()
   assert.equal(find('#monitor').hidden,false)
   assert.equal(find('#eventCenter').hidden,true)
@@ -292,7 +301,8 @@ test('the local panel keeps chart, events and monitor mutually exclusive and ope
   const frame=find('iframe').contentWindow, messages=[]
   frame.postMessage=message=>messages.push(message)
   w.dispatchEvent(new w.MessageEvent('message',{source:frame,data:{method:'ui/notifications/initialized'}}))
-  find('#monitorToggle').click()
+  find('#researchToggle').click()
+  find('#researchMonitorTab').click()
   await setImmediate()
   find('#monitorSignals td:first-child button').click()
   assert.equal(requests.length,1)

@@ -176,7 +176,7 @@ def snapshot(ts=None):
             if key in stats:
                 stats[key] = n
         stats.update(active=_count(db), newsCalls=news.stats(db, ts),
-                     normalRemaining=store.budget(db, parent, ts)["normalRemaining"])
+                     normalRemaining=store.budget(db, parent, ts)["focusRemaining"])
         items = []
         for row in db.execute("""SELECT w.*,j.status AS jobStatus,j.message AS jobMessage
                                  FROM watches w LEFT JOIN jobs j ON w.lastJob=j.id
@@ -312,8 +312,8 @@ def _plan(db, plan, main, source, ts, state, guard, limits):
             (status='running' OR started>?)""", (code, ts-s["cooldown"]*60)).fetchone()
         if recent:
             message += "，近期已研究或正在研究"
-        elif not store.budget(db, store.config(db)["settings"], ts)["normalRemaining"]:
-            message += "，普通额度不足"
+        elif not store.budget(db, store.config(db)["settings"], ts)["focusRemaining"]:
+            message += "，重点研究额度不足"
         elif queue(db, w, ts, "immediate", f"peer:{identity}", "关联股初研 · " + plan["reason"]):
             message += "，已提交关联股初研"
     _log(db, code, "added", ts, message, source)

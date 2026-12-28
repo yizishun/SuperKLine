@@ -126,9 +126,9 @@ iframe.chain-expanded{position:fixed;inset:0;z-index:10;width:100vw;height:100dv
 #status,#drop{position:absolute;inset:0;background:white;display:grid;align-content:center;justify-items:center;text-align:center;gap:16px;padding:24px;color:var(--text-soft)}
 #drop{position:fixed;z-index:3;background:#fff9f2f5;font-size:15px;outline:dashed 1px var(--accent);outline-offset:-10px}
 
-:is(#analysisToggle,#eventsToggle,#monitorToggle,#researchToggle) { display:flex; align-items:center; gap:5px }
-:is(#analysisToggle,#eventsToggle,#monitorToggle,#researchToggle) b{font-weight:inherit}
-:is(#analysisToggle,#eventsToggle,#monitorToggle,#researchToggle)[aria-expanded=true] { color:#c65200; background:#fff8f2; border-color:#ffbc90 }
+:is(#analysisToggle,#eventsToggle,#researchToggle) { display:flex; align-items:center; gap:5px }
+:is(#analysisToggle,#eventsToggle,#researchToggle) b{font-weight:inherit}
+:is(#analysisToggle,#eventsToggle,#researchToggle)[aria-expanded=true] { color:#c65200; background:#fff8f2; border-color:#ffbc90 }
 #eventsToggle { position:relative }
 #eventsBadge { position:absolute; right:-3px; top:-3px; width:8px; height:8px; border-radius:50%; background:#e54a38; box-shadow:0 0 0 1px #fff }
 #messagesToggle{display:grid;place-items:center;position:relative;padding-inline:7px}
@@ -141,15 +141,15 @@ body.analyzing #import {margin-left:auto}
 @media(max-width:1060px){.date{display:none}#source,#futuSource{margin-left:auto}}
 @media(max-width:560px){#futuSource span{display:none}}
 @media(max-width:1020px){.detail{display:none}}
-@media(max-width:950px){#analysisToggle svg,#eventsToggle svg,#monitorToggle svg,#researchToggle svg,#bookToggle svg,#import span{display:none}}
+@media(max-width:950px){#analysisToggle svg,#eventsToggle svg,#researchToggle svg,#bookToggle svg,#import span{display:none}}
 @media(max-width:830px){.bar{padding-inline:4px;gap:3px}#broker{max-width:87px}#source{max-width:91px} .btn,select{padding-inline:5px}#import{margin-left:0}}
 @media(max-width:735px){#analysisToggle span,#eventsToggle span,#researchToggle span{display:none}}
 @media(max-width:530px){#broker{max-width:64px}#source{max-width:66px}#trigger{max-width:75px;overflow:hidden;text-overflow:ellipsis}}
 @media(max-width:464px){.bar{gap:2px}.bar :is(.btn,select){padding-inline:3px}#broker,#source{max-width:52px}#trigger{max-width:52px}}
 @media(max-width:420px){.bar{overflow-x:auto;scrollbar-width:none}#broker,#source{min-width:44px}#trigger{min-width:45px}.bar .btn{flex-shrink:0}}
 @media(max-width:390px){
-  .bar :is(#analysisToggle,#eventsToggle,#monitorToggle,#researchToggle) svg{display:block}
-  .bar :is(#analysisToggle,#eventsToggle,#monitorToggle,#researchToggle) b{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .bar :is(#analysisToggle,#eventsToggle,#researchToggle) svg{display:block}
+  .bar :is(#analysisToggle,#eventsToggle,#researchToggle) b{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
   #trigger{gap:2px;max-width:57px}
 }
 @media(max-width:350px){
@@ -165,7 +165,6 @@ body.analyzing #import {margin-left:auto}
   <button id="trigger" class="btn" popovertarget="positions" aria-expanded="false">持仓</button>
   <button id="analysisToggle" class="btn" aria-controls="analysis" aria-expanded="false" title="组合分析"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3a9 9 0 1 0 11 11H10zM14 2v8h8a9 9 0 0 0-8-8Z"/></svg><b>组合<span>分析</span></b></button>
   <button id="eventsToggle" class="btn" aria-controls="eventCenter" aria-expanded="false" title="事件中心"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7v10M11 5h10M11 12h7M11 19h10"/><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/></svg><b>事件<span>中心</span></b><i id="eventsBadge" hidden aria-hidden="true"></i></button>
-  <button id="monitorToggle" class="btn" aria-controls="monitor" aria-expanded="false" title="后台盯盘"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg><b>盯盘</b></button>
   <button id="researchToggle" class="btn" aria-controls="researchCenter" aria-expanded="false" title="研究中心"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 3H4v18h13v-4M7 7h3M7 12h3M7 17h6M19 12l3 3"/><circle cx="16" cy="9" r="4"/></svg><b>研究<span>中心</span></b></button>
   <button id="messagesToggle" class="btn" aria-controls="messageCenter" aria-label="消息中心" title="消息中心"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 1 1 14 0c0 4 1 5 2 7H3c1-2 2-3 2-7M10 20a2.3 2.3 0 0 0 4 0"/></svg><b id="messagesBadge" hidden aria-hidden="true"></b></button>
   <div class="detail" hidden><span>持有<b id="qty"></b></span><span>成本<b id="cost"></b></span></div>
@@ -506,7 +505,7 @@ function openPortfolioEvent(row,chart=false){
   }else select(row.symbol,params);
 }
 function openMonitorChart(row){
-  window.portfolioMonitor.close();
+  window.portfolioResearch.close();
   if(frame && box.hidden){
     frame.contentWindow.postMessage({method:'portfolio/open-candidate',params:{symbol:row.symbol,name:row.name}},'*');
   }else select(row.symbol,null,row.id);
@@ -519,7 +518,6 @@ function openResearchChart(row){
 }
 async function select(symbol,event=null,signal=null,research=null){
   window.portfolioResearch?.close();
-  window.portfolioMonitor?.close();
   window.portfolioEventCenter?.close();
   pendingEvent=event;
   newsLinks.clear();
@@ -748,7 +746,6 @@ if(root){
 </script>
 <!-- portfolio-analysis -->
 <!-- event-center -->
-<!-- monitor -->
 <!-- research-center -->
 <script>
 window.portfolioMessageBadge=(()=>{

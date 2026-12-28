@@ -375,13 +375,14 @@ class ResearchWorker(unittest.TestCase):
 
     def test_exploration_cap_leaves_capacity_for_tracked_stocks(self):
         self.configure(limit=5,reserve=1)
-        first = self.queue(lead("a", focus=False), "P2")
-        second = self.queue(lead("b", HK, focus=False), "P2")
+        self.ts += 3*3600
+        first = self.queue(lead("a", focus=False, when=self.ts), "P2")
+        second = self.queue(lead("b", HK, focus=False, when=self.ts), "P2")
         worker.screen()
         self.dispatch()
         self.dispatch()
         self.assertEqual([self.job(i)["status"] for i in (first, second)], ["done","done"])
-        blocked = self.queue(lead("c", US, focus=False), "P2")
+        blocked = self.queue(lead("c", US, focus=False, when=self.ts), "P2")
         self.ts += worker.SCREEN_INTERVAL
         worker.screen()
         self.screen.assert_called_once()
@@ -389,6 +390,105 @@ class ResearchWorker(unittest.TestCase):
         self.run_manual()
         self.assertTrue(self.dispatch())
         self.assertEqual(self.stats()["normalRemaining"], 1)
+
+    def test_legacy_budget_default_and_compatible_update(self):
+        old = dict(enabled=True, limit=50, reserve=6, screen=True, screenLimit=20)
+        with store.transaction(True) as db:
+            db.execute("UPDATE control SET settings=?", (json.dumps(old),))
+        data = store.snapshot(self.ts)
+        self.assertEqual(data["settings"], dict(old, focusLimit=44, exploreLimit=22))
+        self.assertEqual(data["stats"]["exploreRemaining"], 12)
+        self.configure(exploreLimit=31, focusLimit=14)
+        with store.transaction(True) as db:
+            store.change(db, dict(op="settings", revision=1, settings=dict(old, screenLimit=16)), self.ts)
+        self.assertEqual(store.snapshot(self.ts)["settings"],
+                         dict(old, screenLimit=16, focusLimit=14, exploreLimit=31))
+        for key in ("focusLimit", "exploreLimit"):
+            for value in (-1, 45, False, 1.2, "1"):
+                with self.assertRaises(ValueError):
+                    self.configure(**{key:value})
+
+    def test_split_carryover_rounding_and_midnight(self):
+        release = store.day_start(NOW) + 13*3600
+        for limit in range(201):
+            am = store.split(limit, 0, release-1)
+            self.assertEqual(sum(am[k] for k in ("morning","afternoon","flexible")), limit)
+            self.assertEqual(am["unlocked"], am["morning"] + am["flexible"])
+            self.assertEqual(am["available"] > 0, limit > 0)
+            self.assertEqual(am["afternoon"] > 0, limit >= 2)
+            self.assertEqual(store.split(limit, 1, release)["available"], max(0, limit-1))
+        self.assertEqual(store.split(22, 12, release-1), dict(limit=22, used=12, morning=10,
+            afternoon=10, flexible=2, unlocked=12, available=0, remaining=10, releaseAt=release))
+        self.assertEqual(store.split(22, 3, release)["available"], 19)
+        self.assertEqual(store.split(22, 0, release+11*3600)["available"], 12)
+
+    def test_exploration_morning_cap_holds_viable_candidates_without_blocking_priority(self):
+        self.configure(limit=6, reserve=1, exploreLimit=2)
+        self.ts += 2*3600 + 45*60
+        a = self.queue(lead("a", focus=False, when=self.ts), "P2")
+        worker.screen()
+        self.assertTrue(self.dispatch())
+        self.assertEqual(self.job(a)["status"], "done")
+        self.ts += 300
+        b = self.queue(lead("b", HK, focus=False, when=self.ts), "P2")
+        c = self.queue(lead("c", US, focus=False, when=self.ts), "P2")
+        with store.transaction(True) as db:
+            db.execute("UPDATE jobs SET status='queued' WHERE id=?", (b,))
+            db.execute("UPDATE jobs SET expires=? WHERE id=?", (self.ts+30,c))
+        worker.screen()
+        self.screen.assert_called_once()
+        self.assertEqual(self.job(c)["message"],store.EXPLORE_MORNING)
+        self.assertEqual(self.stats()["exploreReason"],store.EXPLORE_MORNING)
+        self.assertFalse(self.dispatch())
+        self.assertEqual(self.job(b)["status"],"queued")
+        self.run_manual(CN)
+        self.assertTrue(self.dispatch())
+        self.assertEqual(self.stats()["focusCalls"],1)
+        self.assertTrue(self.dispatch(10*60))
+        self.assertEqual(self.job(b)["status"], "done")
+        self.assertEqual(self.stats()["exploreReason"],store.EXPLORE_LIMIT)
+
+    def test_screening_waits_for_afternoon_and_does_not_charge_for_filled_queue(self):
+        self.configure(screenLimit=2, exploreLimit=10)
+        self.ts += 2*3600 + 45*60
+        self.queue(lead("a", focus=False, when=self.ts), "P2")
+        worker.screen()
+        self.ts += 300
+        b = self.queue(lead("b", HK, focus=False, when=self.ts), "P2")
+        worker.screen()
+        self.assertEqual(self.stats()["screen"]["reason"],store.SCREEN_MORNING)
+        self.assertEqual(self.job(b)["status"], "screening")
+        self.ts += 600
+        self.configure(exploreLimit=1)
+        worker.screen()
+        self.screen.assert_called_once()
+        self.configure(exploreLimit=10)
+        worker.screen()
+        self.assertEqual(self.stats()["screenCalls"], 2)
+        self.assertEqual(self.stats()["screen"]["reason"],store.SCREEN_LIMIT)
+        self.assertEqual(self.job(b)["status"], "queued")
+
+    def test_focus_and_explore_limits_independent_with_shared_reserve(self):
+        self.configure(limit=6, reserve=1, focusLimit=1, exploreLimit=5)
+        self.run_manual()
+        self.dispatch()
+        with self.assertRaisesRegex(ValueError, store.FOCUS_LIMIT):
+            self.run_manual(HK)
+        blocked = self.queue(lead("p1", HK))
+        self.queue(lead("p2", US, focus=False), "P2")
+        worker.screen()
+        self.assertTrue(self.dispatch(20))
+        self.assertEqual(self.job(blocked)["message"],store.FOCUS_LIMIT)
+        self.assertEqual(self.stats()["explore"]["used"], 1)
+        self.configure(exploreLimit=0)
+        self.queue(lead("other",HK,focus=False), "P2")
+        self.ts += 300
+        worker.screen()
+        self.screen.assert_called_once()
+        self.queue(lead("urgent",CN,change=-7),"P0")
+        self.assertTrue(self.dispatch())
+        self.assertEqual(self.stats()["urgentCalls"], 1)
+        self.assertEqual(self.stats()["calls"], 3)
 
     def test_screening_discard_after_disable_or_promote_during_request(self):
         self.configure()
@@ -588,3 +688,218 @@ class ResearchWorker(unittest.TestCase):
         worker.ingest()
         self.assertEqual(store.snapshot(self.ts)["items"], [])
         self.codex.assert_not_called()
+
+    def test_urgent_runs_alongside_ordinary_with_one_worker_per_lane(self):
+        self.configure()
+        normal = self.run_manual(CN)
+        started, release = threading.Event(), threading.Event()
+        def study(task, *, on_started, stop):
+            on_started()
+            if task["symbol"] == CN:
+                started.set()
+                self.assertTrue(release.wait(5))
+            else:
+                counts = self.stats()
+                self.assertEqual((counts["running"], counts["runningUrgent"]), (2, 1))
+                self.assertEqual((counts["calls"], counts["urgentCalls"]), (2, 1))
+                self.assertFalse(worker.dispatch(self.stop, "urgent"))
+            return REPORT.copy()
+        self.codex.side_effect = study
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(worker.dispatch, self.stop, "normal")
+            try:
+                self.assertTrue(started.wait(5))
+                self.run_manual(US)
+                urgent = self.queue(lead("risk", HK, change=-7), "P0")
+                same = self.queue(lead("escalation", CN, change=-8), "P0")
+                self.assertFalse(worker.dispatch(self.stop, "normal"))
+                self.assertTrue(worker.dispatch(self.stop, "urgent"))
+                self.assertEqual(self.job(urgent)["status"], "done")
+                self.assertEqual(self.job(normal)["status"], "running")
+                self.assertEqual(self.job(same)["status"], "queued")
+                self.assertFalse(worker.dispatch(self.stop, "urgent"))
+            finally:
+                release.set()
+            self.assertTrue(job.result(5))
+        self.assertTrue(worker.dispatch(self.stop, "urgent"))
+        self.assertEqual(self.job(same)["status"], "done")
+        self.assertEqual(self.stats()["calls"], 3)
+        self.assertEqual(self.stats()["queued"], 1)
+
+    def test_final_slot_reserved_during_launch_and_released_if_launch_fails(self):
+        self.configure(limit=1, reserve=0)
+        self.run_manual(CN)
+        claim, release = threading.Event(), threading.Event()
+        def delayed(task, *, on_started, stop):
+            claim.set()
+            release.wait(5)
+            raise worker.codex.ResearchError("invalid")
+        self.codex.side_effect = delayed
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(worker.dispatch, self.stop, "normal")
+            try:
+                self.assertTrue(claim.wait(5))
+                urgent = self.queue(lead("risk", HK, change=-7), "P0")
+                self.assertFalse(worker.dispatch(self.stop, "urgent"))
+                self.assertEqual(self.job(urgent)["status"], "queued")
+                self.assertEqual(self.stats()["calls"], 0)
+            finally:
+                release.set()
+            self.assertTrue(job.result(5))
+        self.codex.side_effect = self.report
+        self.assertTrue(worker.dispatch(self.stop, "urgent"))
+        self.assertEqual(self.job(urgent)["status"], "done")
+        self.assertEqual(self.stats()["calls"], 1)
+
+    def test_one_remaining_call_goes_to_ready_emergency(self):
+        self.configure(limit=1, reserve=0)
+        m = self.run_manual(CN)
+        urgent = self.queue(lead("risk", HK, change=-7), "P0")
+        self.assertFalse(worker.dispatch(self.stop, "normal"))
+        self.assertTrue(worker.dispatch(self.stop, "urgent"))
+        self.assertFalse(worker.dispatch(self.stop, "normal"))
+        self.assertEqual(self.job(urgent)["status"], "done")
+        self.assertEqual(self.job(m)["message"], store.EXHAUSTED)
+        self.assertEqual(self.stats()["calls"], 1)
+
+    def test_timeout_is_terminal_only_for_that_job_and_never_replayed(self):
+        self.configure()
+        failed = self.queue(lead("a"))
+        self.ts += 16
+        def timeout(task, *, on_started, stop):
+            on_started()
+            raise worker.codex.ResearchError("timeout")
+        self.codex.side_effect = timeout
+        self.assertTrue(worker.dispatch(self.stop, "normal"))
+        self.assertEqual(self.job(failed)["status"], "failed")
+        self.assertEqual(self.stats()["pauses"], [])
+        self.queue(lead("screen", US, focus=False), "P2")
+        self.queue(lead("risk", HK, change=-7), "P0")
+        self.assertEqual((self.stats()["screening"], self.stats()["queued"], self.stats()["queuedUrgent"]), (1, 1, 1))
+        worker.screen()
+        self.assertEqual((self.stats()["screening"], self.stats()["queued"]), (0, 2))
+        self.codex.side_effect = self.report
+        self.assertTrue(worker.dispatch(self.stop, "urgent"))
+        self.assertTrue(worker.dispatch(self.stop, "normal"))
+        self.assertFalse(worker.dispatch(self.stop))
+        self.assertEqual(self.stats()["calls"], 3)
+        self.assertEqual(self.stats()["failed"], 1)
+        self.assertEqual([c.args[0]["symbol"] for c in self.codex.call_args_list], [CN, HK, US])
+
+    def test_service_pause_survives_concurrent_success_but_does_not_freeze_deepseek(self):
+        self.configure()
+        self.run_manual(CN)
+        self.queue(lead("risk", HK, change=-7), "P0")
+        def overlap(task, *, on_started, stop):
+            on_started()
+            if task["symbol"] == CN:
+                self.ts += 1
+                self.assertTrue(worker.dispatch(self.stop, "urgent"))
+                return REPORT.copy()
+            raise worker.codex.ResearchError("auth")
+        self.codex.side_effect = overlap
+        self.assertTrue(worker.dispatch(self.stop, "normal"))
+        pause, = self.stats()["pauses"]
+        self.assertEqual((pause["lane"], pause["resumeAt"]), ("all", self.ts+1800))
+        self.queue(lead("bulk", US, focus=False, expires=self.ts+2000), "P2")
+        worker.screen()
+        self.assertEqual(self.stats()["screenSelected"], 1)
+        self.assertFalse(worker.dispatch(self.stop, "normal"))
+        self.ts += 1800
+        self.codex.side_effect = self.report
+        self.assertEqual(self.stats()["pauses"], [])
+        self.assertTrue(worker.dispatch(self.stop, "normal"))
+
+    def test_downgraded_emergency_uses_normal_lane_after_fresh_validation(self):
+        self.configure()
+        identity = self.queue(lead("risk", change=-7), "P0")
+        self.queue(lead("news", kind="news"))
+        self.refresh.side_effect = lambda item, ts: item["kind"]=="news"
+        self.assertTrue(worker.dispatch(self.stop, "urgent"))
+        self.assertEqual(self.job(identity)["status"], "queued")
+        self.assertEqual(self.job(identity)["priority"], "P1")
+        self.codex.assert_not_called()
+        self.assertTrue(worker.dispatch(self.stop, "normal"))
+        self.assertEqual((self.stats()["normalCalls"], self.stats()["urgentCalls"]), (1,0))
+
+    def test_stop_signal_cannot_be_cleared_by_new_generation(self):
+        self.configure()
+        self.run_manual(CN)
+        def overlap(task, *, on_started, stop):
+            on_started()
+            if task["symbol"] == CN:
+                self.configure(enabled=False)
+                worker.wake(cancel=True)
+                self.configure()
+                self.queue(lead("risk", HK, change=-7), "P0")
+                self.assertTrue(worker.dispatch(self.stop, "urgent"))
+                self.assertTrue(stop.is_set())
+                raise worker.codex.ResearchError("stopped")
+            self.assertFalse(stop.is_set())
+            return REPORT.copy()
+        self.codex.side_effect = overlap
+        self.assertTrue(worker.dispatch(self.stop, "normal"))
+        self.assertEqual((self.stats()["success"], self.stats()["failed"]), (1,1))
+        self.assertFalse(self.stats()["pauses"])
+
+    def test_background_pollers_wake_urgent_during_running_ordinary_study(self):
+        self.configure()
+        self.run_manual(US)
+        normal, urgent, finish = threading.Event(), threading.Event(), threading.Event()
+        def study(task, *, on_started, stop):
+            on_started()
+            (urgent if task["symbol"]==CN else normal).set()
+            finish.wait(5)
+            return REPORT.copy()
+        self.codex.side_effect = study
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            workers = [pool.submit(worker._poll, name, self.stop) for name in ("codex","urgent")]
+            try:
+                self.assertTrue(normal.wait(3))
+                self.focus.return_value = [dict(symbol=CN,kind="holding")]
+                self.signals.return_value = [lead("urgent-on-holding", change=-6)]
+                worker.ingest()
+                self.assertTrue(urgent.wait(3))
+                stats = self.stats()
+                self.assertEqual((stats["running"], stats["runningUrgent"], stats["screening"]), (2,1,0))
+                self.screen.assert_not_called()
+            finally:
+                self.stop.set()
+                finish.set()
+                worker.wake()
+                for w in workers:
+                    w.result(timeout=5)
+        self.assertEqual(self.stats()["success"], 2)
+        self.assertFalse(worker.health())
+
+    def test_old_timeout_migrates_without_replaying_job_or_resetting_settings(self):
+        self.configure(limit=47)
+        old = self.run_manual(CN)
+        with store.transaction(True) as db:
+            db.execute("UPDATE jobs SET status='failed',started=?,finished=?,message=? WHERE id=?",
+                       (self.ts-240,self.ts,worker.codex.ResearchError("timeout").message,old))
+            db.execute("UPDATE control SET backoff=?", (self.ts+300,))
+            db.execute("DROP TABLE dispatch_pauses")
+            db.execute("PRAGMA user_version=5")
+        snapshot = store.snapshot(self.ts)
+        self.assertEqual(snapshot["settings"]["limit"], 47)
+        self.assertEqual(snapshot["stats"]["pauses"], [])
+        self.assertEqual(self.job(old)["status"], "failed")
+        self.queue(lead("direct",HK, change=-8),"P0")
+        self.assertTrue(worker.dispatch(self.stop,"urgent"))
+        self.assertEqual(self.stats()["calls"],2)
+        self.codex.assert_called_once()
+
+    def test_stale_ordinary_preflight_cannot_defer_a_new_emergency(self):
+        self.configure()
+        first = self.queue(lead("rise"))
+        self.ts += 16
+        def escalate(_item, _ts):
+            self.queue(lead("adverse",change=-7,when=self.ts), "P0")
+            raise OSError()
+        self.refresh.side_effect = escalate
+        self.assertFalse(worker.dispatch(self.stop,"normal"))
+        self.refresh.side_effect = None
+        self.assertTrue(worker.dispatch(self.stop,"urgent"))
+        self.assertEqual(self.job(first)["status"],"done")
+        self.assertEqual(self.stats()["urgentCalls"],1)

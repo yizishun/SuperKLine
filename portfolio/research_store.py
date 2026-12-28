@@ -10,11 +10,16 @@ import holdings
 from scan_feeds import market_for
 from tools.fetch import _canonical_market_symbol
 
-DEFAULTS = dict(enabled=False, limit=30, reserve=6, screen=True, screenLimit=20)
+DEFAULTS = dict(enabled=False, limit=30, reserve=6, screen=True, screenLimit=20,
+                focusLimit=None, exploreLimit=None)
 OPEN = ("screening", "queued")
 EXPIRED = "线索已过期"
 BUDGET = "普通研究额度已用完"
 EXHAUSTED = "今日研究额度已用完"
+FOCUS_LIMIT = "重点研究额度已用完"
+EXPLORE_LIMIT = "全市场探索额度已用完"
+EXPLORE_MORNING = "上午探索及机动额度已用完，13:00 开放下午额度"
+SCREEN_MORNING = "上午初筛及机动额度已用完，13:00 开放下午额度"
 SCREEN_LIMIT = "今日筛选额度已用完"
 UNSELECTED = "DeepSeek 未选中"
 SCREEN_OFF = "全市场筛选已关闭"
@@ -45,6 +50,8 @@ CREATE TABLE IF NOT EXISTS screening_jobs (
  batch INTEGER REFERENCES batches(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS paper_queue (
  job INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, payload TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS dispatch_pauses (
+ lane TEXT PRIMARY KEY, until_ts INTEGER NOT NULL, reason TEXT NOT NULL);
 PRAGMA user_version=2;
 """
 FIELDS = ("id,symbol,name,market,priority,kind,status,reason,message,created,started,finished,"
@@ -64,12 +71,19 @@ def transaction(write=False):
     with closing(sqlite3.connect(path, timeout=5)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] < 5:
+        if db.execute("PRAGMA user_version").fetchone()[0] < 6:
             import research_schedule
             import research_watch
             import research_watch_news
             db.executescript("BEGIN IMMEDIATE;" + SCHEMA + research_watch.SCHEMA
-                             + research_watch_news.SCHEMA + research_schedule.SCHEMA + "PRAGMA user_version=5;")
+                             + research_watch_news.SCHEMA + research_schedule.SCHEMA + "PRAGMA user_version=6;")
+            # Preserve a previous service outage, but don't carry a single job's
+            # five-minute timeout penalty into the new independent workers.
+            db.execute("""INSERT OR IGNORE INTO dispatch_pauses
+                SELECT 'all',backoff,'上次 Codex 调用异常' FROM control WHERE backoff>0
+                AND NOT EXISTS (SELECT 1 FROM jobs WHERE status='failed' AND finished=backoff-300
+                                AND message LIKE '研究超过%')""")
+            db.execute("UPDATE control SET backoff=0 WHERE backoff>0")
             db.execute("INSERT OR IGNORE INTO control(id,settings) VALUES(1,?)", (json.dumps(DEFAULTS),))
             db.execute("INSERT OR IGNORE INTO watch_control(id,settings) VALUES(1,?)",
                        (json.dumps(research_watch.DEFAULTS),))
@@ -82,7 +96,7 @@ def transaction(write=False):
 
 def config(db):
     row = dict(db.execute("SELECT * FROM control").fetchone())
-    row["settings"] = json.loads(row["settings"])
+    row["settings"] = {**DEFAULTS, **json.loads(row["settings"])}
     return row
 
 
@@ -97,14 +111,41 @@ def day_start(now):
     return (now + 28800) // 86400 * 86400 - 28800
 
 
+def limits(settings):
+    # Missing caps come from old settings. Resolve without changing the stored
+    # revision, usage or other switches when opening an upgraded panel.
+    regular = settings["limit"] - settings["reserve"]
+    focus, explore = settings.get("focusLimit"), settings.get("exploreLimit")
+    return dict(focusLimit=regular if focus is None else focus,
+                exploreLimit=max(1, regular // 2) if explore is None else explore)
+
+
+def split(limit, used, now):
+    """Protect the afternoon tranche until 13:00 Beijing time, then carry all unused calls."""
+    # Round whole calls, leaving a one-call budget usable immediately.
+    flexible = (limit * 10 + 50) // 100
+    afternoon = (limit * 45 + 50) // 100
+    morning = limit - afternoon - flexible
+    release = day_start(now) + 13 * 3600
+    unlocked = morning + flexible if now < release else limit
+    return dict(limit=limit, used=used, morning=morning, afternoon=afternoon, flexible=flexible,
+                unlocked=unlocked, available=max(0, unlocked-used), remaining=max(0, limit-used),
+                releaseAt=release if now < release and afternoon and used < limit else 0)
+
+
 def budget(db, settings, now):
     start = day_start(now)
-    calls, urgent = db.execute("""SELECT count(*),count(*) FILTER (WHERE priority='P0')
-        FROM jobs WHERE started>=? AND started<?""", (start, start+86400)).fetchone()
+    calls, urgent, explored = db.execute("""SELECT count(*),count(*) FILTER (WHERE priority='P0'),
+        count(*) FILTER (WHERE priority='P2') FROM jobs WHERE started>=? AND started<?""",
+        (start, start+86400)).fetchone()
     remaining = max(0, settings["limit"] - calls)
-    regular = max(0, settings["limit"] - settings["reserve"] - (calls - urgent))
+    regular = min(remaining, max(0, settings["limit"] - settings["reserve"] - (calls - urgent)))
+    caps = limits(settings)
+    focus = calls - urgent - explored
+    exploration = split(caps["exploreLimit"], explored, now)
     return dict(calls=calls, urgentCalls=urgent, normalCalls=calls-urgent, remaining=remaining,
-                normalRemaining=min(remaining, regular))
+                normalRemaining=regular, focusCalls=focus, focusRemaining=min(regular, max(0, caps["focusLimit"]-focus)),
+                explore=exploration, exploreRemaining=min(regular, exploration["available"]))
 
 
 def no_budget(counts, priority):
@@ -112,7 +153,17 @@ def no_budget(counts, priority):
         return EXHAUSTED
     if priority != "P0" and not counts["normalRemaining"]:
         return BUDGET
+    if priority == "P1" and not counts["focusRemaining"]:
+        return FOCUS_LIMIT
+    if priority == "P2" and not counts["exploreRemaining"]:
+        return EXPLORE_MORNING if counts["explore"]["releaseAt"] else EXPLORE_LIMIT
     return ""
+
+
+def screen_budget(settings, used, now):
+    result = split(settings["screenLimit"], used, now)
+    result["reason"] = "" if result["available"] else SCREEN_MORNING if result["releaseAt"] else SCREEN_LIMIT
+    return result
 
 
 def drop(db, now, reason, where, args=()):
@@ -138,12 +189,19 @@ def change(db, body, now):
                     name=code, source="手动研究", title="手动发起研究", stamp=now, detected=now, expires=now+1800)
         return enqueue(db, lead, "P1", now)
     s = body.get("settings")
+    # An already open pre-upgrade client cannot silently reset custom caps.
+    caps = ("focusLimit", "exploreLimit")
+    if isinstance(s, dict) and not s.keys() & set(caps):
+        s = dict(s, **{key: state["settings"][key] for key in caps})
     if (set(body) != {"op","settings","revision"} or body["op"] != "settings"
             or type(body["revision"]) is not int or not isinstance(s, dict) or s.keys() != DEFAULTS.keys()
             or any(type(s[k]) is not bool for k in ("enabled", "screen"))
             or any(type(s[k]) is not int for k in ("limit", "reserve", "screenLimit"))
             or not (1 <= s["limit"] <= 200 and 0 <= s["reserve"] < s["limit"] and 1 <= s["screenLimit"] <= 200)):
         raise ValueError("请检查每日上限和紧急预留次数。")
+    if any(s[k] is not None and (type(s[k]) is not int or not 0 <= s[k] <= s["limit"] - s["reserve"])
+           for k in caps):
+        raise ValueError("重点和探索上限须为非负整数，且各自不能超过扣除紧急预留后的普通额度。")
     if body["revision"] != state["revision"]:
         raise Conflict()
     if state["settings"] == s:
@@ -151,7 +209,8 @@ def change(db, body, now):
     db.execute("UPDATE control SET settings=?,revision=revision+1", (json.dumps(s),))
     if state["settings"]["enabled"] != s["enabled"]:
         # No retroactive dispatch of signals from before opt-in or while paused.
-        db.execute("UPDATE control SET market_since=?,news_since=?,next_screen=0,backoff=0", (now, now))
+        db.execute("UPDATE control SET market_since=?,news_since=?,next_screen=0", (now, now))
+        db.execute("DELETE FROM dispatch_pauses")
     if not s["enabled"]:
         drop(db,now,DISABLED,"1")
     elif not s["screen"]:
@@ -211,8 +270,7 @@ def recover(db, now):
          "status='screening' AND id IN (SELECT job FROM screening_jobs)")
     db.execute("DELETE FROM screening_jobs")
     db.execute("UPDATE batches SET state='failed' WHERE state='running'")
-    db.execute("""UPDATE control SET backoff=0 WHERE 'done'=(SELECT status FROM jobs
-                   WHERE status IN ('done','failed') ORDER BY finished DESC,id DESC LIMIT 1)""")
+    db.execute("DELETE FROM dispatch_pauses WHERE until_ts<=?", (now,))
     drop(db, now, EXPIRED, "expires<=?", (now,))
 
 
@@ -229,12 +287,20 @@ def stats(db, settings, now):
         count(*) FILTER(WHERE conclusion='watch') watch,count(*) FILTER(WHERE conclusion='skip') skip,
         count(*) FILTER(WHERE conclusion='review') review FROM jobs WHERE finished>=?""",
                                (EXPIRED,start)).fetchone()))
-    out.update(dict(db.execute("""SELECT count(*) FILTER(WHERE status IN ('screening','queued')) queued,
+    out.update(dict(db.execute("""SELECT count(*) FILTER(WHERE status='screening') screening,
+        count(*) FILTER(WHERE status='queued') queued,
+        count(*) FILTER(WHERE status='queued' AND priority='P0') queuedUrgent,
+        count(*) FILTER(WHERE status='running' AND priority='P0') runningUrgent,
         count(*) FILTER(WHERE status='running') running FROM jobs WHERE status IN
         ('running','queued','screening')""").fetchone()))
+    out["pauses"] = [dict(r) for r in db.execute("""SELECT lane,until_ts AS resumeAt,reason
+        FROM dispatch_pauses WHERE until_ts>? ORDER BY lane""", (now,))]
     out.update(dict(db.execute("""SELECT count(*) screenCalls,coalesce(sum(selected),0) screenSelected,
         coalesce(sum(rejected),0) screenRejected,count(*) FILTER(WHERE state='failed') screenFailed
-        FROM batches WHERE started>=?""", (start,)).fetchone()))
+        FROM batches WHERE started>=? AND started<?""", (start,start+86400)).fetchone()))
+    out["screen"] = screen_budget(settings, out["screenCalls"], now)
+    out["focusReason"] = no_budget(out, "P1")
+    out["exploreReason"] = no_budget(out, "P2")
     out["dropReasons"] = [dict(row) for row in db.execute("""SELECT message reason,count(*) count
         FROM jobs WHERE status='dropped' AND finished>=? GROUP BY message ORDER BY count(*) DESC""",(start,))]
     return out
@@ -265,10 +331,12 @@ def snapshot(now=None, *, code="", identity=0, selected=0, status="", kind=""):
         where = " WHERE " + " AND ".join(k+"=?" for k in filters) if filters else ""
         args = tuple(filters.values())
         items = [dict(row) for row in db.execute("SELECT "+FIELDS+" FROM jobs"+where+
-            " ORDER BY (status='running') DESC,(status='queued') DESC,id DESC LIMIT 100",args)]
-        status = ("已关闭" if not settings["enabled"] else "调用异常，稍后再试" if state["backoff"] > now
+            """ ORDER BY (status='running') DESC,(status='queued') DESC,
+                (status IN ('running','queued') AND priority='P0') DESC,id DESC LIMIT 100""",args)]
+        status = ("已关闭" if not settings["enabled"] else "自动调用暂停" if any(
+                  p["lane"]=="all" for p in data["pauses"]) else "部分调用暂停" if data["pauses"]
                   else "今日上限已达" if not data["remaining"] else "正在研究" if data["running"] else "已开启")
-        return dict(now=now,revision=state["revision"],settings=settings,stats=data,status=status,error="",
+        return dict(now=now,revision=state["revision"],settings=dict(settings, **limits(settings)),stats=data,status=status,error="",
                     items=items,selectedId=selected)
 
 
@@ -284,6 +352,7 @@ def overview():
         settings = config(db)["settings"]
         totals = stats(db, settings, int(time.time()))
         recent = db.execute("SELECT id,symbol,status,name,kind FROM jobs WHERE status IN ('running','done','queued') "
-                            "ORDER BY (status='running') DESC,id DESC LIMIT 1").fetchone()
+                            "ORDER BY (status='running') DESC,(status='running' AND priority='P0') DESC,id DESC LIMIT 1").fetchone()
         return dict(enabled=settings["enabled"], limit=settings["limit"],recent=dict(recent) if recent else None,
-                    **{k:totals[k] for k in ("calls","queued","running","dropped","failed")})
+                    **{k:totals[k] for k in ("calls","screening","queued","running","queuedUrgent",
+                                             "runningUrgent","pauses","dropped","failed")})

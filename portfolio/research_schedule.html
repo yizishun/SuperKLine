@@ -57,7 +57,7 @@
   <p class="help">主动研究和「研究记录」里的自动研究都需开启。市场沿用「盯盘」中的选择，自动盯盘总开关仅控制行情扫描。</p>
   <p class="help">各市场每个交易日的每个时段最多执行一次。改时间不会重跑。电脑需保持唤醒，面板服务需运行。通常在计划时间后 30 分钟内启动，盘前须在开市前启动，A 股和港股午间须在下午开市前启动。错过后不补跑。</p>
   <p class="help">交易所离线日历覆盖 A 股、港股 2026–2027 年，美股 2026–2028 年。超出范围会暂停并提示更新。半日市跳过午间研究，盘后研究按收市提前的时长同步提前。</p>
-  <p class="help">每次启动使用 1 次 Codex 普通额度，不占紧急预留。今日统计只计主动研究，剩余额度与其他普通研究共用，每日按北京时间归零。</p>
+  <p class="help">每次启动使用 1 次 Codex 重点研究额度，不占紧急预留。今日统计只计主动研究，剩余额度与其他重点研究共用，每日按北京时间归零。</p>
 </details>
 <div class="barline">
   <h2>市场时刻表</h2>
@@ -212,8 +212,8 @@ window.createResearchSchedule=({load,selectDetail,scheduledRecords,stamp,metricG
     $('#scheduleDate').textContent=stamp(data.now).slice(0,10)+' · 北京时间';
     $('#scheduleNext').textContent=!paused&&next?'下次 '+stamp(next.next).slice(5,16)+' · '+names[next.market]+phases[next.phase]:'';
     metricGrid($('#scheduleMetrics'),[['Codex 已调用',n.calls],['已完成',n.success],['失败',n.failed],
-      ['放弃',n.dropped],['排队或研究中',data.items.filter(pending).length],['普通额度剩余',n.normalRemaining]]);
-    $('#scheduleHint').textContent=paused||'仅研究已开启的市场，每次使用 1 次 Codex 普通额度。保存后生效。';
+      ['放弃',n.dropped],['排队或研究中',data.items.filter(pending).length],['重点研究额度剩余',n.normalRemaining]]);
+    $('#scheduleHint').textContent=paused||'仅研究已开启的市场，每次使用 1 次 Codex 重点研究额度。保存后生效。';
     const items=data.items.slice(0,6);
     history.querySelector('tbody').replaceChildren(...items.map(taskRow));
     history.hidden=!items.length;

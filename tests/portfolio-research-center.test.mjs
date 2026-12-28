@@ -5,14 +5,19 @@ import { setImmediate } from 'node:timers/promises'
 import { JSDOM } from 'jsdom'
 
 const read=file=>readFileSync(new URL('../portfolio/'+file,import.meta.url),'utf8')
-const page=read('research_center.html').replace('<!-- research-watch -->',()=>read('research_watch.html'))
+const page=read('research_center.html').replace('<!-- monitor -->',()=>read('monitor.html'))
+  .replace('<!-- research-watch -->',()=>read('research_watch.html'))
   .replace('<!-- research-schedule -->',()=>read('research_schedule.html'))
   .replace('<!-- paper-trading -->',()=>read('paper_trading.html'))
   .replace('<!-- message-center -->',()=>read('message_center.html'))
 const now=Date.UTC(2026,1,1,16,5)/1000
 const code='600000.XSHG'
-const settings={enabled:true,limit:30,reserve:6,screen:true,screenLimit:20}
-const stats={calls:8,urgentCalls:1,normalCalls:7,remaining:22,normalRemaining:17,queued:3,running:1,
+const settings={enabled:true,limit:30,reserve:6,focusLimit:24,exploreLimit:12,screen:true,screenLimit:20}
+const stats={calls:8,urgentCalls:1,normalCalls:7,remaining:22,normalRemaining:17,screening:159,queued:3,running:1,
+  queuedUrgent:1,runningUrgent:0,pauses:[],
+  focusCalls:3,focusRemaining:17,exploreRemaining:3,focusReason:'',exploreReason:'',
+  explore:{limit:12,used:4,morning:6,afternoon:5,flexible:1,available:3,remaining:8,releaseAt:now+46500},
+  screen:{limit:20,used:2,morning:9,afternoon:9,flexible:2,available:9,remaining:18,releaseAt:now+46500,reason:''},
   success:5,failed:2,dropped:4,merged:11,expired:3,screenCalls:2,screenSelected:6,screenRejected:1,
   screenFailed:0,signals:20,news:2,skip:2,watch:2,review:1,dropReasons:[{reason:'过期',count:3},{reason:'<img>',count:1}]}
 const done={id:10,symbol:code,name:'测试证券 <img>',market:'CN',priority:'P1',kind:'mixed',status:'done',
@@ -26,7 +31,7 @@ const report={summary:'测试摘要',conclusion:'watch',analysis:'观察数据 <
 const detail={item:done,report,leads:[{kind:'market',title:'上涨',stamp:now-600,price:15,change:6,source:'测试'}]}
 
 function app(t){
-  const controls=['research','monitor','analysis','events'].map(name=>'<button id="'+name+'Toggle"></button>').join('')
+  const controls=['research','analysis','events'].map(name=>'<button id="'+name+'Toggle"></button>').join('')
   const dom=new JSDOM(controls+page,{runScripts:'outside-only',pretendToBeVisual:true})
   const w=dom.window
   t.after(()=>w.close())
@@ -44,7 +49,7 @@ function app(t){
     $:find,el:(tag,text)=>Object.assign(w.document.createElement(tag),{textContent:text}),
     pauseBook:()=>actions.push('pause'),loadBook:()=>actions.push('resume'),
     portfolioAnalysis:{close:()=>actions.push('analysis')},portfolioEventCenter:{close:()=>actions.push('events')},
-    portfolioMonitor:{close:()=>actions.push('monitor')},openResearchChart:item=>actions.push(item.symbol),
+    openResearchChart:item=>actions.push(item.symbol),
     dialog:{open:false},list:{matches:()=>false},
     api:(path,body,signal)=>new Promise((ok,reject)=>requests.push({path,body:body&&JSON.parse(body),signal,
       reply:(patch={})=>ok({...initial,...patch}),reject}))
@@ -61,13 +66,13 @@ function app(t){
 test('today totals count calls, drops, merged leads and separate screening; switches do not call models',async t=>{
   const {find,requests,actions,jobs}=app(t)
   find('#researchToggle').click()
-  assert.deepEqual(actions,['analysis','events','monitor','pause'])
+  assert.deepEqual(actions,['analysis','events','pause'])
   assert.equal(requests[0].path,'research')
   assert.equal(requests[0].body,null)
   requests[0].reply()
   await setImmediate()
   assert.match(find('#researchDate').textContent,/2026-02-02/)
-  assert.equal(find('#researchQueue').textContent,'当前排队 3 · 研究中 1')
+  assert.match(find('#researchQueue').textContent,/待初筛 159\s*·\s*待 Codex 3紧急 1\s*·\s*研究中 1/)
   assert.deepEqual([...find('#researchMetrics').querySelectorAll('dd')].map(el=>el.textContent),['8 / 30','5','2','4','11','2 / 20'])
   assert.match(find('#researchBreakdown').textContent,/过期 3/)
   assert.match(find('#researchBreakdown').textContent,/普通剩余 17/)
@@ -83,10 +88,77 @@ test('today totals count calls, drops, merged leads and separate screening; swit
   assert.equal(requests[1].signal.aborted,true)
   assert.equal(requests[2].path,'research?status=dropped&kind=manual')
   assert.equal(requests[2].body,null)
-  find('#monitorToggle').click()
+  find('#analysisToggle').click()
   assert.equal(find('#researchCenter').hidden,true)
   assert.equal(actions.at(-1),'resume')
   assert.equal(jobs.size,0)
+})
+
+test('quota shows current usable allowance, subsequent release and independent screening limits',async t=>{
+  const {find,requests}=app(t)
+  find('#researchToggle').click()
+  requests[0].reply({stats:{...stats,exploreRemaining:0,exploreReason:'上午探索及机动额度已用完',
+    explore:{...stats.explore,used:7,available:0,remaining:5}}})
+  await setImmediate()
+  assert.match(find('#researchQuotaSummary').textContent,/剩余 22 次.*普通可用 17 次/)
+  assert.match(find('#researchQuotaSlots').textContent,/探索.*上午 6.*下午 5.*机动 1.*初筛.*上午 9.*下午 9.*机动 2/)
+  assert.match(find('#researchQuotaGrid').textContent,/7 \/ 12余 5 次.*13:00 开放.*余 18 批.*暂停初筛/)
+  assert.equal(find('#researchRun').disabled,false)
+  find('#researchRefresh').click()
+  requests[1].reply({stats:{...stats,exploreRemaining:0,exploreReason:'全市场探索额度已用完',
+    explore:{...stats.explore,used:12,available:0,remaining:0,releaseAt:0}}})
+  await setImmediate()
+  assert.match(find('#researchQuotaStatus').textContent,/探索今日已达上限.*初筛随之暂停.*重点和紧急/)
+  assert.doesNotMatch(find('#researchQuotaGrid').textContent,/13:00/)
+  find('#researchRefresh').click()
+  requests[2].reply({stats:{...stats,focusRemaining:0,focusReason:'重点研究额度已用完',
+    screen:{...stats.screen,used:20,remaining:0,available:0,releaseAt:0,reason:'今日筛选额度已用完'}}})
+  await setImmediate()
+  assert.match(find('#researchQuotaStatus').textContent,/已入选的任务仍可/)
+  assert.match(find('#researchCost').textContent,/重点研究额度已用完/)
+  assert.equal(find('#researchRun').disabled,true)
+})
+
+test('research and monitor keep separate drafts, API paths and revision checks on tab switches',async t=>{
+  const {find,requests,change}=app(t)
+  const monitor={settings:{enabled:true,rise:5,fall:5,move:2,cooldown:30},revision:7,
+    markets:[],priority:[],signals:[],totalCount:0,activeCount:0}
+  find('#researchToggle').click()
+  requests[0].reply()
+  await setImmediate()
+  find('#researchPolicy summary').click()
+  change('#researchExploreLimit',25)
+  find('#researchSave').click()
+  assert.equal(requests.length,1)
+  assert.match(find('#researchNotice').textContent,/0 至 24/)
+  change('#researchFocusLimit',11)
+  change('#researchExploreLimit',21)
+  find('#researchMonitorTab').click()
+  assert.equal(requests[1].path,'monitor')
+  requests[1].reply(monitor)
+  await setImmediate()
+  change('#monitorRise',7)
+  find('#researchRecordsTab').click()
+  requests[2].reply()
+  await setImmediate()
+  assert.equal(find('#researchPolicy').open,true)
+  assert.equal(find('#researchExploreLimit').value,'21')
+  find('#researchSave').click()
+  assert.equal(requests[3].path,'research')
+  const changed={...settings,focusLimit:11,exploreLimit:21}
+  assert.deepEqual(requests[3].body,{op:'settings',revision:1,settings:changed})
+  assert.equal(find('#researchMonitorTab').disabled,true)
+  requests[3].reply({revision:2,settings:changed})
+  await setImmediate()
+  find('#researchMonitorTab').click()
+  requests[4].reply(monitor)
+  await setImmediate()
+  assert.equal(find('#monitorRise').value,'7')
+  find('#monitorSave').click()
+  assert.equal(requests[5].path,'monitor')
+  assert.equal(requests[5].body.revision,7)
+  assert.equal(requests[5].body.settings.rise,7)
+  assert.equal(requests[5].body.settings.exploreLimit,undefined)
 })
 
 test('server filters can find older reports outside the latest batch, also after saving settings',async t=>{
@@ -259,7 +331,6 @@ test('research shares panel navigation, closes other views and opens a non-held 
   const html=read('panel.html')
     .replace('<!-- portfolio-analysis -->',()=>read('analysis.html'))
     .replace('<!-- event-center -->',()=>read('event_center.html'))
-    .replace('<!-- monitor -->',()=>read('monitor.html'))
     .replace('<!-- research-center -->',()=>page)
   const dom=new JSDOM(html,{url:'https://example.invalid/'+'a'.repeat(32)+'/',pretendToBeVisual:true,runScripts:'outside-only'})
   const w=dom.window
@@ -280,15 +351,20 @@ test('research shares panel navigation, closes other views and opens a non-held 
   }
   w.eval([...w.document.scripts].map(script=>script.textContent).join('\n'))
   await setImmediate()
-  find('#monitorToggle').click()
+  assert.equal(find('#monitorToggle'),null)
+  find('#researchToggle').click()
+  find('#researchMonitorTab').click()
   await setImmediate()
   assert.equal(find('#monitorLatest').textContent,'A 股 · 盘前研究 · 查看报告 ›')
+  assert.match(find('#monitorJobs').textContent,/待初筛 159 · 待 Codex 3（紧急 1） · 研究中 1/)
   find('#monitorLatest').click()
   await setImmediate()
   assert.match(find('#researchArticle').textContent,/盘前研究/)
   assert.equal(find('#researchChart').hidden,true)
-  find('#monitorToggle').click()
-  find('#researchToggle').click()
+  find('#researchBack').click()
+  await setImmediate()
+  assert.equal(find('#monitor').hidden,false)
+  find('#researchRecordsTab').click()
   await setImmediate()
   assert.equal(find('#monitor').hidden,true)
   assert.equal(find('#researchCenter').hidden,false)
@@ -1177,4 +1253,34 @@ test('empty and sample inboxes keep polling, sample actions stay entirely local 
   assert.equal(requests.length,3)
   assert.ok(requests.every(r=>r.path==='messages'&&!r.body))
   assert.deepEqual(updates,[0,0,1])
+})
+
+test('research stages filter the whole queue without posting or losing draft settings',async t=>{
+  const {find,requests,change}=app(t)
+  find('#researchToggle').click()
+  const stages=['screening','queued','running']
+  const tasks=stages.map((status,i)=>({...done,status,id:i+1,summary:'',conclusion:''}))
+  const counts={...stats,running:2,runningUrgent:1,pauses:[{lane:'normal',reason:'<img> 普通调用失败。',resumeAt:now+300}]}
+  requests[0].reply({stats:counts,items:tasks})
+  await setImmediate()
+  assert.match(find('#researchQueue').textContent,/研究中 2紧急 1/)
+  assert.match(find('#researchPause').textContent,/普通研究暂停.*00:10:00/)
+  assert.equal(find('#researchPause img'),null)
+  assert.match(find('#researchBreakdown').textContent,/紧急等待 1.*紧急研究中 1.*普通等待 2.*普通研究中 1/)
+  change('#researchLimit','35')
+  for(const [i,s] of stages.entries()){
+    const btn=find('[data-stage="'+s+'"]')
+    btn.click()
+    assert.equal(requests.at(-1).path,'research?status='+s)
+    requests.at(-1).reply({items:[tasks[i]]})
+    await setImmediate()
+    assert.equal(btn.getAttribute('aria-pressed'),'true')
+    assert.equal(find('#researchFilter').value,s)
+    assert.equal(find('#researchTable tbody').rows.length,1)
+    assert.equal(find('#researchLimit').value,'35')
+  }
+  find('[data-stage="running"]').click()
+  assert.equal(requests.at(-1).path,'research')
+  assert.ok(requests.every(r=>!r.body))
+  assert.equal(find('#researchPause').hidden,true)
 })

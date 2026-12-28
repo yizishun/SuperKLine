@@ -20,7 +20,8 @@ import scan_priority
 import scan_store
 
 SCREEN_INTERVAL = 300
-_EVENTS = {k: threading.Event() for k in ("ingest", "screen", "codex", "watch", "watch_news", "schedule")}
+_EVENTS = {k: threading.Event() for k in ("ingest", "screen", "codex", "urgent", "paper",
+                                           "watch", "watch_news", "schedule")}
 _ERRORS = set()
 _CANCEL = threading.Event()
 
@@ -30,8 +31,11 @@ def now():
 
 
 def wake(cancel=False):
+    global _CANCEL
     if cancel:
+        # A future dispatch must not clear the stop signal of a still running CLI.
         _CANCEL.set()
+        _CANCEL = threading.Event()
     for event in _EVENTS.values():
         event.set()
 
@@ -134,17 +138,30 @@ def ingest():
         if not state["settings"]["screen"]:
             store.drop(db, ts, store.SCREEN_OFF, "priority='P2'")
     if signals or news:
+        _EVENTS["urgent"].set()
         _EVENTS["codex"].set()
 
 
-def _exploration_room(db, settings, ts):
-    room = store.budget(db, settings, ts)["normalRemaining"]
-    # Protect at least half of the ordinary budget for events, manual research
-    # and priority securities even on a broad market rally.
-    cap = max(1, (settings["limit"] - settings["reserve"]) // 2)
-    spent = db.execute("SELECT count(*) FROM jobs WHERE priority='P2' AND started>=?",
-                       (store.day_start(ts),)).fetchone()[0]
-    return min(room, max(0, cap - spent))
+def _screen_room(db, settings, ts):
+    counts = store.budget(db, settings, ts)
+    start = store.day_start(ts)
+    used = db.execute("SELECT count(*) FROM batches WHERE started>=? AND started<?",
+                      (start, start+86400)).fetchone()[0]
+    screen = store.screen_budget(settings, used, ts)
+    reason = store.no_budget(counts, "P2") or screen["reason"]
+    # Do not spend another screening call for slots already filled by P2 picks.
+    pending = db.execute("""SELECT count(*) FROM jobs WHERE priority='P2' AND expires>?
+        AND (status='queued' OR (status='running' AND started=0))""", (ts,)).fetchone()[0]
+    return reason, max(0, counts["exploreRemaining"] - pending)
+
+
+def _skip_unavailable(db, ts, reason, where):
+    # Keep a lead that could still be valid at the next release. Revalidate
+    # price and expiry at dispatch as usual, even after the lunch break.
+    if reason in (store.EXPLORE_MORNING, store.SCREEN_MORNING):
+        store.drop(db, ts, reason, where + " AND expires<=?", (store.day_start(ts)+13*3600,))
+    else:
+        store.drop(db, ts, reason, where)
 
 
 def screen():
@@ -152,27 +169,20 @@ def screen():
     with store.transaction(True) as db:
         state = store.config(db)
         settings = state["settings"]
-        if (not settings["enabled"] or not settings["screen"] or state["next_screen"] > ts
-                or state["backoff"] > ts):
+        if not settings["enabled"] or not settings["screen"] or state["next_screen"] > ts:
             return
         _prune_markets(db, ts)
         rows = db.execute("""SELECT id,market FROM jobs WHERE status='screening'
             AND expires>? ORDER BY score DESC,created DESC LIMIT 12""", (ts,)).fetchall()
         if not rows:
             return
-        reason = ""
-        used = db.execute("SELECT count(*) FROM batches WHERE started>=?",(store.day_start(ts),)).fetchone()[0]
-        if used >= settings["screenLimit"]:
-            reason = store.SCREEN_LIMIT
-        room = _exploration_room(db, settings, ts)
+        reason, room = _screen_room(db, settings, ts)
+        if reason:
+            _skip_unavailable(db, ts, reason, "status='screening'")
+            return
         if not room:
-            reason = store.no_budget(store.budget(db,settings,ts),"P2") or "全市场探索额度已用完"
+            return
         batch = {r["id"]:max(store.evidence(db,r["id"]),key=lambda e:e["stamp"]) for r in rows}
-    if reason:
-        with store.transaction(True) as db:
-            if store.config(db)["revision"] == state["revision"]:
-                store.drop(db,ts,reason,"status='screening'")
-        return
 
     batch_id = None
     reservation_declined = False
@@ -185,6 +195,10 @@ def screen():
             scope = _prune_markets(db, start)
             if (current["revision"] != state["revision"] or current["next_screen"] > start
                     or any(x["expires"] <= start or not _permitted(x,scope) for x in batch.values())):
+                reservation_declined = True
+                return False
+            blocked, left = _screen_room(db, current["settings"], start)
+            if blocked or left < min(room, 2):
                 reservation_declined = True
                 return False
             for identity in batch:
@@ -273,31 +287,49 @@ def _active(items, ts):
     return valid
 
 
-def _next(db, ts):
+def _next(db, ts, lane=None):
+    """Choose again under the write lock after the network preflight."""
     state = store.config(db)
     if not state["settings"]["enabled"]:
         return None
     _prune_markets(db, ts)
-    if db.execute("SELECT 1 FROM jobs WHERE status='running'").fetchone():
-        return None
     counts = store.budget(db,state["settings"],ts)
     store.drop(db,ts,store.EXPIRED,"expires<=?",(ts,))
     if not counts["remaining"]:
         store.drop(db,ts,store.EXHAUSTED,"1")
         return None
-    if not counts["normalRemaining"]:
-        store.drop(db,ts,store.BUDGET,"priority!='P0'")
-    if not _exploration_room(db, state["settings"], ts):
-        store.drop(db,ts,"全市场探索额度已用完","priority='P2'")
-    return db.execute("""SELECT * FROM jobs WHERE status='queued' AND ready<=?
-        AND (?<=? OR EXISTS(SELECT 1 FROM evidence WHERE job=jobs.id AND kind='manual'))
-        ORDER BY priority,ready,id LIMIT 1""",(ts,state["backoff"],ts)).fetchone()
+    for priority in ("P1", "P2"):
+        reason = store.no_budget(counts, priority)
+        if reason:
+            _skip_unavailable(db, ts, reason, "priority='" + priority + "'")
+    # A claimed job reserves one call until Popen succeeds. A failed launch
+    # releases the reservation without charging or dropping any waiting jobs.
+    running = db.execute("SELECT priority,started FROM jobs WHERE status='running'").fetchall()
+    slots = counts["remaining"] - sum(not r["started"] for r in running)
+    busy = {"urgent" if r["priority"]=="P0" else "normal" for r in running}
+    if slots <= 0 or lane in busy:
+        return None
+    for kind in ("urgent", "normal"):
+        # If just one call remains, a ready P0 gets first refusal even when
+        # both workers wake together. Never run two reports for one symbol.
+        if kind in busy or (lane and kind != lane and slots > 1):
+            continue
+        row = db.execute("""SELECT * FROM jobs WHERE status='queued' AND ready<=?
+            AND (priority='P0')=? AND (priority!='P2' OR ?)
+            AND NOT EXISTS(SELECT 1 FROM jobs active WHERE active.status='running'
+                           AND active.symbol=jobs.symbol)
+            AND (NOT EXISTS(SELECT 1 FROM dispatch_pauses WHERE lane IN ('all',?) AND until_ts>?)
+                 OR EXISTS(SELECT 1 FROM evidence WHERE job=jobs.id AND kind='manual'))
+            ORDER BY priority,ready,id LIMIT 1""", (ts,kind=="urgent",counts["exploreRemaining"],kind,ts)).fetchone()
+        if row:
+            return row if lane is None or lane == kind else None
+    return None
 
 
-def dispatch(stop):
+def dispatch(stop, lane=None):
     ts = now()
     with store.transaction(True) as db:
-        row = _next(db,ts)
+        row = _next(db,ts,lane)
         if not row:
             return False
         identity = row["id"]
@@ -311,14 +343,16 @@ def dispatch(stop):
     except Exception:
         # Temporary source failure: defer this symbol and let others proceed.
         with store.transaction(True) as db:
-            db.execute("UPDATE jobs SET ready=?,message='数据源暂不可用，稍后复核' WHERE id=? AND status='queued'",
-                       (ts+60,identity))
+            if original == store.evidence(db,identity):
+                db.execute("""UPDATE jobs SET ready=?,message='数据源暂不可用，稍后复核'
+                              WHERE id=? AND priority=? AND status='queued'""",
+                           (ts+60,identity,row["priority"]))
         return False
     ts = now()
     with store.transaction(True) as db:
         if stop.is_set() or store.config(db)["revision"] != revision:
             return False
-        check = _next(db,ts)
+        check = _next(db,ts,lane)
         if not check or check["id"] != identity or original != store.evidence(db,identity):
             return False
         scope = scan_store.market_scope()
@@ -331,6 +365,11 @@ def dispatch(stop):
         # A stale negative move must not let a routine story spend the
         # emergency reserve. A withdrawn story cannot bypass screening.
         tier = min(e.get("tier", row["priority"]) for e in items)
+        if tier == "P0" and row["priority"] != "P0":
+            db.execute("UPDATE jobs SET priority='P0',reason=? WHERE id=?",
+                       (next(e["title"] for e in items if e.get("tier")=="P0"),identity))
+            _EVENTS["urgent"].set()
+            return True
         if tier > row["priority"]:
             settings = store.config(db)["settings"]
             reason = store.no_budget(store.budget(db, settings, ts),tier)
@@ -338,6 +377,9 @@ def dispatch(stop):
                 store.drop(db,ts,reason or "优先线索已失效","id=?",(identity,))
                 return True
             db.execute("UPDATE jobs SET priority=?,reason=? WHERE id=?", (tier,items[0]["title"],identity))
+            if lane == "urgent":
+                _EVENTS["codex"].set()
+                return True
         # A call remains reserved across external I/O. Count only after Popen.
         db.execute("UPDATE jobs SET status='running',message='' WHERE id=?",(identity,))
         history = [dict(h) for h in db.execute("""SELECT finished time,summary,conclusion FROM jobs
@@ -349,7 +391,11 @@ def dispatch(stop):
             lead = items[0]
             task["schedule"] = dict(brief, phase=lead["phase"], day=lead["day"], at=lead["stamp"])
         guard = watch.prepare(db, task, ts)
-        _CANCEL.clear()
+        cancel = _CANCEL
+        retry_pauses = []
+        if any(e["kind"] == "manual" for e in items):
+            retry_pauses = db.execute("""SELECT lane,until_ts FROM dispatch_pauses
+                WHERE lane IN ('all',?) AND until_ts>?""", ("urgent" if tier=="P0" else "normal",ts)).fetchall()
 
     # Research remains usable if the experimental paper store is offline.
     try:
@@ -365,30 +411,35 @@ def dispatch(stop):
             db.execute("UPDATE jobs SET started=? WHERE id=? AND started=0",(now(),identity))
 
     report = None
-    backoff = 0
+    pause = None
     try:
-        report = codex.run(task,stop=_CANCEL,on_started=started)
+        report = codex.run(task,stop=cancel,on_started=started)
         try:
             message = "" if scheduled or _active(items, now()) else "研究期间线索已失效，仅供回顾"
         except Exception:
             message = "完成时行情无法复核，仅供回顾"
     except codex.ResearchError as exc:
         message = exc.message
-        backoff = 1800 if exc.code in ("missing","start","auth","limit","config") else 300
+        if exc.code in ("missing","start","auth","limit","config"):
+            pause = ("all", 1800)
+        elif exc.code not in ("timeout","stopped"):
+            pause = ("urgent" if tier == "P0" else "normal", 300)
     except Exception:
         message = "未取得完整结果，未重复提交。"
-        backoff = 300
+        pause = ("urgent" if tier == "P0" else "normal", 300)
     finished = now()
     with store.transaction(True) as db:
         if report:
             if scheduled and not schedule.permitted(db, items[0], finished, finishing=True):
                 message = "研究期间设置已变化，仅供回顾"
-            paper_auto.stage(db,identity,paper,report,stop.is_set() or _CANCEL.is_set())
-            db.execute("UPDATE control SET backoff=0")
+            paper_auto.stage(db,identity,paper,report,stop.is_set() or cancel.is_set())
+            # Only an explicit successful retry can clear a pre-existing
+            # pause. A concurrent completion can't erase another lane's error.
+            db.executemany("DELETE FROM dispatch_pauses WHERE lane=? AND until_ts=?",retry_pauses)
             db.execute("""UPDATE jobs SET status='done',message=?,finished=?,summary=?,conclusion=?,report=?
                           WHERE id=?""", (message,finished,report["summary"],report["conclusion"],
                                           json.dumps(report,ensure_ascii=False),identity))
-            if not message and not stop.is_set() and not _CANCEL.is_set():
+            if not message and not stop.is_set() and not cancel.is_set():
                 db.execute("SAVEPOINT follow_up")
                 try:
                     watch.apply(db, task, identity, report, finished, guard)
@@ -400,8 +451,14 @@ def dispatch(stop):
         else:
             db.execute("UPDATE jobs SET status='failed',message=?,finished=? WHERE id=?",
                        (message,finished,identity))
-            if store.config(db)["revision"] == revision:
-                db.execute("UPDATE control SET backoff=?", (finished+backoff,))
+            if pause and store.config(db)["revision"] == revision:
+                target, seconds = pause
+                db.execute("""INSERT INTO dispatch_pauses(lane,until_ts,reason) VALUES(?,?,?)
+                    ON CONFLICT(lane) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason
+                    WHERE excluded.until_ts>=dispatch_pauses.until_ts""", (target,finished+seconds,message))
+    if report:
+        _EVENTS["paper"].set()
+    _EVENTS["codex" if lane == "urgent" else "urgent"].set()
     if report and report.get("plans"):
         _EVENTS["watch"].set()
         _EVENTS["watch_news"].set()
@@ -415,15 +472,14 @@ def _poll(name, stop):
         if stop.is_set():
             break
         try:
-            if name == "codex":
+            if name == "paper":
                 # Only entries committed with a new report can reach the ledger.
-                try:
-                    while not stop.is_set() and paper_auto.drain(now):
-                        paper_worker.wake_from_thread()
-                    _ERRORS.discard("paper")
-                except Exception:
-                    _ERRORS.add("paper")
-                delay = 1 if dispatch(stop) else 6
+                while not stop.is_set() and paper_auto.drain(now):
+                    paper_worker.wake_from_thread()
+                delay = 6
+            elif name in ("codex","urgent"):
+                lane = "urgent" if name == "urgent" else "normal"
+                delay = 1 if dispatch(stop,lane) else 6
             elif name == "ingest":
                 ingest()
                 delay = 10
@@ -452,7 +508,7 @@ def _poll(name, stop):
 
 def health():
     warnings = {"ingest":"接收线索","news":"读取新闻","priority":"读取重点名单","market":"读取行情",
-                "screen":"全市场筛选","codex":"调度 Codex","watch":"复核观察条件","watch_news":"追踪观察新闻",
+                "screen":"全市场筛选","codex":"调度普通研究","urgent":"调度紧急研究","watch":"复核观察条件","watch_news":"追踪观察新闻",
                 "schedule":"主动研究调度","paperContext":"模拟账户读取","paper":"模拟决策登记"}
     parts = [label for key,label in warnings.items() if key in _ERRORS]
     return "、".join(parts) + "暂时异常，正在重试。" if parts else ""
@@ -476,4 +532,5 @@ async def lifespan(_app):
     finally:
         stop.set()
         wake(cancel=True)
-        workers["codex"].join(timeout=2.5)
+        for key in ("codex","urgent","paper"):
+            workers[key].join(timeout=2.5)

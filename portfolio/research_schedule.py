@@ -186,7 +186,7 @@ def snapshot(ts=None):
             count(*) FILTER(WHERE finished>=:start AND finished<:end AND status='failed') failed,
             count(*) FILTER(WHERE finished>=:start AND finished<:end AND status='dropped') dropped
             FROM jobs WHERE kind='scheduled'""", dict(start=start,end=start+86400)).fetchone())
-        stats["normalRemaining"] = store.budget(db, parent["settings"], ts)["normalRemaining"]
+        stats["normalRemaining"] = store.budget(db, parent["settings"], ts)["focusRemaining"]
         unknown = [MARKETS[m] for m in scope if any(slot["market"] == m and slot["message"] == "请更新交易日历"
                                                    for slot in slots)]
         warning = "、".join(unknown)+"交易日历需更新，主动研究已暂停。" if unknown else ""

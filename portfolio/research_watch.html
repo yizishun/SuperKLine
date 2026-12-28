@@ -60,7 +60,7 @@
     <label>同股复核冷却 <input id="watchCooldown" type="number" min="1" max="1440" required>分钟</label>
     <label>移除保护期 <input id="watchBlockDays" type="number" min="1" max="365" required>天</label>
   </div>
-  <p class="help">保存后生效。触发复核按入队次数统计。复核和关联股研究在启动时占用 Codex 普通额度。AI 事件追踪通过 DeepSeek 筛选新报道，与个人事件分开管理。</p>
+  <p class="help">保存后生效。触发复核按入队次数统计。复核和关联股研究在启动时占用 Codex 重点研究额度。AI 事件追踪通过 DeepSeek 筛选新报道，与个人事件分开管理。</p>
   <p class="help">名单上限包含已暂停的证券，暂停期间继续计时。交易日按当地工作日估算，节假日可能有偏差。所有时间按北京时间显示。</p>
 </details>
 <div class="barline">
@@ -243,7 +243,7 @@ window.createResearchWatch=({load,selectDetail,selectScope,stamp,metricGrid})=>{
       feedback.textContent={pause:'观察已暂停。',resume:'观察已恢复。',remove:'已移除，记录保留在「已退出」。'}[post.action];
     }else feedback.textContent='';
     $('#watchDate').textContent=stamp(data.now).slice(0,10)+' · 北京时间';
-    $('#watchBudget').textContent='Codex 普通额度剩余 '+s.normalRemaining+' 次';
+    $('#watchBudget').textContent='Codex 重点研究额度剩余 '+s.normalRemaining+' 次';
     metricGrid($('#watchMetrics'),[['当前名单',s.active,c.capacity],['新增',s.added],['触发复核',s.triggered],
       ['主动结束',s.stopped],['到期退出',s.expired],['DeepSeek 追踪',s.newsCalls,c.newsLimit]]);
     rules.querySelector('summary').textContent='观察规则 · 每份报告最多新增 '+c.related+' 只关联股 · 同股冷却 '+c.cooldown+' 分钟';
