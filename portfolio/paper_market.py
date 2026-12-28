@@ -194,6 +194,29 @@ def fetch(symbol):
         raise ValueError(_BAD_BOOK) from None
 
 
+def fetch_morning_close(symbol):
+    """Read an unadjusted, complete morning from the public 1D chart feed."""
+    try:
+        data = cn_quotes.fetch(
+            symbol, interval="minute", interval_value=1, session_count=1,
+            limit=240, adjust="none", mode="auto",
+        )
+        # cn_quotes checks venue, continuity and OHLCV. Do not use a partial
+        # morning, a different period or a chart already containing afternoon bars.
+        if not (
+            data and data["ok"] is True and data["symbol"] == symbol
+            and data["interval"] == "minute" and data["interval_value"] == 1
+            and data["adjust"] == "none" and data["timestamp_convention"] == "bar_close"
+            and len(data["rows"]) == 120
+        ):
+            return None
+        bar = data["rows"][-1]
+        price = _milli(str(bar["close"]), instrument(symbol)["digits"])
+        return dict(symbol=symbol, stamp=bar["time"], price=price)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError, AttributeError):
+        return None
+
+
 def _depth(levels, direction, digits):
     if not isinstance(levels, list) or len(levels) > 5:
         return False

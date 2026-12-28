@@ -165,6 +165,29 @@ class AutomaticPaper(unittest.TestCase):
                 store.handle(dict(op=op, **BUY), self.ts)
         self.fetch.assert_not_called()
 
+    def test_read_only_minimums_use_per_account_equity_without_changing_a_proposal(self):
+        self.assertEqual(auto.minimums(CODE, 25.84), {})
+        self.assertFalse(store.path().exists())
+        self.assertEqual(self.view()["auto"]["settings"]["enabled"], False)
+        self.assertEqual(auto.minimums(CODE, 25.84), {})
+        self.enable(accounts={k:k in ("probe", "trend") for k in store.ACCOUNTS})
+        with store.transaction(self.ts) as db:
+            db.execute("UPDATE accounts SET cash=150000000 WHERE id='trend'")
+        self.assertEqual(auto.minimums(CODE, 25.84, 25.89), {"probe": 3, "trend": 2})
+        self.assertEqual(auto.minimums(CODE, 19.95), {"probe": 2, "trend": 2})
+        self.assertEqual(auto.minimums(CODE, 19.95, 19.96), {"probe": 3, "trend": 2})
+        self.assertEqual(auto.minimums(CODE, 19.95, 21), {})
+        self.assertEqual(auto.minimums("AAPL.US", 25), {})
+        self.assertEqual(auto.minimums(CODE, None), {})
+        self.assertEqual(auto.minimums(CODE, 25.84, 25.841), {})
+        self.assertFalse(holdings.DATABASE.exists())
+        self.fetch.side_effect = lambda symbol: self.book(symbol, last=25840)
+        self.study(dict(BUY, account="probe", sizePct=2, limit=25.89),
+                   dict(BUY, account="trend", sizePct=2, limit=25.89))
+        self.assertFalse(self.view("probe")["orders"])
+        self.assertIn("不足一手", self.view("probe")["decisions"][0]["note"])
+        self.assertEqual(self.view("trend")["orders"][0]["qty"], 100)
+
     def test_upgrade_adds_one_empty_probe_without_replaying_decisions_or_changing_policy(self):
         self.enable(maxBuyPct=7)
         self.study(dict(BUY, sizePct=6))
@@ -412,6 +435,22 @@ class AutomaticPaper(unittest.TestCase):
         self.assertFalse(self.view()["fills"])
         self.study(dict(BUY, symbol=PEER), symbol=PEER)
         self.assertIn("上限", self.view()["decisions"][0]["note"])
+
+    def test_morning_verification_finishing_after_reopen_cannot_queue_a_lunch_book(self):
+        self.ts = stamp("12:59:58")
+        self.enable()
+
+        def delayed(symbol):
+            self.ts = stamp("13:00")
+            return dict(symbol=symbol, stamp=stamp("11:30"), price=10000)
+
+        with patch.object(paper_market, "fetch_morning_close", side_effect=delayed) as fetch:
+            self.study()
+            self.assertFalse(self.view()["orders"])
+            self.assertIn("盘口", self.view()["decisions"][0]["note"])
+            self.study()
+            self.assertEqual(self.view()["orders"][0]["status"], "open")
+            fetch.assert_called_once_with(CODE)
 
     def test_market_schedule_several_symbols_roll_to_next_session(self):
         self.ts = stamp("15:32")

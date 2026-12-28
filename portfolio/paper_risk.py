@@ -62,14 +62,32 @@ def check_reference_time(stamp, ts, session):
             raise ValueError("缺少上一交易日 14:45 至 17:00 的有效收盘报价。")
 
 
+def lunch_close(stamp, ts, session):
+    """Expected bar end for a snapshot restamped during this lunch break."""
+    close = session["opens"] + _MORNING
+    if not session["live"] and type(stamp) is int and close < stamp <= ts < session["opens"] + _AFTERNOON:
+        return close
+    return None
+
+
 def check_book(book, ts, limit):
-    """Check the actual submission time, independently of when research began."""
+    """Validate at actual submission time and return the verified price time."""
     session = market.session(ts)
     if not isinstance(book, dict) or book.get("halted") is not False:
         raise ValueError("标的已停牌或暂无有效报价。")
     symbol, stamp, last = book.get("symbol"), book.get("stamp"), book.get("last")
     if market.normalize(symbol) != symbol:
         raise ValueError("盘口证券代码不完整，请核对交易所。")
+    close = lunch_close(stamp, ts, session)
+    if close is not None:
+        bar = book.get("morning_close")
+        if not (
+            isinstance(bar, dict) and bar.get("symbol") == symbol
+            and type(bar.get("stamp")) is int and bar["stamp"] == close
+            and type(bar.get("price")) is int and bar["price"] == last
+        ):
+            raise ValueError("午休快照与当日 11:30 分钟线收盘价不符或无法核实。")
+        stamp = close
     check_reference_time(stamp, ts, session)
     spec = _prices(symbol, limit, last)
     opening = session["opens"]
@@ -90,6 +108,18 @@ def check_book(book, ts, limit):
             raise ValueError("盘口提供的当日价格范围无效。")
         if not market.in_band(book, limit):
             raise ValueError("自动委托限价超出当日行情允许的价格范围。")
+    return stamp
+
+
+def minimum_buy_pct(symbol, limit, equity):
+    """Smallest whole sizePct covering one minimum order, including commission."""
+    from paper_store import fees
+
+    spec = market.instrument(symbol)
+    if not market._price_ok(limit, spec["digits"]) or type(equity) is not int or equity <= 0:
+        raise ValueError("无法计算最低买入比例。")
+    gross = limit * spec["minimum"]
+    return ((gross + fees(gross)) * 100 + equity - 1) // equity
 
 
 def _buy_qty(limit, last, size_pct, equity, cash, held, max_buy_pct, max_position_pct, spec):

@@ -6,6 +6,7 @@ in research. A crash between commits can only replay a journaled decision.
 """
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import sqlite3
 import time
@@ -69,6 +70,31 @@ def _equity(db, account, symbol="", last=0):
                WHERE p.account=a.id),0) FROM accounts a WHERE a.id=?""",
         (symbol, last, account),
     ).fetchone()[0]
+
+
+def minimums(symbol, last, limit=None):
+    """Local research helper. Return only percentages, never balances or holdings."""
+    try:
+        if market.normalize(symbol) != symbol or not store.path().is_file():
+            return {}
+        digits = market.instrument(symbol)["digits"]
+        mark = market._milli(str(last), digits)
+        price = mark if limit is None else market._milli(str(limit), digits)
+        if not mark or not price or abs(price - mark) * 100 > mark * 3:
+            return {}
+        # Do not initialize, migrate or write to the simulation database from MCP.
+        with closing(sqlite3.connect(store.path().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN")
+            policy = records.config(db)["settings"]
+            if not policy["enabled"]:
+                return {}
+            return {
+                key: risk.minimum_buy_pct(symbol, price, _equity(db, key, symbol, mark))
+                for key in records.ACCOUNTS if policy["accounts"][key]
+            }
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError):
+        return {}
 
 
 def _inventory(db, account, symbol, day, ts):
@@ -193,10 +219,14 @@ def _blocked(db, job, guard, ts):
     return ""
 
 
-def _book(code):
+def _book(code, now):
     try:
-        return store._fetch(code)
-    except store.Unavailable:
+        book = store._fetch(code)
+        ts = int(now())
+        if book["halted"] is False and risk.lunch_close(book["stamp"], ts, market.session(ts)):
+            book["morning_close"] = market.fetch_morning_close(code)
+        return book
+    except ValueError:
         return None
 
 
@@ -235,7 +265,11 @@ def _place(db, job, guard, proposal, book, ts, limit):
             raise ValueError("同一标的自动买入间隔不足 30 分钟")
     if not book or book["symbol"] != code:
         raise ValueError("未取得该标的可核对的盘口")
-    risk.check_book(book, ts, limit)
+    reference_stamp = risk.check_book(book, ts, limit)
+    if reference_stamp != book["stamp"]:
+        # Keep the original snapshot clock in the decision journal. Only the
+        # verified close, without executable depth, may become a valuation.
+        book = dict(book, stamp=reference_stamp, bids=[], asks=[])
     # A different worker may have advanced the price while we fetched the book.
     mark = db.execute("SELECT price,stamp FROM marks WHERE symbol=?", (code,)).fetchone()
     if mark and mark["stamp"] >= book["stamp"] and abs(mark["price"] - book["last"]) * 100 > book["last"] * 3:
@@ -337,7 +371,7 @@ def drain(now=time.time):
     books = {}
     if codes and not blocked:
         with ThreadPoolExecutor(max_workers=4) as pool:
-            books = dict(zip(sorted(codes), pool.map(_book, sorted(codes))))
+            books = dict(zip(sorted(codes), pool.map(lambda code: _book(code, now), sorted(codes))))
     # Always take the research lock before the simulation lock.
     with research.transaction(True) as db:
         if not db.execute("SELECT 1 FROM paper_queue WHERE job=?", (job["id"],)).fetchone():

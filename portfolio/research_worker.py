@@ -19,7 +19,8 @@ import scan_feeds
 import scan_priority
 import scan_store
 
-SCREEN_INTERVAL = 300
+SCREEN_INTERVAL = store.SCREEN_INTERVAL
+_OLDEST_SLOTS = 4
 _EVENTS = {k: threading.Event() for k in ("ingest", "screen", "codex", "urgent", "paper",
                                            "watch", "watch_news", "schedule")}
 _ERRORS = set()
@@ -142,17 +143,22 @@ def ingest():
         _EVENTS["codex"].set()
 
 
-def _screen_room(db, settings, ts):
+def _screen_room(db, state, ts):
+    settings = state["settings"]
+    pace = store.screen_pace(db, ts)
+    # Store the ordinary deadline, then allow an early batch only for an
+    # actual backlog. An outstanding request or failed batch cannot accelerate.
+    due = state["next_screen"] - SCREEN_INTERVAL + pace["interval"]
+    if pace["busy"] or ts < due:
+        return "", 0
     counts = store.budget(db, settings, ts)
     start = store.day_start(ts)
     used = db.execute("SELECT count(*) FROM batches WHERE started>=? AND started<?",
                       (start, start+86400)).fetchone()[0]
     screen = store.screen_budget(settings, used, ts)
     reason = store.no_budget(counts, "P2") or screen["reason"]
-    # Do not spend another screening call for slots already filled by P2 picks.
-    pending = db.execute("""SELECT count(*) FROM jobs WHERE priority='P2' AND expires>?
-        AND (status='queued' OR (status='running' AND started=0))""", (ts,)).fetchone()[0]
-    return reason, max(0, counts["exploreRemaining"] - pending)
+    # Bound the downstream backlog even when the daily allowance is large.
+    return reason, max(0, min(store.SCREEN_QUEUE, counts["exploreRemaining"]) - pace["pending"])
 
 
 def _skip_unavailable(db, ts, reason, where):
@@ -164,25 +170,36 @@ def _skip_unavailable(db, ts, reason, where):
         store.drop(db, ts, reason, where)
 
 
+def _screen_batch(db, ts):
+    # Keep the strongest candidates first, then fill four slots by waiting
+    # time. Only internal numeric IDs leave these queries.
+    query = "SELECT id FROM jobs WHERE status='screening' AND expires>? ORDER BY "
+    strongest = [r[0] for r in db.execute(query + "score DESC,created,id LIMIT ?", (ts, store.SCREEN_BATCH))]
+    if len(strongest) < store.SCREEN_BATCH:
+        return strongest
+    oldest = [r[0] for r in db.execute(query + "created,id LIMIT ?", (ts, store.SCREEN_BATCH))]
+    top = strongest[:store.SCREEN_BATCH - _OLDEST_SLOTS]
+    return list(dict.fromkeys(top + oldest))[:store.SCREEN_BATCH]
+
+
 def screen():
     ts = now()
     with store.transaction(True) as db:
         state = store.config(db)
         settings = state["settings"]
-        if not settings["enabled"] or not settings["screen"] or state["next_screen"] > ts:
+        if not settings["enabled"] or not settings["screen"]:
             return
         _prune_markets(db, ts)
-        rows = db.execute("""SELECT id,market FROM jobs WHERE status='screening'
-            AND expires>? ORDER BY score DESC,created DESC LIMIT 12""", (ts,)).fetchall()
-        if not rows:
+        ids = _screen_batch(db, ts)
+        if not ids:
             return
-        reason, room = _screen_room(db, settings, ts)
+        reason, room = _screen_room(db, state, ts)
         if reason:
             _skip_unavailable(db, ts, reason, "status='screening'")
             return
         if not room:
             return
-        batch = {r["id"]:max(store.evidence(db,r["id"]),key=lambda e:e["stamp"]) for r in rows}
+        batch = {i:max(store.evidence(db,i),key=lambda e:e["stamp"]) for i in ids}
 
     batch_id = None
     reservation_declined = False
@@ -193,11 +210,11 @@ def screen():
         with store.transaction(True) as db:
             current = store.config(db)
             scope = _prune_markets(db, start)
-            if (current["revision"] != state["revision"] or current["next_screen"] > start
+            if (current["revision"] != state["revision"]
                     or any(x["expires"] <= start or not _permitted(x,scope) for x in batch.values())):
                 reservation_declined = True
                 return False
-            blocked, left = _screen_room(db, current["settings"], start)
+            blocked, left = _screen_room(db, current, start)
             if blocked or left < min(room, 2):
                 reservation_declined = True
                 return False

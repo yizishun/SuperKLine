@@ -121,6 +121,36 @@ class ReferenceBook(unittest.TestCase):
                 risk.check_book(quote(close, band=band), noon, 10100)
         risk.check_book(quote(close, band=(9900, 10100)), noon, 10100)
 
+    def test_restamped_lunch_needs_same_symbol_date_time_and_exact_price(self):
+        noon, close = stamp("12:00"), stamp("11:30")
+        bar = dict(symbol=ETF, stamp=close, price=4017)
+        book = quote(noon, symbol=ETF, last=4017, morning_close=bar, bids=[], asks=[])
+        self.assertEqual(risk.check_book(book, noon, 4017), close)
+        self.assertEqual(book["stamp"], noon)
+        for bad in (
+            None, {}, dict(bar, symbol=STOCK), dict(bar, stamp=close - 86400),
+            dict(bar, stamp=close - 60), dict(bar, price=4018), dict(bar, price=4017.0),
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "11:30"):
+                risk.check_book(dict(book, morning_close=bad), noon, 4017)
+        for invalid in (
+            dict(book, stamp=noon + 1), dict(book, stamp=noon - 86400),
+            dict(book, halted=True), dict(book, band=(4050, 4100)),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                risk.check_book(invalid, noon, 4017)
+        with self.assertRaisesRegex(ValueError, "3%"):
+            risk.check_book(book, noon, 4140)
+
+    def test_morning_evidence_never_promotes_lunch_depth_to_live(self):
+        noon, reopen = stamp("12:59:59"), stamp("13:00")
+        bar = dict(symbol=STOCK, stamp=stamp("11:30"), price=10000)
+        book = quote(noon, morning_close=bar)
+        self.assertEqual(risk.check_book(book, noon, 10000), bar["stamp"])
+        with self.assertRaisesRegex(ValueError, "盘口"):
+            risk.check_book(book, reopen, 10000)
+        self.assertEqual(risk.check_book(quote(reopen), reopen, 10000), reopen)
+
     def test_close_reference_window_and_prior_day_band(self):
         evening = stamp("18:00")
         for clock in ("14:45", "14:57", "15:00", "16:39", "17:00"):
@@ -181,6 +211,30 @@ class ReferenceBook(unittest.TestCase):
 
 
 class Size(unittest.TestCase):
+    def test_minimum_whole_percent_includes_fees_and_matches_execution(self):
+        for code, limit, equity, expected in (
+            (STOCK, 25890, 100_000_000, 3),
+            (STOCK, 26140, 100_000_000, 3),
+            (STOCK, 19950, 100_000_000, 2),
+            (STOCK, 19960, 100_000_000, 3),
+            (STOCK, 25890, 150_000_000, 2),
+            (STAR, 25000, 100_000_000, 6),
+            (ETF, 9950, 100_000_000, 1),
+            (ETF, 9951, 100_000_000, 2),
+            (STOCK, 200000, 100_000_000, 21),
+        ):
+            with self.subTest(code=code, price=limit, equity=equity):
+                self.assertEqual(risk.minimum_buy_pct(code, limit, equity), expected)
+                args = dict(symbol=code, limit=limit, last=limit, equity=equity,
+                            cash=equity, max_buy_pct=30, max_position_pct=30)
+                self.assertGreaterEqual(size(**args, size_pct=expected), market.instrument(code)["minimum"])
+                if expected > 1:
+                    with self.assertRaisesRegex(ValueError, "不足一手"):
+                        size(**args, size_pct=expected - 1)
+        for limit, equity in [(25891, 100_000_000), (0, 10), (10000, 0), (10000, -1)]:
+            with self.assertRaises(ValueError):
+                risk.minimum_buy_pct(STOCK, limit, equity)
+
     def test_size_budget_and_available_cash_both_cover_fees(self):
         # 1,000 shares at 10 would use the entire proposed 10,000 before fees.
         self.assertEqual(size(), 900)

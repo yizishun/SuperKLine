@@ -293,6 +293,41 @@ class PaperMessages(unittest.TestCase):
         self.assertFalse(self.inbox()["items"])
         self.assertIn("偏离", self.f.view()["decisions"][0]["note"])
 
+    def test_lunch_reference_shared_and_journaled_but_only_new_afternoon_depth_can_fill(self):
+        self.f.ts = noon = fixture.stamp("12:04")
+        close = fixture.stamp("11:30")
+        bar = dict(symbol=CODE, stamp=close, price=10000)
+        with patch.object(fixture.paper_market, "fetch_morning_close", return_value=bar) as feed:
+            row = self.buy(BUY, dict(BUY, account="event"))
+            feed.assert_called_once_with(CODE)
+        self.assertEqual((row["quoteStamp"], row["asOf"]), (close, close))
+        self.assertEqual(len(row["decisions"]), 2)
+        for decision in row["decisions"]:
+            self.assertEqual((decision["status"], decision["expires"]), ("open", fixture.stamp("13:30")))
+        with store.transaction(noon, read_only=True) as db:
+            orders = db.execute("SELECT quote_stamp FROM decisions WHERE order_id IS NOT NULL")
+            self.assertEqual([d[0] for d in orders], [noon, noon])
+        self.assertEqual(self.only(reply(row, "yes"))["history"][0]["asOf"], close)
+        self.f.ts = fixture.stamp("12:59:59")
+        old = self.f.book(CODE)
+        store.process(old, self.f.ts)
+        self.f.ts += 1
+        store.process(old, self.f.ts)
+        self.assertFalse(self.f.view()["fills"])
+        self.assertIsNone(self.only()["latest"])
+        self.f.tick()
+        self.assertTrue(all(d["status"] == "filled" for d in self.only()["decisions"]))
+
+    def test_unverified_lunch_neither_reserves_cash_nor_notifies(self):
+        self.f.ts = fixture.stamp("12:04")
+        self.f.enable()
+        with patch.object(fixture.paper_market, "fetch_morning_close", return_value=None):
+            self.f.study()
+        view = self.f.view()
+        self.assertIn("11:30", view["decisions"][0]["note"])
+        self.assertFalse(view["orders"] or self.inbox()["items"])
+        self.assertEqual(view["accounts"][0]["frozen"], "0.00")
+
     def test_lunch_does_not_relabel_a_stale_mark_as_the_reply_price(self):
         self.f.ts = fixture.stamp("11:01")
         row = self.buy()

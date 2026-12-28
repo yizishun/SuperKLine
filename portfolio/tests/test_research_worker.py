@@ -350,6 +350,88 @@ class ResearchWorker(unittest.TestCase):
         self.assertEqual((stats["calls"], stats["urgentCalls"], stats["remaining"]), (3,1,0))
         self.assertEqual(self.job(blocked)["message"], store.EXHAUSTED)
 
+    def add_bulk(self, start, count):
+        return [self.queue(lead(str(i), f"60{i:04d}.XSHG", change=6+i/10, focus=False, when=self.ts), "P2")
+                for i in range(start, start+count)]
+
+    def test_accelerates_on_arrivals_reserves_old_slots_and_bounds_downstream_work(self):
+        self.configure(limit=100, reserve=5, exploreLimit=90, screenLimit=100)
+        self.add_bulk(0, 1)
+        worker.screen()
+        self.ts += 30
+        self.add_bulk(1, 5)
+        self.ts += 59
+        self.add_bulk(6, 20)
+        worker.screen()
+        self.screen.assert_called_once()
+        self.assertEqual(self.stats()["screenPace"]["interval"], 90)
+        self.ts += 1
+        worker.screen()
+        self.assertEqual(self.screen.call_count, 2)
+        picked = [int(x["key"]) for x in self.screen.call_args.args[0]]
+        self.assertEqual(picked, list(range(25,17,-1)) + [1,2,3,4])
+        self.assertEqual(self.screen.call_args.kwargs["limit"], 1)
+        self.assertTrue(self.stats()["screenPace"]["full"])
+        self.ts += 90
+        worker.screen()
+        self.assertEqual(self.screen.call_count, 2)
+        self.assertTrue(self.dispatch())
+        worker.screen()
+        self.assertEqual(self.screen.call_count, 3)
+        self.assertEqual(self.stats()["screening"], 1)
+        self.assertEqual(self.stats()["screenPace"]["interval"], 300)
+        self.assertTrue(self.dispatch())
+        self.ts += 299
+        worker.screen()
+        self.assertEqual(self.screen.call_count, 3)
+        self.ts += 1
+        worker.screen()
+        self.assertEqual(self.stats()["screening"], 0)
+
+    def test_small_old_queue_accelerates_but_failed_screen_has_full_backoff(self):
+        self.configure(limit=100, reserve=5, screenLimit=100)
+        self.add_bulk(1, 1)
+        self.ts += 510
+        self.add_bulk(2, 12)
+        worker.screen()
+        # Reserve the oldest four even when new arrivals have higher scores.
+        self.assertIn("1", [row["key"] for row in self.screen.call_args.args[0]])
+        self.assertTrue(self.dispatch())
+        self.assertTrue(self.dispatch())
+        self.ts += 90
+        worker.screen()
+        self.screen.assert_called_once()
+        with store.transaction(True) as db:
+            db.execute("UPDATE jobs SET created=? WHERE status='screening'", (self.ts-600,))
+        def fail(batch, **kwargs):
+            self.choose(batch, **kwargs)
+            raise ValueError("test")
+        self.screen.side_effect = fail
+        worker.screen()
+        self.assertEqual(self.stats()["screenFailed"], 1)
+        self.add_bulk(20, 12)
+        self.screen.side_effect = self.choose
+        self.ts += 299
+        worker.screen()
+        self.assertEqual(self.screen.call_count, 2)
+        self.ts += 1
+        worker.screen()
+        self.assertEqual(self.screen.call_count, 3)
+
+    def test_double_reservation_and_running_batch_cannot_consume_another_call(self):
+        self.configure(limit=100, reserve=5, screenLimit=100)
+        self.add_bulk(1, 30)
+        def slow(batch, *, limit, before_call, now):
+            self.assertTrue(before_call())
+            self.ts += 301
+            worker.screen()
+            self.assertEqual(self.stats()["screenCalls"], 1)
+            return {}
+        self.screen.side_effect = slow
+        worker.screen()
+        self.screen.assert_called_once()
+        self.assertEqual(self.stats()["screening"], 18)
+
     def test_screening_batch_size_timing_quota_and_beijing_midnight(self):
         self.configure(limit=4,reserve=1,screenLimit=1)
         for n in range(13):

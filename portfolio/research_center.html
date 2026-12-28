@@ -168,7 +168,7 @@
       <details id="researchCounts">
         <summary>查看调用明细与放弃原因</summary>
         <div id="researchBreakdown"></div>
-        <p class="help">普通全市场异动由 DeepSeek 初筛。重点标的、事件和主动研究直接进入 Codex 队列。紧急与普通研究各可同时运行一项，同一证券依次执行。</p>
+        <p class="help">DeepSeek 每批最多筛 12 条。待筛满 12 条或最久等待达 10 分钟时，间隔从 5 分钟缩短至 90 秒。已有 2 条探索任务等候 Codex 时暂停送筛。重点标的、事件和主动研究直接进入 Codex 队列。紧急与普通研究各可同时运行一项，同一证券依次执行。</p>
         <p class="help">每日按北京时间归零。Codex 按启动的研究任务计数，单个任务可能请求模型多次。放弃指调用前终止，合并的线索单列。</p>
       </details>
       <section id="researchQuotas" aria-label="今日额度">
@@ -374,9 +374,12 @@ window.portfolioResearch=(()=>{
     const focus=!c.focusLimit?'上限为 0':s.focusReason||'当前可用 '+s.focusRemaining+' 次';
     const explore=!c.exploreLimit?'上限为 0':untilAfternoon?'余 '+a.remaining+' 次 · 13:00 开放':
       s.exploreReason||'当前可用 '+s.exploreRemaining+' 次';
+    const pace=s.screenPace;
+    const speed=pace?.busy?'筛选中':pace?.full?'等待 Codex':pace?.interval===90?'加速 · 90 秒':'常规 · 5 分钟';
     const screen=!c.screen?'已关闭':!b.remaining?'今日初筛已用完':
       !c.enabled||s.exploreReason?'余 '+b.remaining+' 批 · 暂停初筛':
-      !b.available?'余 '+b.remaining+' 批 · 13:00 开放':'当前可用 '+b.available+' 批';
+      !b.available?'余 '+b.remaining+' 批 · 13:00 开放':
+      s.screening&&pace?speed+' · 可用 '+b.available+' 批':'当前可用 '+b.available+' 批';
     $('#researchQuotaGrid').replaceChildren(
       quota('紧急研究',s.urgentCalls,c.limit,'可用 '+s.remaining+' 次 · 含预留 '+reserve,!s.remaining,' 次'),
       quota('重点研究',s.focusCalls,c.focusLimit,focus,!!s.focusReason),
@@ -402,6 +405,8 @@ window.portfolioResearch=(()=>{
     for(const button of stages){
       const stage=button.dataset.stage, urgent=s[stage+'Urgent'];
       button.querySelector('b').textContent=s[stage]??0;
+      if(stage==='screening')button.title='查看等待或正在接受 DeepSeek 初筛的线索'+
+        (s.screening&&s.screenPace?'，最长已等 '+Math.floor(s.screenPace.waited/60)+' 分钟':'');
       if(stage!=='screening')button.querySelector('small').textContent=urgent?'紧急 '+urgent:'';
     }
     const pause=$('#researchPause'),lanes={all:'Codex 自动研究',urgent:'紧急研究',normal:'普通研究'};

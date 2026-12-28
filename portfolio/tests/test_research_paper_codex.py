@@ -62,6 +62,12 @@ class PaperResearch(unittest.TestCase):
             self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
             self.assertNotIn(CODE, str(args))
             self.assertNotIn("PRIVATE", str(args))
+            config = next(arg for arg in args if arg.startswith("mcp_servers."))
+            self.assertEqual("--paper" in config, "decisions" in self.schema["properties"])
+            if "--paper" in config:
+                self.assertIn("paperMinBuyPct", self.prompt)
+                self.assertIn("paperLimit", self.prompt)
+                self.assertIn("不要机械加仓", self.prompt)
             (directory / "report.json").write_text(json.dumps(dict(REPORT, decisions=rows)))
             events = [dict(type="item.completed", item=item) for item in (*calls, dict(type="web_search"))]
             return b"\n".join(json.dumps(event).encode() for event in events)

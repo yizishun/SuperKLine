@@ -180,6 +180,93 @@ class LocalQueries(unittest.TestCase):
             call.assert_called_once()
             self.assertEqual(call.call_args.args[1]["source"],"auto")
 
+    def test_only_simulated_research_has_local_lot_hints_and_price_stays_local(self):
+        from mcp.shared.memory import create_connected_server_and_client_session
+        import paper_auto
+
+        code = "600000.XSHG"
+        payload = dict(ok=True, symbol=code, last=19.95)
+
+        async def test():
+            for research, paper in ((False, False), (True, False), (True, True)):
+                server = bridge.create_server(research=research, paper=paper)
+                async with create_connected_server_and_client_session(server) as session:
+                    schema = next(t for t in (await session.list_tools()).tools if t.name == "quote_book")
+                    self.assertEqual("paperLimit" in schema.inputSchema["properties"], paper)
+                    result = await session.call_tool("quote_book", {"symbol": code, "paperLimit": 19.96})
+                    if not paper:
+                        self.assertTrue(result.isError)
+                        result = await session.call_tool("quote_book", {"symbol": code})
+                        self.assertNotIn("paperMinBuyPct", result.structuredContent)
+                        continue
+                    self.assertEqual(result.structuredContent, dict(payload, paperMinBuyPct={"probe": 3}))
+                    mismatch = await session.call_tool("quote_book", {"symbol":"000001.XSHE"})
+                    self.assertNotIn("paperMinBuyPct", mismatch.structuredContent)
+
+        with patch.object(bridge, "query_panel", return_value=payload) as call, \
+                patch.object(paper_auto, "minimums", return_value={"probe":3}) as local:
+            asyncio.run(test())
+            local.assert_called_once_with(code, 19.95, 19.96)
+            self.assertEqual(call.call_count, 4)
+            self.assertTrue(all(set(c.args[1]) == {"symbol"} for c in call.call_args_list))
+
+    def test_standalone_paper_bridge_from_empty_cli_working_directory(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        import paper_store
+
+        # The production CLI does not inherit the panel's Python import paths.
+        # Only synthetic panel responses and a disposable virtual ledger are used.
+        home = self.home / "Library" / "Application Support" / "StocksPortfolio"
+        with patch.object(holdings, "HOME", home):
+            with paper_store.transaction(1780279200) as db:
+                settings = dict(paper_store.records.DEFAULTS, enabled=True)
+                db.execute("UPDATE auto_control SET settings=?", (json.dumps(settings),))
+        prefix = "/" + "a" * 32 + "/"
+        received = []
+
+        class Panel(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_HEAD(self):
+                self.send_response(204)
+                self.send_header("X-Portfolio-Instance", bridge.instance_id(prefix))
+                self.end_headers()
+
+            def do_POST(self):
+                received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                body = b'{"ok":true,"symbol":"600000.XSHG","last":19.95}'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        async def query():
+            params = StdioServerParameters(
+                command=sys.executable, args=[str(BASE / "portfolio_mcp.py"), "--research", "--paper"],
+                env={"HOME": str(self.home), "USERPROFILE": str(self.home)}, cwd=self.home,
+            )
+            async with stdio_client(params) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                return await client.call_tool("quote_book", {"symbol":"600000.XSHG", "paperLimit":19.96})
+
+        with HTTPServer((bridge.LOOPBACK, 0), Panel) as server:
+            (home / "panel-address.txt").write_text(f"http://127.0.0.1:{server.server_port}{prefix}")
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                result = asyncio.run(asyncio.wait_for(query(), timeout=15))
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(received, [{"symbol": "600000.XSHG"}])
+        self.assertEqual(result.structuredContent["paperMinBuyPct"], dict(free=3, trend=3, value=3, event=3))
+
     def test_research_controls_require_private_path_origin_and_fresh_revision(self):
         import research_store as research
         import research_worker

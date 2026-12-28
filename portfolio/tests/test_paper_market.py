@@ -35,6 +35,26 @@ class PaperMarket(unittest.TestCase):
         clock = self.enterContext(patch.object(market, "datetime", wraps=datetime))
         clock.now.return_value = datetime.fromtimestamp(NOW, market.cn_quotes.ZONE)
 
+    def test_morning_close_reads_complete_unadjusted_one_minute_series(self):
+        code, end = "510300.XSHG", stamp("11:30")
+        rows = [dict(time=end - n * 60, close=4.017) for n in reversed(range(120))]
+        data = dict(ok=True, symbol=code, interval="minute", interval_value=1, adjust="none",
+                    timestamp_convention="bar_close", rows=rows)
+        with patch.object(market.cn_quotes, "fetch", return_value=data) as feed:
+            self.assertEqual(market.fetch_morning_close(code), dict(symbol=code, price=4017, stamp=end))
+            feed.assert_called_once_with(code, interval="minute", interval_value=1,
+                                         session_count=1, limit=240, adjust="none", mode="auto")
+            for bad in (
+                None, {}, dict(ok=False), dict(data, symbol="510500.XSHG"),
+                dict(data, interval_value=5), dict(data, adjust="pre"),
+                dict(data, rows=rows[1:]), dict(data, rows=rows + [rows[-1]]),
+                dict(data, rows=rows[:-1] + [dict(time=end, close=4.0171)]),
+            ):
+                feed.return_value = bad
+                self.assertIsNone(market.fetch_morning_close(code))
+            feed.side_effect = TimeoutError()
+            self.assertIsNone(market.fetch_morning_close(code))
+
     def test_symbols_reject_other_markets_and_instruments_before_fetch(self):
         for code in (
             "600000",

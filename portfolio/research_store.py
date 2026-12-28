@@ -13,6 +13,11 @@ from tools.fetch import _canonical_market_symbol
 DEFAULTS = dict(enabled=False, limit=30, reserve=6, screen=True, screenLimit=20,
                 focusLimit=None, exploreLimit=None)
 OPEN = ("screening", "queued")
+SCREEN_BATCH = 12
+SCREEN_INTERVAL = 300
+SCREEN_FAST = 90
+SCREEN_WAIT = 600
+SCREEN_QUEUE = 2
 EXPIRED = "线索已过期"
 BUDGET = "普通研究额度已用完"
 EXHAUSTED = "今日研究额度已用完"
@@ -274,6 +279,21 @@ def recover(db, now):
     drop(db, now, EXPIRED, "expires<=?", (now,))
 
 
+def screen_pace(db, now):
+    """Re-evaluate new arrivals during cooldown, including after a restart."""
+    count, oldest, pending = db.execute("""SELECT
+        count(*) FILTER(WHERE status='screening'),
+        min(created) FILTER(WHERE status='screening'),
+        count(*) FILTER(WHERE priority='P2' AND (status='queued' OR (status='running' AND started=0)))
+        FROM jobs WHERE status IN ('screening','queued','running') AND expires>?""", (now,)).fetchone()
+    waited = max(0, now - oldest) if count else 0
+    previous = db.execute("SELECT state FROM batches ORDER BY id DESC LIMIT 1").fetchone()
+    fast = (count >= SCREEN_BATCH or waited >= SCREEN_WAIT) and (not previous or previous[0] == "done")
+    return dict(waited=waited, interval=SCREEN_FAST if fast else SCREEN_INTERVAL,
+                pending=pending, full=pending >= SCREEN_QUEUE,
+                busy=bool(previous and previous[0] == "running"))
+
+
 def stats(db, settings, now):
     start = day_start(now)
     out = budget(db,settings,now)
@@ -299,6 +319,7 @@ def stats(db, settings, now):
         coalesce(sum(rejected),0) screenRejected,count(*) FILTER(WHERE state='failed') screenFailed
         FROM batches WHERE started>=? AND started<?""", (start,start+86400)).fetchone()))
     out["screen"] = screen_budget(settings, out["screenCalls"], now)
+    out["screenPace"] = screen_pace(db, now)
     out["focusReason"] = no_budget(out, "P1")
     out["exploreReason"] = no_budget(out, "P2")
     out["dropReasons"] = [dict(row) for row in db.execute("""SELECT message reason,count(*) count

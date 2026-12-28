@@ -105,7 +105,7 @@ def _environment():
     return env
 
 
-def _command(directory, model, env, *, schema=_SCHEMA):
+def _command(directory, model, env, *, schema=_SCHEMA, paper=False):
     executable = shutil.which("codex", path=env["PATH"])
     if not executable:
         raise ResearchError("missing")
@@ -116,6 +116,8 @@ def _command(directory, model, env, *, schema=_SCHEMA):
     # No shell command interpolation, and no model input on the command line.
     bridge = dict(command=sys.executable, args=[str(server), "--research"], enabled_tools=_TOOLS,
                   startup_timeout_sec=15, tool_timeout_sec=60, required=True)
+    if paper:
+        bridge["args"].append("--paper")
     config = "{" + ",".join(k + "=" + json.dumps(v, ensure_ascii=False) for k, v in bridge.items()) + "}"
     args = [executable, "-a", "never", "--search", "exec", "--ignore-user-config",
             "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "-m", model,
@@ -211,6 +213,10 @@ _PAPER_INSTRUCTION = """本次在同一次研究中完成研究报告和本机�
 每个标的本次须用规范完整代码成功查询 quote_book 或 candles，核实现价和时间。相同代码可复用本次查询。盘中量优先比较相同时段，注明单位和时间，不能仅凭早盘量低于全天均量判定缩量。
 模拟买卖前联网核查依据及反证，将实际查阅的公开 HTTPS 原文列在 sources 中。行情失效或核心事实不可核实时不提议买卖。
 仅限沪深人民币普通 A 股和场内 ETF。account 填策略 id，symbol 用 .XSHG 或 .XSHE 完整代码。
+每项拟买入先查 quote_book 的 paperMinBuyPct，按账户 id 读取该限价买入最低交易数量（含佣金）
+所需的最小整数净值百分比。默认按最新价计算，拟买入限价不同须用本机参数 paperLimit 传该限价重算。
+各策略自主决定愿意承担的仓位。最低比例仅说明能否买一手，不是仓位建议。若不愿承担最低仓位、超过
+策略上限或无法核实比例，选 hold 并写明原因。不要机械加仓凑够一手。买入时简述选该比例的依据。
 buy 的 sizePct 是新增模拟净值百分比整数，1 至 maxBuyPct。原有 weightPct 加新增不得超过
 maxPositionPct，每策略每日新买最多 dailyBuys 次。sell 须有 sellable 为真的仓位，sizePct 为可卖
 数量的 1 至 100 整数百分比。买卖 limit 是人民币元正数，股票最多两位小数，ETF 最多三位，与
@@ -803,7 +809,7 @@ def run(task, *, stop, on_started):
         with tempfile.TemporaryDirectory(prefix="superkline-research-") as temp:
             directory = Path(temp)
             paper = _paper_context(task)
-            kwargs = {"schema": _paper_schema(paper, task["symbol"])} if paper else {}
+            kwargs = {"schema": _paper_schema(paper, task["symbol"]), "paper": True} if paper else {}
             args = _command(directory, model, env, **kwargs)
             stdout = _execute(args, directory, env, prompt, stop, on_started)
             verified = set()

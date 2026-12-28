@@ -8,15 +8,16 @@ import time
 from collections import OrderedDict
 from contextlib import closing
 from http.client import HTTPConnection, HTTPException
+from pathlib import Path
 
 from mcp import types
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 from endpoint import LOOPBACK, instance_id
 from holdings import HOME
-from readonly_schema import QUERIES, Page
+from readonly_schema import QUERIES, Book, Page
 
 
 def error(code, message):
@@ -132,9 +133,18 @@ PUBLIC_TOOLS = frozenset(("search_securities", "quote_book", "candles", "company
                           "etf", "market", "news", "news_article", "read_page"))
 
 
-def create_server(*, research=False):
+class PaperBook(Book):
+    """查询公开盘口。paperMinBuyPct 给出各模拟策略买入最低交易数量所需的最小整数仓位百分比（含佣金）。"""
+
+    paperLimit: float | None = Field(default=None, gt=0, le=1_000_000, allow_inf_nan=False,
+                                     description="仅供本机试算的拟买入限价（元），省略时按最新价。")
+
+
+def create_server(*, research=False, paper=False):
     scope = ("后台研究仅可查询公开市场资料。使用任务给定的完整证券代码。" if research else
              "本机 SuperKLine 持仓面板只读查询。问右侧图表时先 current_chart，歧义时不要猜。")
+    if research and paper:
+        scope += "沪深盘口附带本机模拟买入最低比例，仅供独立模拟决策。"
     server = Server("superkline-portfolio", version="1.0", instructions=(
         scope +
         "以证券代码核对市场、价格口径、源时间和账单日期，过期或缺失需说明。"
@@ -144,6 +154,8 @@ def create_server(*, research=False):
     schemas = {**QUERIES, "read_page": Page}
     if research:
         schemas = {k: v for k, v in schemas.items() if k in PUBLIC_TOOLS}
+        if paper:
+            schemas["quote_book"] = PaperBook
     elif not (HOME / "mcp-position-details.enabled").is_file():
         schemas.pop("position_details")
     pages = Pages()
@@ -166,7 +178,21 @@ def create_server(*, research=False):
                 return reply(pages.read(data["cursor"]))
             if research and name == "candles" and data["source"] == "panel":
                 data["source"] = "auto"
+            # A proposed limit belongs only to the local calculator. The panel
+            # and all public feeds still receive just the original query.
+            limit = data.pop("paperLimit", None)
             result = await asyncio.to_thread(query_panel, name, data)
+            if research and paper and name == "quote_book" and result.get("ok") is True:
+                symbol = data["symbol"].replace(".SH", ".XSHG").replace(".SZ", ".XSHE")
+                if symbol.endswith((".XSHG", ".XSHE")) and symbol == result.get("symbol"):
+                    try:
+                        import paper_auto
+
+                        hints = await asyncio.to_thread(paper_auto.minimums, symbol, result.get("last"), limit)
+                    except ImportError:
+                        # A missing optional simulator dependency must not hide the public quote.
+                        hints = {}
+                    result = dict(result, paperMinBuyPct=hints)
             return reply(pages.first(result))
         except ValidationError as exc:
             return reply(error("invalid_query", "请检查参数及证券代码格式。字段 " +
@@ -184,9 +210,12 @@ def reply(payload):
 
 
 async def main():
-    if sys.argv[1:] not in ([], ["--research"]):
-        raise SystemExit("Usage: portfolio_mcp.py [--research]")
-    server = create_server(research=bool(sys.argv[1:]))
+    if sys.argv[1:] not in ([], ["--research"], ["--research", "--paper"]):
+        raise SystemExit("Usage: portfolio_mcp.py [--research [--paper]]")
+    if "--paper" in sys.argv[1:]:
+        # The CLI starts this file from an empty temporary working directory.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    server = create_server(research=bool(sys.argv[1:]), paper="--paper" in sys.argv[1:])
     async with stdio_server() as (reader, writer):
         await server.run(reader, writer, server.create_initialization_options())
 

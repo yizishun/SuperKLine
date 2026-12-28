@@ -26,6 +26,10 @@ def record(db, job):
         return
     report = json.loads(job["report"])
     for row in rows:
+        # Only accepted orders reach the inbox. A restamped lunch snapshot
+        # has passed the close check, so show the bar time, not the feed clock.
+        created = row["created"]
+        close = risk.lunch_close(row["quote_stamp"], created, market.session(created))
         db.execute(
             """INSERT INTO message_inbox(job,symbol,name,stamp,expires,has_buy,reference,quote_stamp,summary,risks)
                VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(job,symbol) DO NOTHING""",
@@ -37,7 +41,7 @@ def record(db, job):
                 row["closes"],
                 row["has_buy"],
                 store._parse_price(row["symbol"], row["reference"]),
-                row["quote_stamp"],
+                close or row["quote_stamp"],
                 report["summary"],
                 report["risks"],
             ),
