@@ -95,6 +95,11 @@ def transaction(write=False):
             db.execute("INSERT OR IGNORE INTO schedule_control(id,settings) VALUES(1,?)",
                        (json.dumps(research_schedule.DEFAULTS),))
             db.commit()
+        if db.execute("PRAGMA user_version").fetchone()[0] < 7:
+            import research_watch
+            db.execute("BEGIN IMMEDIATE")
+            research_watch.upgrade(db)
+            db.commit()
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db
 
@@ -346,7 +351,7 @@ def snapshot(now=None, *, code="", identity=0, selected=0, status="", kind=""):
         data = stats(db, settings, now)
         if status and status not in ("queued","screening","running","done","failed","dropped"):
             raise ValueError("不支持的任务状态。")
-        if kind and kind not in ("manual","news","market","mixed","watch","scheduled"):
+        if kind and kind not in ("manual","news","market","mixed","watch","scheduled","rotation"):
             raise ValueError("不支持的触发来源。")
         filters = {k:v for k,v in (("symbol",symbol(code) if code else ""),("status",status),("kind",kind)) if v}
         where = " WHERE " + " AND ".join(k+"=?" for k in filters) if filters else ""

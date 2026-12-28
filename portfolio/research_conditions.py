@@ -118,7 +118,9 @@ def _prices(db, w, ts, quote, volumes):
         if watch.queue(db, w, ts, "price", key, title, stamp=stamp,
                        price=price, base=base, criteria=list(hits.values())):
             data.update(dict.fromkeys(hits, True))
-    db.execute("UPDATE watches SET runtime=? WHERE id=?", (json.dumps(data), w["id"]))
+    db.execute("""UPDATE watches SET runtime=?,quote=CASE WHEN quoteAt<=? THEN ? ELSE quote END,
+                  quoteAt=max(quoteAt,?),entryPrice=CASE WHEN entryPrice=0 THEN ? ELSE entryPrice END
+                  WHERE id=?""", (json.dumps(data), stamp, price, stamp, price, w["id"]))
 
 
 def _collect(rows, ts, stop):

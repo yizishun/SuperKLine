@@ -95,8 +95,10 @@ class WatchLoop(unittest.TestCase):
         self.assertEqual((snapshot["stats"]["active"], snapshot["stats"]["triggered"]), (2,1))
         self.assertEqual([r["symbol"] for r in store.snapshot(kind="watch")["items"]], [OTHER])
         self.ts += 16
-        self.output = [plan(THIRD, "research"), plan(OTHER, "stop")]
-        self.assertTrue(worker.dispatch(self.stop))
+        self.output = [plan(THIRD, "research"), dict(plan(OTHER, "stop"),reason="公司披露原项目已终止，观察依据失效")]
+        with patch.object(self.model,"side_effect",lambda *a,**kw:dict(self.run_model(*a,**kw),
+                          sources=[dict(title="样例公告",url="https://example.org/notice")],webSearches=1)):
+            self.assertTrue(worker.dispatch(self.stop))
         task = self.model.call_args.args[0]
         self.assertEqual(task["observation"]["sourceSymbol"], CN)
         self.assertEqual(task["watchLimits"]["related"], 0)

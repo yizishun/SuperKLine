@@ -377,14 +377,20 @@ test('research shares panel navigation, closes other views and opens a non-held 
   assert.equal(requests[0].get('symbol'),code)
 })
 
-const policy={enabled:true,capacity:30,related:2,days:7,maxDays:30,cooldown:120,blockDays:30,news:true,newsLimit:20,immediate:true}
+const policy={enabled:true,capacity:30,related:2,days:7,maxDays:30,cooldown:120,blockDays:30,news:true,newsLimit:20,immediate:true,rotation:true,rotationLimit:8}
 const observation={id:42,version:9,symbol:code,market:'CN',name:'证券 <script>',status:'active',sourceId:10,
   sourceSymbol:'000001.XSHE',reason:'等待新公告 <i>',created:now-3600,updated:now,until:now+86400*7,
   lastTrigger:now-20,blockUntil:0,message:'',conditions:[{kind:'news',label:'订单获批',keywords:['中标','合同']},{kind:'price_range',label:'进入目标区间'}],
   latestNews:{title:'公告 <img>',stamp:now-120,reason:'项目获批'},lastJob:17}
 const watch={now,revision:6,settings:policy,researchEnabled:true,monitorEnabled:true,markets:['CN'],
-  stats:{active:2,added:2,triggered:1,stopped:0,expired:1,removed:0,newsCalls:3,normalRemaining:5},
+  stats:{active:2,added:2,triggered:1,stopped:0,expired:1,removed:0,newsCalls:3,normalRemaining:5,
+    changes:1,comparisons:2,paper:1,candidate:1,candidateLimit:50},
+  reviews:[{id:27,market:'CN',status:'done',finished:now-5,name:'AI 观察 · 盘后整理',summary:'保持原名单',changes:[]},
+    {id:26,market:'CN',status:'done',finished:now-150,name:'AI 观察 · 盘中比较',changes:[
+      {reason:'核实披露 <img>',outgoing:{symbol:code,name:'原证券',change:-3.2},incoming:{symbol:'600010.XSHG',name:'新证券',change:1.2}}]}],
   items:[observation,{...observation,id:43,symbol:'AAPL.US',name:'样例',market:'US'},
+    {...observation,id:45,symbol:'600011.XSHG',name:'模拟股票',paper:1},
+    {...observation,id:46,symbol:'600012.XSHG',name:'候补股票',status:'candidate'},
     {...observation,id:44,symbol:'00001.HK',name:'往期',market:'HK',status:'expired'}]}
 
 async function watchApp(t){
@@ -406,7 +412,9 @@ test('research tabs show the independent watch list, market status, and safe eve
   assert.equal(find('#researchWatchTab').getAttribute('aria-pressed'),'true')
   assert.equal(find('#researchSimulation').getAttribute('aria-pressed'),'false')
   assert.equal(requests.length,2)
-  assert.deepEqual([...find('#watchMetrics').querySelectorAll('dd')].map(el=>el.textContent),['2 / 30','2','1','0','1','3 / 20'])
+  assert.deepEqual([...find('#watchMetrics').querySelectorAll('dd')].map(el=>el.textContent),['2','1','0','2 / 8','1','3 / 20'])
+  assert.match(find('#watchCurrent').textContent,/2\/30/)
+  assert.match(find('#watchScope').textContent,/到期 1 只/)
   assert.match(find('#watchBudget').textContent,/剩余 5 次/)
   const rows=find('#watchTable tbody')
   assert.equal(rows.rows.length,2)
@@ -430,6 +438,40 @@ test('research tabs show the independent watch list, market status, and safe eve
   find('#watchCurrent').click()
   assert.match(find('#watchEmpty').textContent,/暂无观察标的/)
   assert.ok(requests.every(r=>!r.body))
+})
+
+test('separate paper and candidate lists, safe comparison details and manual protection',async t=>{
+  const {find,requests,change}=await watchApp(t)
+  const rows=find('#watchTable tbody')
+  find('#watchPaper').click()
+  assert.equal(rows.rows.length,1)
+  assert.match(rows.textContent,/模拟股票/)
+  assert.equal(rows.querySelector('[aria-label^=锁定]'),null)
+  find('#watchBench').click()
+  assert.equal(rows.rows.length,1)
+  assert.match(rows.textContent,/候补股票/)
+  assert.equal(rows.querySelector('[aria-label^=暂停]'),null)
+  find('#watchMoves').click()
+  const reviews=find('#watchReviews tbody')
+  assert.match(reviews.textContent,/未调整.*保持原名单/)
+  assert.match(reviews.textContent,/-3\.20%.*\+1\.20%.*核实披露 <img>/)
+  assert.equal(reviews.querySelector('img'),null)
+  change('#watchFind','600010')
+  assert.equal(reviews.rows.length,1)
+  change('#watchFind','')
+  find('#watchCurrent').click()
+  find('#watchTable [aria-label="锁定 '+code+'"]').click()
+  assert.deepEqual(requests[2].body,{op:'watchAction',id:42,version:9,action:'lock'})
+  requests[2].reply({...watch,items:[{...observation,locked:1,version:10}]})
+  await setImmediate()
+  assert.match(rows.textContent,/已锁定/)
+  find('#watchTable [aria-label="解锁 '+code+'"]').click()
+  assert.deepEqual(requests[3].body,{op:'watchAction',id:42,version:10,action:'unlock'})
+  requests[3].reply(watch)
+  await setImmediate()
+  find('#watchMoves').click()
+  reviews.querySelector('td:last-child button').click()
+  assert.equal(requests[4].path,'research?id=27')
 })
 
 test('source reports link back to observation, filtered research includes observation-triggered jobs',async t=>{
@@ -477,6 +519,11 @@ test('watch policy validates limits, preserves edits during refresh and reloads 
   assert.match(find('#watchNotice').textContent,/0 至 2/)
   assert.equal(requests.length,2)
   change('#watchRelated',1)
+  change('#watchRotationLimit',0)
+  find('#watchSave').click()
+  assert.match(find('#watchNotice').textContent,/1 至 30/)
+  change('#watchRotationLimit',6)
+  find('#watchRotation').click()
   find('#watchNews').click()
   find('#watchImmediate').click()
   tick(30000)
@@ -486,7 +533,7 @@ test('watch policy validates limits, preserves edits during refresh and reloads 
   find('#watchSave').click()
   find('#watchSave').click()
   assert.equal(requests.length,4)
-  const settings={...policy,days:20,related:1,news:false,immediate:false}
+  const settings={...policy,days:20,related:1,news:false,immediate:false,rotation:false,rotationLimit:6}
   assert.deepEqual(requests[3].body,{op:'watchSettings',settings,revision:6})
   requests[3].reject({status:409})
   await setImmediate()

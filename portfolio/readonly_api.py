@@ -141,7 +141,8 @@ async def dispatch(tool, args):
             if args["job_id"]:
                 return failure("invalid_query", "请在研究记录中按编号查看报告。")
             data = await asyncio.to_thread(research_watch.snapshot)
-            items = [r for r in data["items"] if not code or r["symbol"] == code]
+            items = [r for r in data["items"] if not r.get("paper") and (not code or r["symbol"] == code)]
+            data["stats"].pop("paper", None)
             return dict(ok=True, source="本机 AI 观察", observed_at=data["now"], stats=data["stats"],
                         enabled=data["researchEnabled"] and data["settings"]["enabled"],
                         markets=data["markets"], monitorEnabled=data["monitorEnabled"],

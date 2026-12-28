@@ -12,6 +12,7 @@ import research_codex as codex
 import research_conditions as conditions
 import research_leads as leads
 import research_schedule as schedule
+import research_rotation as rotation
 import research_store as store
 import research_watch as watch
 import research_watch_news as watch_news
@@ -22,7 +23,7 @@ import scan_store
 SCREEN_INTERVAL = store.SCREEN_INTERVAL
 _OLDEST_SLOTS = 4
 _EVENTS = {k: threading.Event() for k in ("ingest", "screen", "codex", "urgent", "paper",
-                                           "watch", "watch_news", "schedule")}
+                                           "watch", "watch_news", "schedule", "rotation")}
 _ERRORS = set()
 _CANCEL = threading.Event()
 
@@ -269,6 +270,9 @@ def _refresh(item, ts):
     """Require a fresh, still material price signal. News can stand on its own."""
     if item["kind"] == "manual":
         return True
+    if item["kind"] == "rotation":
+        with store.transaction() as db:
+            return rotation.permitted(db, item, ts)
     if item["kind"] == "scheduled":
         with store.transaction() as db:
             return schedule.permitted(db, item, ts)
@@ -353,6 +357,7 @@ def dispatch(stop, lane=None):
         revision = store.config(db)["revision"]
         original = store.evidence(db,identity)
         scheduled = row["kind"] == "scheduled"
+        rotating = row["kind"] == "rotation"
     try:
         items = _active(original,ts)
         if scheduled and items:
@@ -397,17 +402,23 @@ def dispatch(stop, lane=None):
             if lane == "urgent":
                 _EVENTS["codex"].set()
                 return True
-        # A call remains reserved across external I/O. Count only after Popen.
-        db.execute("UPDATE jobs SET status='running',message='' WHERE id=?",(identity,))
         history = [dict(h) for h in db.execute("""SELECT finished time,summary,conclusion FROM jobs
-            WHERE symbol=? AND market=? AND status='done' ORDER BY finished DESC,id DESC LIMIT ?""",
+            WHERE symbol=? AND market=? AND status='done' AND kind!='rotation' ORDER BY finished DESC,id DESC LIMIT ?""",
             (row["symbol"],row["market"],2 if scheduled else 3))]
         task = dict(symbol=row["symbol"],name=row["name"],market=row["market"],reason=row["reason"],
-                    leads=[] if scheduled else items,history=history)
+                    leads=[] if scheduled or rotating else items,history=history)
         if scheduled:
             lead = items[0]
             task["schedule"] = dict(brief, phase=lead["phase"], day=lead["day"], at=lead["stamp"])
-        guard = watch.prepare(db, task, ts)
+        if rotating:
+            guard = rotation.prepare(db, task, items[0], ts)
+            if not guard:
+                store.drop(db,ts,"名单比较条件已变化","id=?",(identity,))
+                return True
+        else:
+            guard = watch.prepare(db, task, ts)
+        # Reserve the call only after the final checks, count after Popen.
+        db.execute("UPDATE jobs SET status='running',message='' WHERE id=?",(identity,))
         cancel = _CANCEL
         retry_pauses = []
         if any(e["kind"] == "manual" for e in items):
@@ -416,7 +427,7 @@ def dispatch(stop, lane=None):
 
     # Research remains usable if the experimental paper store is offline.
     try:
-        paper = paper_auto.prepare(task,row,ts,revision,scope)
+        paper = None if rotating else paper_auto.prepare(task,row,ts,revision,scope)
         _ERRORS.discard("paperContext")
     except Exception:
         paper = None
@@ -432,14 +443,14 @@ def dispatch(stop, lane=None):
     try:
         report = codex.run(task,stop=cancel,on_started=started)
         try:
-            message = "" if scheduled or _active(items, now()) else "研究期间线索已失效，仅供回顾"
+            message = "" if rotating or scheduled or _active(items, now()) else "研究期间线索已失效，仅供回顾"
         except Exception:
             message = "完成时行情无法复核，仅供回顾"
     except codex.ResearchError as exc:
         message = exc.message
         if exc.code in ("missing","start","auth","limit","config"):
             pause = ("all", 1800)
-        elif exc.code not in ("timeout","stopped"):
+        elif not rotating and exc.code not in ("timeout","stopped"):
             pause = ("urgent" if tier == "P0" else "normal", 300)
     except Exception:
         message = "未取得完整结果，未重复提交。"
@@ -449,7 +460,14 @@ def dispatch(stop, lane=None):
         if report:
             if scheduled and not schedule.permitted(db, items[0], finished, finishing=True):
                 message = "研究期间设置已变化，仅供回顾"
-            paper_auto.stage(db,identity,paper,report,stop.is_set() or cancel.is_set())
+            if rotating:
+                changes = report.pop("changes", [])
+                if report.pop("ignored", False):
+                    message = "调整未通过校验，未执行"
+                elif stop.is_set() or cancel.is_set():
+                    message = "研究已停止，未调整"
+            else:
+                paper_auto.stage(db,identity,paper,report,stop.is_set() or cancel.is_set())
             # Only an explicit successful retry can clear a pre-existing
             # pause. A concurrent completion can't erase another lane's error.
             db.executemany("DELETE FROM dispatch_pauses WHERE lane=? AND until_ts=?",retry_pauses)
@@ -459,7 +477,12 @@ def dispatch(stop, lane=None):
             if not message and not stop.is_set() and not cancel.is_set():
                 db.execute("SAVEPOINT follow_up")
                 try:
-                    watch.apply(db, task, identity, report, finished, guard)
+                    if rotating:
+                        message = rotation.apply(db,items[0],identity,changes,finished,guard)
+                        if message:
+                            db.execute("UPDATE jobs SET message=? WHERE id=?", (message,identity))
+                    else:
+                        watch.apply(db, task, identity, report, finished, guard)
                 except Exception:
                     db.execute("ROLLBACK TO follow_up")
                     db.execute("UPDATE jobs SET message='已保存报告，观察条件未能应用' WHERE id=?", (identity,))
@@ -473,10 +496,10 @@ def dispatch(stop, lane=None):
                 db.execute("""INSERT INTO dispatch_pauses(lane,until_ts,reason) VALUES(?,?,?)
                     ON CONFLICT(lane) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason
                     WHERE excluded.until_ts>=dispatch_pauses.until_ts""", (target,finished+seconds,message))
-    if report:
+    if report and not rotating:
         _EVENTS["paper"].set()
     _EVENTS["codex" if lane == "urgent" else "urgent"].set()
-    if report and report.get("plans"):
+    if report and (rotating or report.get("plans")):
         _EVENTS["watch"].set()
         _EVENTS["watch_news"].set()
     return True
@@ -503,6 +526,10 @@ def _poll(name, stop):
             elif name == "watch":
                 conditions.poll(stop)
                 delay = 30
+            elif name == "rotation":
+                if rotation.poll(now()):
+                    _EVENTS["codex"].set()
+                delay = 30
             elif name == "schedule":
                 if schedule.poll(now()):
                     _EVENTS["codex"].set()
@@ -526,7 +553,7 @@ def _poll(name, stop):
 def health():
     warnings = {"ingest":"接收线索","news":"读取新闻","priority":"读取重点名单","market":"读取行情",
                 "screen":"全市场筛选","codex":"调度普通研究","urgent":"调度紧急研究","watch":"复核观察条件","watch_news":"追踪观察新闻",
-                "schedule":"主动研究调度","paperContext":"模拟账户读取","paper":"模拟决策登记"}
+                "rotation":"观察名单调整","schedule":"主动研究调度","paperContext":"模拟账户读取","paper":"模拟决策登记"}
     parts = [label for key,label in warnings.items() if key in _ERRORS]
     return "、".join(parts) + "暂时异常，正在重试。" if parts else ""
 

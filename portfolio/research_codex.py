@@ -57,7 +57,7 @@ _TEXT = dict(type="string")
 _KINDS = ["price_above", "price_below", "price_range", "rise", "fall", "volume", "time", "news", "risk"]
 _CONDITION = _object(kind=dict(type="string", enum=_KINDS), value=dict(type="number"),
                      upper=dict(type="number"), text=_TEXT, keywords=dict(type="array", items=_TEXT))
-_PLAN = _object(symbol=_TEXT, name=_TEXT, action=dict(type="string", enum=["watch", "research", "stop"]),
+_PLAN = _object(symbol=_TEXT, name=_TEXT, action=dict(type="string", enum=["watch", "research", "urgent", "stop"]),
                 reason=_TEXT, days=dict(type="integer"), conditions=dict(type="array", items=_CONDITION))
 _SCHEMA = _object(summary=_TEXT, conclusion=dict(type="string", enum=["skip", "watch", "review"]),
                   analysis=_TEXT, risks=_TEXT, followUp=_TEXT,
@@ -132,7 +132,7 @@ def _command(directory, model, env, *, schema=_SCHEMA, paper=False):
 _DATA_MARKER = "资料如下。\n"
 _PLAN_FORMAT = """仅在 plans 内，每个代码至多提议一次。symbol 为规范代码，如 600000.XSHG、000001.XSHE、
 00700.HK、AAPL.US，name 用公开简称，reason 用 150 字内说明依据和待证事实，关联股写清联系。
-days 为观察交易日数，0 表示默认 days，最多 maxDays。每项 watch 或 research 给 1 至 4 个
+days 为观察交易日数，0 表示默认 days，最多 maxDays。仅有新公开披露且等下一轮会错过验证窗口，才可将 watch 改为 urgent，请求满员时提前比较。必须附可核实的原文，说明时限，并成功查询该股行情。每项 watch、urgent 或 research 给 1 至 4 个
 可独立触发的 conditions，任一满足就会复核。只选有意义且尚未满足的条件，未用字段给 0、空串或空数组。
 price_above、price_below 的 value 为当地币种价格，price_range 用 value 和 upper 指定下限和上限。
 rise、fall 的 value 是相对加入后首个有效价格的正百分数，3 表示 3%。volume 是当日累计成交量
@@ -157,7 +157,7 @@ sources 仅列实际查阅的公开 HTTPS 原文，最多 6 项。无可核实�
 如果有 observation，结合原观察理由、触发条件和本次新增证据，明确原假设获支持或被推翻的程度。
 plans 是后续研究提议，空数组保持现状。没有 watchLimits 或主标的市场不在 markets 内时返回空数组。
 主标的 conclusion 为 watch 时，给出可执行的 watch 计划，已有条件仍适用时可保持现状。
-已有观察失效时用 stop 结束（conditions 为空数组）。无依据不建观察，trigger 只是待核实的触发线索。
+已有观察失效时用 stop 结束（conditions 为空数组），reason 写清推翻原判断的反证，并附公开原文来源。无依据不建观察，trigger 只是待核实的触发线索。
 发掘可验证的关联公司。只可在 markets 里选至多 related 只，逐一用完整代码成功查询 quote_book 或
 candles 证实标的。关联股通常用 watch，仅 immediate 为真且有紧迫、可核实的催化剂才用 research
 请求立即独立研究。""" + _PLAN_FORMAT
@@ -514,7 +514,8 @@ def _plans(rows, task, verified):
             continue
         symbol, action, conditions = plan["symbol"], plan["action"], plan["conditions"]
         days = plan["days"] or limits["days"]
-        if (symbol in seen or market_for(symbol) not in limits["markets"] or days > limits["maxDays"]
+        if (symbol in seen or (action == "urgent" and symbol not in verified)
+                or market_for(symbol) not in limits["markets"] or days > limits["maxDays"]
                 or any(c["kind"] == "time" and c["value"] > days for c in conditions)
                 or (not limits["news"] and any(c["kind"] in ("news", "risk") for c in conditions))):
             continue
@@ -598,7 +599,7 @@ def _decisions(rows, paper, symbol, verified):
     return accepted, rejected
 
 
-def _report(path, task=None, verified=()):
+def _read_result(path):
     try:
         with path.open("rb") as reader:
             raw = reader.read(65_537)
@@ -607,6 +608,11 @@ def _report(path, task=None, verified=()):
         data = json.loads(raw)
     except (OSError, ValueError, RecursionError):
         raise ResearchError("invalid") from None
+    return data
+
+
+def _report(path, task=None, verified=()):
+    data = _read_result(path)
     if (not isinstance(data, dict) or data.keys() - {"plans", "decisions"} != _SCHEMA["properties"].keys() - {"plans"}
             or data["conclusion"] not in ("skip", "watch", "review")
             or not isinstance(data["sources"], list) or len(data["sources"]) > 10):
@@ -672,7 +678,7 @@ def _market_receipt(args, detail, market):
             and any(type(breadth.get(k)) is int and breadth[k] > 0 for k in ("up", "flat", "down")))
 
 
-def _statistics(stdout, symbol, verified=None, *, market=None):
+def _statistics(stdout, symbol, verified=None, *, market=None, comparison=False):
     # Trust only the CLI's top-level execution events, never counters inside
     # generated text. Keep neither tool arguments nor raw tool transcripts.
     stats = dict(mcpCalls=0, webSearches=0, inputTokens=0, cachedInputTokens=0, outputTokens=0)
@@ -729,9 +735,9 @@ def _statistics(stdout, symbol, verified=None, *, market=None):
         # and a matching symbol in the public MCP response, not just an argument.
         venue = market_for(detail.get("symbol"))
         if (detail.get("ok") is True and venue and detail["symbol"] == _canonical_market_symbol(args["symbol"])):
-            if not symbol and venue == market:
+            if not symbol and (venue == market or comparison):
                 quoted = True
-            if verified is not None and (symbol or venue == market):
+            if verified is not None and (symbol or venue == market or comparison):
                 verified.add(detail["symbol"])
     if not quoted:
         raise ResearchError("mcp")
@@ -805,16 +811,28 @@ def run(task, *, stop, on_started):
     if stop.is_set():
         raise ResearchError("stopped")
     try:
-        prompt, model, env = _prompt(task), _model(), _environment()
+        comparing = "comparison" in task
+        if comparing:
+            import research_rotation as rotation
+            prompt = rotation.prompt(task["comparison"])
+        else:
+            prompt = _prompt(task)
+        model, env = _model(), _environment()
         with tempfile.TemporaryDirectory(prefix="superkline-research-") as temp:
             directory = Path(temp)
             paper = _paper_context(task)
             kwargs = {"schema": _paper_schema(paper, task["symbol"]), "paper": True} if paper else {}
+            if comparing:
+                kwargs = {"schema": rotation.SCHEMA}
             args = _command(directory, model, env, **kwargs)
             stdout = _execute(args, directory, env, prompt, stop, on_started)
             verified = set()
-            stats = _statistics(stdout, task["symbol"], verified, market=task["market"])
-            report = _report(directory / "report.json", task, verified)
+            stats = _statistics(stdout, task["symbol"], verified, market=task["market"], comparison=comparing)
+            path = directory / "report.json"
+            if comparing:
+                report = rotation.result(_read_result(path), task["comparison"], verified, stats["webSearches"])
+            else:
+                report = _report(path, task, verified)
             if not stats["webSearches"]:
                 report["risks"] += "\n未记录到联网搜索，外部证据有待核对。"
             return dict(report, **stats, model=model, reasoningEffort="medium")

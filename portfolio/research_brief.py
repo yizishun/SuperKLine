@@ -38,8 +38,8 @@ def _observations(market, ts):
                 or research_watch.config(db)["settings"]["enabled"] is not True):
             return []
         rows = db.execute("""SELECT DISTINCT symbol FROM watches
-            WHERE status='active' AND market=? AND created<=? AND since<=?
-              AND typeof(until)='integer' AND until>?
+            WHERE status='active' AND NOT paper AND market=? AND created<=? AND since<=?
+              AND typeof(until)='integer' AND (until>? OR locked)
             ORDER BY symbol LIMIT 100""", (market, ts, ts, ts))
         return _rotate([code for code, in rows if code != "00000.HK" and market_for(code) == market], ts)
 

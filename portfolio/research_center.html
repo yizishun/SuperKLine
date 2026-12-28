@@ -206,7 +206,7 @@
         </select>
         <select id="researchKind" aria-label="筛选触发来源">
           <option value="">全部来源</option><option value="market">行情</option><option value="news">新闻</option>
-          <option value="watch">AI 观察</option><option value="scheduled">主动研究</option>
+          <option value="watch">AI 观察</option><option value="rotation">名单比较</option><option value="scheduled">主动研究</option>
           <option value="mixed">多来源</option><option value="manual">手动</option>
         </select>
         <div class="tools lookup">
@@ -249,7 +249,7 @@ window.portfolioResearch=(()=>{
   const table=$('#researchTable'),body=table.querySelector('tbody'),article=$('#researchArticle');
   const statuses={queued:'待 Codex',running:'研究中',done:'已完成',failed:'失败',dropped:'已放弃',screening:'待初筛'};
   const stages=$('#researchQueue').querySelectorAll('button');
-  const kinds={market:'行情',news:'新闻',mixed:'多来源',manual:'手动',watch:'AI 观察',scheduled:'主动研究'};
+  const kinds={market:'行情',news:'新闻',mixed:'多来源',manual:'手动',watch:'AI 观察',rotation:'名单比较',scheduled:'主动研究'};
   const conclusions={skip:'暂不跟进',watch:'继续关注',review:'需要复核'};
   const clock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',
     hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
@@ -257,7 +257,7 @@ window.portfolioResearch=(()=>{
   const pending=item=>['queued','running','screening'].includes(item.status);
   const recordsTab=$('#researchRecordsTab');
   const watch={tab:$('#researchWatchTab'),view:$('#researchWatch'),path:'research?watch=1',
-    ...window.createResearchWatch({load,selectDetail,selectScope,stamp,metricGrid})};
+    ...window.createResearchWatch({load,selectDetail,selectScope,stamp,metricGrid,statuses})};
   const plan={tab:$('#researchScheduleTab'),view:$('#researchSchedule'),path:'research?schedule=1',
     ...window.createResearchSchedule({load,selectDetail,scheduledRecords,stamp,metricGrid,statuses,pending,taskRow})};
   const paper=Object.assign(window.createPaperTrading({load,stamp,metricGrid,selectDetail}),{
@@ -435,7 +435,7 @@ window.portfolioResearch=(()=>{
     const row=el('tr',''),stock=el('td',''),action=el('td','');
     const name=el('button',item.name||item.symbol),link=el('button',item.status==='done'?'报告':'详情');
     link.onclick=()=>selectDetail(item.id);
-    name.onclick=item.kind==='scheduled'?link.onclick:()=>selectScope(item.symbol);
+    name.onclick=!item.symbol?link.onclick:()=>selectScope(item.symbol);
     link.setAttribute('aria-label','查看 '+(item.symbol||item.name)+' '+link.textContent);
     name.disabled=link.disabled=!!writing;
     stock.append(name);
@@ -667,7 +667,7 @@ window.portfolioResearch=(()=>{
     if(writing)return;
     section?.leave?.();
     if(section)filter.value=kind.value='';
-    if(source||code&&kind.value==='scheduled')kind.value=source;
+    if(source||code&&['rotation','scheduled'].includes(kind.value))kind.value=source;
     section=null;
     scope=symbol.value=code;
     feedback.textContent='';
@@ -689,7 +689,7 @@ window.portfolioResearch=(()=>{
     else selectScope(code);
   }
   kind.onchange=filter.onchange=()=>{
-    if(kind.value==='scheduled'&&scope)selectScope('');
+    if(['rotation','scheduled'].includes(kind.value)&&scope)selectScope('');
     else {tasks();load()}
   };
   for(const button of stages)button.onclick=()=>{
