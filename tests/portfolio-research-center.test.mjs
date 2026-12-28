@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom'
 
 const read=file=>readFileSync(new URL('../portfolio/'+file,import.meta.url),'utf8')
 const page=read('research_center.html').replace('<!-- monitor -->',()=>read('monitor.html'))
+  .replace('<!-- paper-compare -->',()=>read('paper_compare.html'))
   .replace('<!-- research-hub -->',()=>read('research_hub.html'))
   .replace('<!-- research-watch -->',()=>read('research_watch.html'))
   .replace('<!-- research-schedule -->',()=>read('research_schedule.html'))
@@ -1432,4 +1433,68 @@ test('research overview, independent position history, calendar grouping and bac
   find('#agendaRules').click()
   assert.match(find('#agendaBody').textContent,/9\.5/)
   assert.ok(requests.every(r=>!r.body))
+})
+
+test('strategy comparison rebases on the prior close, keeps gaps and never counts open positions as wins',async t=>{
+  const {w,find,requests}=app(t)
+  find('#researchToggle').click()
+  find('#researchPaperGroup').click()
+  find('#researchCompareTab').click()
+  assert.equal(requests.at(-1).path,'research?compare=1')
+  const days=Array.from({length:7},(_,n)=>'2026-02-0'+(n+1))
+  const s={id:'free',name:'自由投资',values:[100,100,105,95,105,104,110],fees:[0,0,0,0,1000,5000],closed:[],used:12}
+  const comparison={days,strategies:[s,{...s,id:'event',name:'事件驱动',values:[100,101,null,102,99,101,102],
+    closed:[{day:days[1],pnl:1000,days:1},{day:days[4],pnl:-500,days:3}]}],
+    indices:[{id:'sh000300',name:'沪深300',values:[100,100,100,100,100,100,107]},
+      {id:'sh000905',name:'中证500',values:[100,100,100,100,100,100,106]}]}
+  requests.at(-1).reply({comparison})
+  await setImmediate()
+  assert.equal(find('#researchPaperNav').hidden,false)
+  assert.equal(find('#compareGraph').querySelectorAll('path').length,3)
+  assert.match(find('#compareNote').textContent,/留空/)
+  assert.equal(find('#paperCompare thead tr').children.length,7)
+  find('#compareMode button[data-view="all"]').click()
+  assert.match(find('#paperCompare tbody tr').textContent,/自由投资.*\+10.00%.*\+3.00.*-9.52%0——/)
+  assert.match(find('#paperCompare tbody tr:last-child').textContent,/50.00%2.00/)
+  find('#compareRange button').click()
+  assert.match(find('#paperCompare tbody tr:last-child').textContent,/0.00%—3.00/)
+  const base=find('#compareBase')
+  base.value='sh000905'
+  base.dispatchEvent(new w.Event('change'))
+  assert.equal(find('#compareGraph').querySelectorAll('path').length,4)
+  assert.match(find('#paperCompare tbody tr').textContent,/\+4.00/)
+  find('#compareIndices button').click()
+  assert.equal(find('#compareGraph').querySelectorAll('path').length,3)
+  find('#compareGraph').dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowLeft'}))
+  assert.match(find('#compareDate').textContent,/02-06/)
+  assert.ok(requests.every(r=>!r.body))
+})
+
+test('a manual daily review keeps drafts, pending guard, escaped trade rationale and history',async t=>{
+  const {find,requests,w,change}=await scheduleApp(t)
+  assert.equal(find('#recapRun').disabled,true)
+  find('#researchRefresh').click()
+  requests.at(-1).reply({...scheduled,now:now+63000})
+  await setImmediate()
+  change('#scheduleMarkets input[type=time]','08:46')
+  const day='2026-02-02',job={id:63,day,status:'running',finished:scheduled.now}
+  find('#recapRun').click()
+  assert.deepEqual(requests.at(-1).body,{op:'recap',day})
+  requests.at(-1).reply({...scheduled,recaps:[job]})
+  await setImmediate()
+  assert.equal(find('#recapRun').disabled,true)
+  assert.equal(find('#scheduleMarkets input[type=time]').value,'08:46')
+  find('#researchRefresh').click()
+  requests.at(-1).reply({...scheduled,recaps:[{...job,status:'done',available:true}]})
+  await setImmediate()
+  find('#recapVersions button').click()
+  assert.equal(requests.at(-1).path,'research?id=63')
+  requests.at(-1).reply({...marketDetail,item:{...marketJob,id:63,kind:'recap'},recap:{day,job:63,stamp:scheduled.now,
+    facts:{indices:{'沪深300':1},strategies:[{id:'free',name:'自由投资',daily:-1,total:-1,excess:-2}],
+      fills:[{id:5,account:'free',symbol:code,side:'buy',price:10,close:9,reason:'情况 <img>',invalidIf:'延期'}],examples:[],skippedCount:0},
+    body:{market:'盘面',skipped:'待观察',lesson:'复核',next:'成交量',strategies:[{id:'free',text:'观察波动'}],trades:[{id:5,text:'假设待核实'}]}}})
+  await setImmediate()
+  assert.match(find('#researchArticle').textContent,/假设待核实.*情况 <img>.*延期.*下一交易日核对.*成交量/)
+  assert.equal(w.document.querySelectorAll('#researchArticle img').length,0)
+  assert.equal(requests.filter(r=>r.body).length,1)
 })

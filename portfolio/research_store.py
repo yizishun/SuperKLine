@@ -110,6 +110,9 @@ def transaction(write=False):
                     status TEXT,PRIMARY KEY(slot,account,symbol,origin));
                 CREATE INDEX IF NOT EXISTS by_slot_time ON review_slots(stamp);
                 PRAGMA user_version=8; COMMIT;""")
+        if db.execute("PRAGMA user_version").fetchone()[0] < 9:
+            import research_recap
+            db.executescript("BEGIN IMMEDIATE;" + research_recap.SCHEMA + "COMMIT;")
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db
 
@@ -361,7 +364,7 @@ def snapshot(now=None, *, code="", identity=0, selected=0, status="", kind=""):
         data = stats(db, settings, now)
         if status and status not in ("queued","screening","running","done","failed","dropped"):
             raise ValueError("不支持的任务状态。")
-        if kind and kind not in ("manual","news","market","mixed","watch","scheduled","rotation","portfolio","position","planning"):
+        if kind and kind not in ("manual","news","market","mixed","watch","scheduled","rotation","portfolio","position","planning","recap"):
             raise ValueError("不支持的触发来源。")
         filters = {k:v for k,v in (("symbol",symbol(code) if code else ""),("status",status),("kind",kind)) if v}
         where = " WHERE " + " AND ".join(k+"=?" for k in filters) if filters else ""

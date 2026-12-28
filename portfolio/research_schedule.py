@@ -4,6 +4,7 @@ import json
 import re
 import time
 
+import research_recap
 import research_calendar as calendar
 import research_store as store
 import scan_store
@@ -192,4 +193,4 @@ def snapshot(ts=None):
         warning = "、".join(unknown)+"交易日历需更新，主动研究已暂停。" if unknown else ""
         return dict(now=ts,revision=state["revision"],settings=state["settings"],
                     researchEnabled=parent["settings"]["enabled"],markets=list(scope),
-                    stats=stats,slots=slots,items=items,error=warning)
+                    stats=stats,slots=slots,items=items,error=warning,recaps=research_recap.history(db))

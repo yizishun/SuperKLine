@@ -66,6 +66,8 @@ import research_store
 import research_schedule
 import research_watch
 import research_hub
+import research_recap
+import paper_performance
 import research_worker
 import scan_priority
 import scan_store
@@ -538,6 +540,11 @@ async def monitor(request):
 
 def research_action(body, code, identity, status, kind, watch=False, schedule=False):
     selected = 0
+    if body is not None and body.get("op")=="recap":
+        with research_store.transaction(True) as db:
+            selected=research_recap.enqueue(db,body,int(time.time()))
+        research_worker.wake()
+        return dict(research_schedule.snapshot(),selectedId=selected)
     if schedule or (body is not None and body.get("op") == "scheduleSettings"):
         if body is not None:
             with research_store.transaction(True) as db:
@@ -560,6 +567,9 @@ def research_action(body, code, identity, status, kind, watch=False, schedule=Fa
     data = research_store.snapshot(code=code,identity=identity,selected=selected,status=status,kind=kind)
     try:
         paper_auto.annotate(data,identity)
+        if identity:
+            with research_store.transaction() as db:
+                data["recap"]=research_recap.detail(db,identity)
     except (sqlite3.Error, OSError, ValueError):
         data["paperError"] = "本机模拟记录暂不可用。"
     if not identity:
@@ -580,6 +590,8 @@ async def research(request):
             if not isinstance(body,dict):
                 return error("研究请求无效。")
         query = request.query_params
+        if query.get("compare")=="1" and body is None:
+            return JSONResponse(await asyncio.to_thread(paper_performance.snapshot,int(time.time())))
         if query.get("hub")=="1" and body is None:
             data=await asyncio.to_thread(research_hub.snapshot,int(time.time()))
             return JSONResponse(dict(data,error=research_worker.health()))
@@ -670,6 +682,7 @@ def application(host, root):
     page = page.replace("<!-- event-center -->", (BASE / "event_center.html").read_text(), 1)
     page = page.replace("<!-- research-center -->", (BASE / "research_center.html").read_text(), 1)
     page = page.replace("<!-- monitor -->", (BASE / "monitor.html").read_text(), 1)
+    page = page.replace("<!-- paper-compare -->", (BASE / "paper_compare.html").read_text(), 1)
     page = page.replace("<!-- research-hub -->", (BASE / "research_hub.html").read_text(), 1)
     page = page.replace("<!-- research-watch -->", (BASE / "research_watch.html").read_text(), 1)
     page = page.replace("<!-- research-schedule -->", (BASE / "research_schedule.html").read_text(), 1)

@@ -7,6 +7,7 @@ import { JSDOM } from 'jsdom'
 const read=file=>readFileSync(new URL('../portfolio/'+file,import.meta.url),'utf8')
 const page=read('research_center.html')
   .replace('<!-- monitor -->',()=>read('monitor.html'))
+  .replace('<!-- paper-compare -->',()=>read('paper_compare.html'))
   .replace('<!-- research-hub -->',()=>read('research_hub.html'))
   .replace('<!-- research-watch -->',()=>read('research_watch.html'))
   .replace('<!-- research-schedule -->',()=>read('research_schedule.html'))

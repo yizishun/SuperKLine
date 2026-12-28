@@ -89,6 +89,11 @@ def transaction(ts, *, read_only=False):
             db.commit()
         if db.execute("PRAGMA user_version").fetchone()[0] < 5:
             db.executescript("BEGIN IMMEDIATE;" + plans.SCHEMA + "COMMIT;")
+        if db.execute("PRAGMA user_version").fetchone()[0] < 6:
+            import paper_evidence
+            db.executescript("BEGIN IMMEDIATE;" + paper_evidence.SCHEMA)
+            paper_evidence.backfill(db, ts)
+            db.commit()
         db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
         yield db
 

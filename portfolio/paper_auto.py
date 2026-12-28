@@ -13,6 +13,7 @@ import time
 
 import paper_market as market
 import paper_plans as plans
+import paper_evidence
 import paper_messages
 import paper_records as records
 import paper_risk as risk
@@ -437,5 +438,6 @@ def drain(now=time.time):
                 reason = "该股复核已暂停或设置已变化" if proposal["symbol"] in paused else blocked
                 _record(ledger, job, guard, proposal, books.get(proposal["symbol"]), ts, reason)
             paper_messages.record(ledger, job)
+            paper_evidence.capture(ledger,job,research.evidence(db,job["id"]),guard,books,ts)
         db.execute("DELETE FROM paper_queue WHERE job=?", (job["id"],))
     return True

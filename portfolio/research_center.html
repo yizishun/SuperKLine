@@ -150,6 +150,7 @@
     <nav class="hubNav" id="researchPaperNav" aria-label="模拟投资" hidden>
       <button id="researchSimulation" aria-controls="paperTrading">账户交易</button>
       <button id="researchPositionsTab" aria-controls="researchPositions">持仓管理</button>
+      <button id="researchCompareTab" aria-controls="paperCompare">策略对比</button>
     </nav>
     <nav class="hubNav" id="researchTasksNav" aria-label="研究任务" hidden>
       <button id="researchRecordsTab" aria-controls="researchList">研究记录</button>
@@ -162,6 +163,7 @@
     <div id="monitor" aria-label="后台盯盘" hidden><!-- monitor --></div>
     <div id="researchWatch" hidden><!-- research-watch --></div>
     <div id="researchSchedule" hidden><!-- research-schedule --></div>
+    <div id="paperCompare" hidden><!-- paper-compare --></div>
     <div id="paperTrading" hidden><!-- paper-trading --></div>
     <div id="messageCenter" hidden><!-- message-center --></div>
     <section id="researchPolicy" aria-label="调用设置" hidden>
@@ -223,7 +225,7 @@
         </select>
         <select id="researchKind" aria-label="筛选触发来源">
           <option value="">全部来源</option><option value="market">行情</option><option value="news">新闻</option>
-          <option value="watch">AI 观察</option><option value="rotation">名单比较</option><option value="scheduled">主动研究</option>
+          <option value="watch">AI 观察</option><option value="rotation">名单比较</option><option value="scheduled">主动研究</option><option value="recap">补做复盘</option>
           <option value="position">持仓复核</option><option value="portfolio">批量复核</option><option value="planning">补录计划</option>
           <option value="mixed">多来源</option><option value="manual">手动</option>
         </select>
@@ -267,7 +269,7 @@ window.portfolioResearch=(()=>{
   const table=$('#researchTable'),body=table.querySelector('tbody'),article=$('#researchArticle');
   const statuses={queued:'待 Codex',running:'研究中',done:'已完成',failed:'失败',dropped:'已放弃',screening:'待初筛'};
   const stages=$('#researchQueue').querySelectorAll('button');
-  const kinds={market:'行情',news:'新闻',mixed:'多来源',manual:'手动',watch:'AI 观察',rotation:'名单比较',scheduled:'主动研究',position:'持仓复核',portfolio:'批量复核',planning:'补录计划'};
+  const kinds={market:'行情',news:'新闻',mixed:'多来源',manual:'手动',watch:'AI 观察',rotation:'名单比较',scheduled:'主动研究',position:'持仓复核',portfolio:'批量复核',planning:'补录计划',recap:'补做复盘'};
   const conclusions={skip:'暂不跟进',watch:'继续关注',review:'需要复核'};
   const clock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',
     hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
@@ -304,10 +306,12 @@ window.portfolioResearch=(()=>{
       notify(conflict?'设置已变更，请重载后再修改。':'未收到保存结果，请刷新核对。',true);
     }
   };
-  const sections=[home,monitor,watch,plan,paper,positions,agenda,policy,messages];
+  const compare={tab:$('#researchCompareTab'),view:$('#paperCompare'),path:'research?compare=1',
+    ...window.createPaperCompare({stamp})};
+  const sections=[home,monitor,watch,plan,paper,positions,compare,agenda,policy,messages];
   const tasksGroup=$('#researchTasksGroup'),paperGroup=$('#researchPaperGroup');
   function syncNav(){
-    const inPaper=!id&&(section===paper||section===positions);
+    const inPaper=!id&&(section===paper||section===positions||section===compare);
     const inTasks=!!id||!section||section===plan||section===agenda||section===policy;
     paperGroup.setAttribute('aria-pressed',String(inPaper));
     tasksGroup.setAttribute('aria-pressed',String(inTasks));
@@ -531,7 +535,7 @@ window.portfolioResearch=(()=>{
   function showDetail(){
     const {item,report,leads}=detail;
     const stock=[...new Set([item.name,item.symbol].filter(Boolean))].join(' ');
-    const lines=[el('h3',stock+' · '+(conclusions[report?.conclusion]||statuses[item.status])),
+    const lines=[el('h3',stock+' · '+(item.kind==='recap'?statuses[item.status]:conclusions[report?.conclusion]||statuses[item.status])),
       el('small',[item.priority,kinds[item.kind],statuses[item.status],'创建于 '+stamp(item.created)+' 北京时间',
         item.started&&'启动 '+stamp(item.started),item.finished&&'结束 '+stamp(item.finished),
         pending(item)&&item.expires&&'有效至 '+stamp(item.expires)].filter(Boolean).join(' · '))];
@@ -545,7 +549,8 @@ window.portfolioResearch=(()=>{
         attribution.append(el('small',[model,effort].filter(Boolean).join(' · ')));
         lines.push(attribution);
       }
-      section('结论',report.summary);
+      if(detail.recap)lines.push(...plan.review(detail.recap,item.kind==='recap'));
+      if(item.kind!=='recap')section('结论',report.summary);
       section('研究分析',report.analysis);
       section('风险与反证',report.risks);
       section('后续关注',report.followUp);
@@ -719,7 +724,7 @@ window.portfolioResearch=(()=>{
     if(writing)return;
     section?.leave?.();
     if(section)filter.value=kind.value='';
-    if(source||code&&['rotation','scheduled','portfolio','planning'].includes(kind.value))kind.value=source;
+    if(source||code&&['rotation','scheduled','portfolio','planning','recap'].includes(kind.value))kind.value=source;
     section=null;
     scope=symbol.value=code;
     feedback.textContent='';
@@ -741,7 +746,7 @@ window.portfolioResearch=(()=>{
     else selectScope(code);
   }
   kind.onchange=filter.onchange=()=>{
-    if(['rotation','scheduled','portfolio','planning'].includes(kind.value)&&scope)selectScope('');
+    if(['rotation','scheduled','portfolio','planning','recap'].includes(kind.value)&&scope)selectScope('');
     else {tasks();load()}
   };
   for(const button of stages)button.onclick=()=>{

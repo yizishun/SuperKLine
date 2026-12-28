@@ -7,6 +7,8 @@ from contextlib import asynccontextmanager
 
 import paper_auto
 import paper_worker
+import paper_evidence
+import research_recap
 import research_brief
 import research_hub
 import research_codex as codex
@@ -25,7 +27,7 @@ import scan_store
 SCREEN_INTERVAL = store.SCREEN_INTERVAL
 _OLDEST_SLOTS = 4
 _EVENTS = {k: threading.Event() for k in ("ingest", "screen", "codex", "urgent", "paper",
-                                           "watch", "watch_news", "schedule", "rotation")}
+                                           "watch", "watch_news", "schedule", "rotation", "samples", "paths")}
 _ERRORS = set()
 _CANCEL = threading.Event()
 
@@ -272,6 +274,8 @@ def _refresh(item, ts):
     """Require a fresh, still material price signal. News can stand on its own."""
     if item["kind"] == "manual":
         return True
+    if item["kind"]=="recap":
+        return True
     if item["kind"] in ("position","portfolio"):
         with store.transaction() as db:
             return positions.permitted(db,item,ts)
@@ -361,6 +365,7 @@ def dispatch(stop, lane=None):
         identity = row["id"]
         revision = store.config(db)["revision"]
         original = store.evidence(db,identity)
+        standalone = row["kind"] == "recap"
         scheduled = row["kind"] == "scheduled"
         rotating = row["kind"] == "rotation"
         grouped = row["kind"] == "portfolio"
@@ -410,14 +415,19 @@ def dispatch(stop, lane=None):
                 _EVENTS["codex"].set()
                 return True
         history = [dict(h) for h in db.execute("""SELECT finished time,summary,conclusion FROM jobs
-            WHERE symbol=? AND market=? AND status='done' AND kind NOT IN ('rotation','portfolio','planning') ORDER BY finished DESC,id DESC LIMIT ?""",
+            WHERE symbol=? AND market=? AND status='done' AND kind NOT IN ('rotation','portfolio','planning','recap') ORDER BY finished DESC,id DESC LIMIT ?""",
             (row["symbol"],row["market"],2 if scheduled else 3))]
         task = dict(symbol=row["symbol"],name=row["name"],market=row["market"],reason=row["reason"],
                     leads=[] if scheduled or rotating else items,history=history)
         if scheduled:
             lead = items[0]
             task["schedule"] = dict(brief, phase=lead["phase"], day=lead["day"], at=lead["stamp"])
-        if grouped:
+            if row["market"]=="CN" and lead["phase"] in ("pre","post"):
+                task["previousDaily"]=research_recap.previous(db,lead["day"])
+        if standalone:
+            guard=None
+            task["standalone"]=True
+        elif grouped:
             guard=None
             task["review"]=dict(pairs=positions.batch(db,items[0],ts),phase=items[0]["phase"])
         elif rotating:
@@ -437,12 +447,27 @@ def dispatch(stop, lane=None):
 
     # Research remains usable if the experimental paper store is offline.
     try:
-        paper = None if rotating else paper_auto.prepare(task,row,ts,revision,scope)
+        paper = None if rotating or standalone else paper_auto.prepare(task,row,ts,revision,scope)
         _ERRORS.discard("paperContext")
     except Exception:
         paper = None
         task.pop("paper",None)
         _ERRORS.add("paperContext")
+
+    if not paper:
+        task.pop("previousDaily",None)
+    if standalone or (scheduled and paper and items[0]["phase"]=="post"):
+        try:
+            facts=research_recap.facts(items[0]["day"],ts)
+        except Exception:
+            facts=None
+        if facts:
+            task["dailyFacts"]=facts
+        elif standalone:
+            with store.transaction(True) as db:
+                db.execute("UPDATE jobs SET status='failed',message='模拟账本或收盘记录不可用',finished=? WHERE id=?",
+                           (now(),identity))
+            return True
 
     if grouped and not paper:
         with store.transaction(True) as db:
@@ -459,14 +484,14 @@ def dispatch(stop, lane=None):
     try:
         report = codex.run(task,stop=cancel,on_started=started)
         try:
-            message = "" if rotating or scheduled or _active(items, now()) else "研究期间线索已失效，仅供回顾"
+            message = "" if standalone or rotating or scheduled or _active(items, now()) else "研究期间线索已失效，仅供回顾"
         except Exception:
             message = "完成时行情无法复核，仅供回顾"
     except codex.ResearchError as exc:
         message = exc.message
         if exc.code in ("missing","start","auth","limit","config"):
             pause = ("all", 1800)
-        elif not rotating and exc.code not in ("timeout","stopped"):
+        elif not standalone and not rotating and exc.code not in ("timeout","stopped"):
             pause = ("urgent" if tier == "P0" else "normal", 300)
     except Exception:
         message = "未取得完整结果，未重复提交。"
@@ -474,6 +499,9 @@ def dispatch(stop, lane=None):
     finished = now()
     with store.transaction(True) as db:
         if report:
+            daily=report.pop("daily",None)
+            if daily and "dailyFacts" in task:
+                research_recap.save(db,identity,task["dailyFacts"],daily,finished)
             if scheduled and not schedule.permitted(db, items[0], finished, finishing=True):
                 message = "研究期间设置已变化，仅供回顾"
             if rotating:
@@ -482,7 +510,7 @@ def dispatch(stop, lane=None):
                     message = "调整未通过校验，未执行"
                 elif stop.is_set() or cancel.is_set():
                     message = "研究已停止，未调整"
-            else:
+            elif not standalone:
                 paper_auto.stage(db,identity,paper,report,stop.is_set() or cancel.is_set())
             # Only an explicit successful retry can clear a pre-existing
             # pause. A concurrent completion can't erase another lane's error.
@@ -490,7 +518,7 @@ def dispatch(stop, lane=None):
             db.execute("""UPDATE jobs SET status='done',message=?,finished=?,summary=?,conclusion=?,report=?
                           WHERE id=?""", (message,finished,report["summary"],report["conclusion"],
                                           json.dumps(report,ensure_ascii=False),identity))
-            if not message and not stop.is_set() and not cancel.is_set():
+            if not standalone and not message and not stop.is_set() and not cancel.is_set():
                 db.execute("SAVEPOINT follow_up")
                 try:
                     if rotating:
@@ -512,7 +540,7 @@ def dispatch(stop, lane=None):
                 db.execute("""INSERT INTO dispatch_pauses(lane,until_ts,reason) VALUES(?,?,?)
                     ON CONFLICT(lane) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason
                     WHERE excluded.until_ts>=dispatch_pauses.until_ts""", (target,finished+seconds,message))
-    if report and not rotating:
+    if report and not rotating and not standalone:
         _EVENTS["paper"].set()
     _EVENTS["codex" if lane == "urgent" else "urgent"].set()
     if report and (rotating or report.get("plans")):
@@ -523,15 +551,28 @@ def dispatch(stop, lane=None):
 
 def _poll(name, stop):
     event = _EVENTS[name]
+    attempts = {}
+    pending_context = True
     while not stop.is_set():
         event.clear()
         if stop.is_set():
             break
         try:
-            if name == "paper":
+            if name=="samples":
+                if "CN" in scan_store.market_scope():
+                    paper_evidence.sample(now())
+                delay=5
+            elif name=="paths":
+                if pending_context:
+                    pending_context=paper_evidence.restore_context(now())
+                enabled="CN" in scan_store.market_scope()
+                more=enabled and paper_evidence.collect_close(now(),attempts)
+                delay=10 if more or pending_context else 900
+            elif name == "paper":
                 # Only entries committed with a new report can reach the ledger.
                 while not stop.is_set() and paper_auto.drain(now):
                     paper_worker.wake_from_thread()
+                    _EVENTS["samples"].set()
                 delay = 6
             elif name in ("codex","urgent"):
                 lane = "urgent" if name == "urgent" else "normal"
@@ -570,7 +611,7 @@ def _poll(name, stop):
 
 
 def health():
-    warnings = {"ingest":"接收线索","news":"读取新闻","priority":"读取重点名单","market":"读取行情",
+    warnings = {"samples":"模拟盘口留档","paths":"模拟日线留档","ingest":"接收线索","news":"读取新闻","priority":"读取重点名单","market":"读取行情",
                 "screen":"全市场筛选","codex":"调度普通研究","urgent":"调度紧急研究","watch":"复核观察条件","watch_news":"追踪观察新闻",
                 "rotation":"观察名单调整","schedule":"主动研究调度","paperContext":"模拟账户读取","paper":"模拟决策登记"}
     parts = [label for key,label in warnings.items() if key in _ERRORS]

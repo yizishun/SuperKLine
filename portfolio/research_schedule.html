@@ -1,4 +1,20 @@
 <style>
+#recapBar .tools { flex-wrap:nowrap; }
+#recapBar #recapDay { width:140px; min-width:0; }
+#recapBar input { padding:4px 6px; font:inherit; }
+#recapVersions { display:flex; gap:4px 15px; flex-wrap:wrap; }
+#recapVersions button { padding:4px 0; color:#b74d00; }
+#recapStatus { line-height:1.8; }
+#researchArticle .reviewRow { display:grid; grid-template-columns:175px minmax(0,1fr); gap:4px 16px; padding:9px 0; border-bottom:1px solid var(--border); }
+#researchArticle .reviewRow p { margin:0; }
+#researchArticle .reviewRow small { display:block; font-variant-numeric:tabular-nums; }
+#researchArticle .reviewRow b { font-size:12px; font-weight:600; }
+#researchArticle .reviewIndices { display:flex; flex-wrap:wrap; column-gap:16px; font-size:12px; padding:5px 0; border-block:1px solid var(--border); }
+#researchArticle .reviewIndices b { font-weight:550; margin-left:6px; }
+@media(max-width:600px){
+  #researchArticle .reviewRow { grid-template-columns:1fr; }
+  #researchArticle .reviewRow small { display:inline; margin-left:10px; }
+}
 #researchSchedule .controls { padding-bottom:3px; }
 #researchSchedule .rules { padding-top:6px; line-height:1.6; }
 #researchSchedule .rules .help { margin-top:3px; }
@@ -59,6 +75,16 @@
   <p class="help">交易所离线日历覆盖 A 股、港股 2026–2027 年，美股 2026–2028 年。超出范围会暂停并提示更新。半日市跳过午间研究，盘后研究按收市提前的时长同步提前。</p>
   <p class="help">每次启动使用 1 次 Codex 重点研究额度，不占紧急预留。今日统计只计主动研究，剩余额度与其他重点研究共用，每日按北京时间归零。</p>
 </details>
+<div class="barline" id="recapBar">
+  <h2>A 股每日复盘</h2><small>自动模拟</small>
+  <div class="tools">
+    <input type="date" id="recapDay" aria-label="复盘交易日">
+    <button class="btn" id="recapRun">补做复盘</button>
+  </div>
+</div>
+<div id="recapVersions"></div>
+<div id="recapStatus" role="status"></div>
+<p class="help">开启自动模拟后，复盘随 A 股盘后研究生成。单独补做使用 1 次重点研究额度，只读当日资料，保留原报告，不重放委托。</p>
 <div class="barline">
   <h2>市场时刻表</h2>
   <small id="scheduleScope" class="tools">按当地时间设置，执行时间显示为北京时间</small>
@@ -134,10 +160,89 @@ window.createResearchSchedule=({load,selectDetail,scheduledRecords,stamp,metricG
     return enabled.checked!==s.enabled||Object.keys(phases).some(p=>switches[p].checked!==s.phases[p]||
       Object.keys(times).some(m=>times[m][p].value!==s.times[m][p]));
   }
+  const day=$('#recapDay'),run=$('#recapRun'),info=$('#recapStatus');
+  let customDay=false;
+  function reviews(){
+    if(!data)return;
+    const today=stamp(data.now).slice(0,10),all=data.recaps||[];
+    day.max=today;
+    day.min=stamp(data.now-179*86400).slice(0,10);
+    if(!customDay)day.value=all.map(r=>r.day).filter(Boolean).sort().at(-1)||today;
+    const versions=all.filter(r=>r.day===day.value),latest=versions[0];
+    const found=versions.filter(r=>r.available);
+    const other=[...new Set(all.filter(r=>r.available&&r.day!==day.value).map(r=>r.day))].slice(0,5);
+    const links=found.map((r,i)=>{
+      const b=el('button',(i?'历史版本':'查看复盘')+' · '+stamp(r.finished).slice(11,16)+'  #'+r.id+' ›');
+      b.onclick=()=>selectDetail(r.id);
+      return b;
+    });
+    for(const date of other){
+      const link=el('button',date);
+      link.onclick=()=>{day.value=date;customDay=true;reviews()};
+      links.push(link);
+    }
+    $('#recapVersions').replaceChildren(...links);
+    run.textContent=found.length?'重新复盘':'补做复盘';
+    reviewControls();
+    info.textContent=!latest?(tooEarly()?'收盘一分钟后可补做。':'该日暂无复盘。'):pending(latest)?'#'+latest.id+' · '+statuses[latest.status]:
+      latest.available?'':latest.message||'尚未生成复盘，可单独补做。';
+  }
+  const tooEarly=()=>day.value===day.max&&stamp(data.now).slice(11,16)<'15:01';
+  function reviewControls(){
+    day.disabled=busy;
+    run.disabled=busy||!day.value||tooEarly()||!data.researchEnabled||!data.markets.includes('CN')||
+      data.recaps?.some(r=>r.day===day.value&&pending(r))||!data.stats.normalRemaining;
+  }
+  day.onchange=()=>{customDay=true;reviews()};
+  run.onclick=()=>{
+    if(busy||run.disabled)return;
+    customDay=true;
+    info.textContent='正在提交复盘…';
+    load({op:'recap',day:day.value});
+  };
+  function review({facts,body,day,job,stamp:at},standalone){
+    const lines=standalone?[]:[el('h4',day+' · A 股模拟复盘'),el('small','复盘 #'+job+' · '+stamp(at)+' · 仅自动模拟成交')];
+    const pct=v=>Number.isFinite(v)?(v>0?'+':'')+v.toFixed(2)+'%':'—';
+    const color=v=>v>0?'positiveValue':v<0?'negativeValue':'';
+    const indices=el('div','');
+    indices.className='reviewIndices';
+    for(const [name,v] of Object.entries(facts.indices)){
+      const label=el('span',name),n=el('b',pct(v));
+      n.className=color(v);label.append(n);indices.append(label);
+    }
+    lines.push(indices,el('p',body.market),el('h4','策略表现'));
+    function row(title,meta,detail,text){
+      const box=el('div',''),aside=el('div','');
+      box.className='reviewRow';
+      aside.append(el('b',title),meta,el('small',detail));
+      box.append(aside,el('p',text));lines.push(box);
+    }
+    for(const s of facts.strategies){
+      const label=el('small','当日 '+pct(s.daily)+'　累计 '+pct(s.total));
+      const delta=Number.isFinite(s.excess)?pct(s.excess).replace('%',' 个百分点'):'—';
+      row(s.name,label,'较沪深300 '+delta,body.strategies.find(r=>r.id===s.id).text);
+    }
+    lines.push(el('h4','逐笔复核 · '+facts.fills.length+' 笔'));
+    if(!facts.fills.length)lines.push(el('p','当日无自动模拟成交。'));
+    for(const f of facts.fills){
+      const name=facts.strategies.find(r=>r.id===f.account).name;
+      const label=el('small',name+' · '+f.time);
+      row(f.symbol+' '+(f.side==='buy'?'买入':'卖出'),label,'成交 '+f.price+'　收盘 '+(f.close??'—'),
+        body.trades.find(r=>r.id===f.id).text);
+      const original=el('details','');
+      original.append(el('summary','查看当时的判断'),el('p',f.reason),el('p','失效条件　'+f.invalidIf));
+      lines.at(-1).lastChild.append(original);
+    }
+    lines.push(el('h4','观望与拦截 · '+facts.skippedCount+' 项，抽取 '+facts.examples.length+' 个标的'),
+      el('p',body.skipped),el('h4','做得好的与待改进的地方'),el('p',body.lesson),
+      el('h4','下一交易日核对'),el('p',body.next));
+    return lines;
+  }
   function controls(writing){
     busy=writing;
     for(const input of controlsList)input.disabled=busy;
     for(const button of $('#researchSchedule').querySelectorAll('button'))button.disabled=busy;
+    if(data)reviewControls();
     save.disabled=busy||!edited()||conflict;
     reload.hidden=!conflict;
   }
@@ -187,13 +292,14 @@ window.createResearchSchedule=({load,selectDetail,scheduledRecords,stamp,metricG
     const previous=data;
     data=response;
     const {settings:s,stats:n,markets,slots}=data;
-    if(force||post||(!edited()&&!conflict)){
+    reviews();
+    if(force||post?.op==='scheduleSettings'||(!edited()&&!conflict)){
       base={settings:s,revision:data.revision};
       enabled.checked=s.enabled;
       for(const phase in switches)switches[phase].checked=s.phases[phase];
       for(const m in times)for(const phase in times[m])times[m][phase].value=s.times[m][phase];
       conflict=false;
-      notify(post?'设置已保存':'');
+      notify(post?.op==='scheduleSettings'?'设置已保存':'');
     }else if(base.revision!==data.revision){
       conflict=true;
       notify('设置已在其他页面更新，请重载。',true);
@@ -220,15 +326,18 @@ window.createResearchSchedule=({load,selectDetail,scheduledRecords,stamp,metricG
     $('#scheduleEmpty').textContent=items.length?'':'暂无主动研究记录。';
     return (paused||(!next&&data.error)?'已暂停':'已开启')+' · '+stamp(data.now).slice(11)+' 更新';
   }
-  function failure(err){
+  function failure(err,op){
+    if(op==='recap'){info.textContent=err.status===400?err.message:'未收到结果，请刷新查看任务状态。';return}
     conflict=err.status===409;
     notify(conflict?'设置已变更，请重载后再修改。':err.status===400?err.message:'未收到保存结果，请刷新核对。',true);
   }
   function reset(){
     data=base=null;
+    customDay=false;
+    $('#recapVersions').replaceChildren();
     conflict=$('#scheduleRules').open=false;
     history.querySelector('tbody').replaceChildren();
   }
-  return {controls,render,reset,failure,loaded:()=>!!data,pending:()=>data?.items.some(pending)};
+  return {controls,render,reset,failure,review,loaded:()=>!!data,pending:()=>data?.items.some(pending)||data?.recaps?.some(pending)};
 };
 </script>
