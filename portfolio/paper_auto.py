@@ -252,7 +252,7 @@ def _place(db, job, guard, proposal, book, ts, limit):
         held=held,
         sellable=sellable,
         last=book["last"],
-        max_buy_pct=policy["maxBuyPct"],
+        max_buy_pct=records.buy_limit(policy, account, held),
         max_position_pct=policy["maxPositionPct"],
     )
     # The colon-separated internal namespace cannot be supplied by a manual order.

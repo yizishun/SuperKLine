@@ -75,7 +75,7 @@ def transaction(ts, *, read_only=False):
     with closing(sqlite3.connect(file, timeout=5)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] < 3:
+        if db.execute("PRAGMA user_version").fetchone()[0] < 4:
             db.executescript("BEGIN IMMEDIATE;" + _SCHEMA + records.SCHEMA)
             db.execute(
                 "INSERT OR IGNORE INTO auto_control(id,settings) VALUES(1,?)", (json.dumps(records.DEFAULTS),)

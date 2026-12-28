@@ -154,7 +154,7 @@ class PaperPanel(unittest.IsolatedAsyncioTestCase):
         await paper_worker.tick(self.seen, self.now)
         snap = await self.view()
         self.assertEqual(snap["orders"][0]["status"], "partial")
-        self.assertEqual([a["cash"] for a in snap["accounts"]], ["98994.00", "100000.00"] * 2)
+        self.assertEqual([a["cash"] for a in snap["accounts"]], ["98994.00", "100000.00"] * 2 + ["100000.00"])
         self.feed.reset_mock()
         self.now += 2
         await paper_worker.tick(self.seen, self.now)

@@ -165,6 +165,50 @@ class AutomaticPaper(unittest.TestCase):
                 store.handle(dict(op=op, **BUY), self.ts)
         self.fetch.assert_not_called()
 
+    def test_upgrade_adds_one_empty_probe_without_replaying_decisions_or_changing_policy(self):
+        self.enable(maxBuyPct=7)
+        self.study(dict(BUY, sizePct=6))
+        self.tick()
+        before = self.view()
+        with closing(sqlite3.connect(store.path())) as db, db:
+            # Recreate the four-account settings and journal of a v3 installation.
+            policy = json.loads(db.execute("SELECT settings FROM auto_control").fetchone()[0])
+            self.assertFalse(policy["accounts"].pop("probe"))
+            db.execute("UPDATE auto_control SET settings=?", (json.dumps(policy),))
+            db.execute("UPDATE decisions SET version=1, policy=?", (json.dumps(policy),))
+            db.execute("DELETE FROM ledger WHERE account='probe'")
+            db.execute("DELETE FROM accounts WHERE id='probe'")
+            db.execute("PRAGMA user_version=3")
+        after = self.view()
+        for key in ("auto", "positions", "fills", "orders", "accounts", "ledger"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(after["decisions"][0]["strategyVersion"], 1)
+        for _ in range(2):
+            probe = self.view("probe")
+            self.assertEqual([r["type"] for r in probe["ledger"]], ["initial"])
+            self.assertFalse(probe["decisions"] or probe["orders"] or probe["positions"])
+        self.ts += 1
+        self.enable(accounts=dict.fromkeys(records.ACCOUNTS, True))
+        self.assertFalse(self.view("probe")["decisions"])
+        self.study(dict(HOLD, account="probe"))
+        self.assertEqual(self.view("probe")["decisions"][0]["strategyVersion"], 2)
+        self.assertEqual(self.view()["decisions"][-1]["strategyVersion"], 1)
+
+    def test_probe_first_order_limit_rechecked_against_ledger_and_lower_global_limit(self):
+        self.enable(accounts=dict.fromkeys(records.ACCOUNTS, True), maxBuyPct=3)
+        self.study(dict(BUY, account="probe", sizePct=4))
+        self.assertEqual(self.view("probe")["decisions"][0]["status"], "blocked")
+        self.assertFalse(self.view("probe")["orders"])
+        self.ts += 1
+        job = self.study(dict(BUY, account="probe", sizePct=3), drain=False)
+        with research.transaction(True) as db:
+            payload = json.loads(db.execute("SELECT payload FROM paper_queue WHERE job=?", (job,)).fetchone()[0])
+            payload["decisions"][0]["sizePct"] = 4
+            db.execute("UPDATE paper_queue SET payload=? WHERE job=?", (json.dumps(payload), job))
+        self.assertTrue(auto.drain(lambda: self.ts))
+        self.assertFalse(self.view("probe")["orders"])
+        self.assertIn("3%", self.view("probe")["decisions"][0]["note"])
+
     def test_migration_preserves_manual_positions_cash_and_resting_orders(self):
         manual = dict(
             op="place",

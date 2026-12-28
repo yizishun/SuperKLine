@@ -679,7 +679,7 @@ test('market schedule drafts survive polls and validate each exchange before a r
 
 const quote={symbol:code,name:'模拟证券',last:'10.00',stamp:now-86400,bid:'9.99',ask:'10.01',halted:false,kind:'stock',
   digits:2,minimum:100,step:100}
-const paperPolicy={enabled:false,accounts:{free:true,event:true,value:true,trend:true},maxBuyPct:10,maxPositionPct:25,dailyBuys:6}
+const paperPolicy={enabled:false,accounts:{free:true,event:true,value:true,trend:true,probe:false},maxBuyPct:10,maxPositionPct:25,dailyBuys:6}
 const paperAuto={revision:0,settings:paperPolicy,active:false,status:'已关闭',buysToday:0}
 const paperChoice={id:1,jobId:10,account:'free',symbol:code,action:'buy',operation:'加仓',sizePct:3,limit:'10.00',
   days:7,reason:'订单持续增长，等待交付验证。',invalidIf:'交付量连续两期下滑。',stamp:now-60,status:'partial',
@@ -688,8 +688,8 @@ const hold={...paperChoice,id:2,jobId:9,symbol:'000001.XSHE',action:'hold',opera
   reason:'缺少最新公告。',invalidIf:'公司发布业绩预告。',status:'hold',note:'',orderId:null,qty:0,filled:0,expires:0,reference:null}
 const blocked={...hold,id:3,jobId:8,symbol:'600001.XSHG',action:'buy',operation:'买入',sizePct:10,
   reason:'新增订单已披露。',invalidIf:'履约进度推迟。',status:'blocked',note:'达到单股仓位上限，未提交模拟委托。'}
-const simulated={now,account:'free',accounts:['free','event','value','trend'].map((id,i)=>({id,
-  name:['Codex 自由投资','事件驱动','中长期投资','趋势投资'][i],initial:'100000.00',cash:'97495.00',frozen:'500.00',
+const simulated={now,account:'free',accounts:['free','event','value','trend','probe'].map((id,i)=>({id,
+  name:['Codex 自由投资','事件驱动','中长期投资','趋势投资','进攻试仓'][i],initial:'100000.00',cash:'97495.00',frozen:'500.00',
   available:'96995.00',marketValue:'2500.00',equity:'99995.00',pnl:'-5.00',realized:'0.00',unrealized:'-5.00',
   returnPct:'-0.01',positions:1,pending:1})),
   session:{day:'2026-02-02',opens:now+33900,closes:now+53520,live:false},message:'',error:'',
@@ -725,7 +725,7 @@ test('paper account summaries, fills and cash ledger stay separate and never fir
   assert.equal(find('#researchSimulation').getAttribute('aria-pressed'),'true')
   assert.equal(find('#researchList').hidden,true)
   const holder=find('#paperAccounts')
-  assert.equal(holder.children.length,4)
+  assert.equal(holder.children.length,5)
   assert.equal(holder.firstElementChild.getAttribute('aria-pressed'),'true')
   assert.deepEqual([...find('#paperMetrics').querySelectorAll('dd')].map(el=>el.textContent),
     ['99,995.00','96,995.00','500.00','2,500.00','-5.00','-0.01%'])
@@ -898,6 +898,25 @@ test('paper trading shows missing-calendar and quote errors and invalidates a ca
   assert.ok(requests.every(r=>!r.body))
 })
 
+test('probe account has its own switch, profile, journal and versioned decisions',async t=>{
+  const {find,requests}=await paperApp(t)
+  assert.equal(find('#paperAuto-probe').checked,false)
+  const tab=find('#paperAccounts button:last-child')
+  assert.equal(tab.textContent,'进攻试仓')
+  tab.click()
+  assert.equal(requests[2].path,'paper?account=probe')
+  const settings={...paperPolicy,enabled:true,accounts:{...paperPolicy.accounts,probe:true}}
+  requests[2].reply({...simulated,account:'probe',auto:{...paperAuto,settings,status:'自动模拟已开启',active:true},
+    decisions:[{...paperChoice,account:'probe',strategyVersion:2}]})
+  await setImmediate()
+  assert.match(find('#paperStrategy').textContent,/小仓位.*5%/)
+  assert.match(find('#paperAutoStatus').textContent,/5 个账户/)
+  assert.equal(find('#paperAuto-probe').checked,true)
+  find('#paperTabs button:last-child').click()
+  assert.match(find('#paperDecisions').textContent,/策略 v2/)
+  assert.ok(requests.every(r=>r.body===null))
+})
+
 test('Codex simulation stays off until a revisioned save, checks all limits and leaves the manual ticket alone',async t=>{
   const {find,requests,change,tick}=await paperApp(t)
   const panel=find('#paperAuto'),save=find('#paperAutoSave'),enabled=find('#paperAutoEnabled')
@@ -934,7 +953,7 @@ test('Codex simulation stays off until a revisioned save, checks all limits and 
   save.click()
   save.click()
   assert.ok(enabled.disabled&&find('#paperBuy').disabled)
-  const settings={enabled:true,accounts:{free:false,event:false,value:true,trend:false},maxBuyPct:30,maxPositionPct:30,dailyBuys:50}
+  const settings={enabled:true,accounts:{free:false,event:false,value:true,trend:false,probe:false},maxBuyPct:30,maxPositionPct:30,dailyBuys:50}
   assert.equal(requests.length,4)
   assert.equal(requests[3].path,'paper')
   assert.deepEqual(requests[3].body,{op:'autoSettings',revision:0,account:'free',settings})

@@ -100,6 +100,45 @@ class PaperResearch(unittest.TestCase):
             self.assertNotIn("paperRejected", report)
             self.assertNotIn("paper", self.prompt)
 
+    def test_report_and_virtual_decisions_have_distinct_instructions_for_both_scopes(self):
+        for task in (stock(*IDS), scheduled(*IDS)):
+            with self.subTest(symbol=task["symbol"]):
+                text = runner._prompt(task).decode()
+                shared, simulation = text.split("【独立模拟决策】")
+                roles, payload = simulation.split("资料如下。\n")
+                self.assertIn("禁止调用交易接口或执行真实交易", shared)
+                self.assertIn("仅在 plans 内", shared)
+                self.assertNotIn("不交易", shared)
+                self.assertNotIn("模拟买入", shared)
+                self.assertIn("模拟买入 buy", roles)
+                self.assertIn("出现什么可核实信号", roles)
+                self.assertIn("同一标的可被多个策略选中", roles)
+                self.assertIn("相同时段", roles)
+                self.assertIn("无需等待新公告", roles)
+                self.assertIn("利润兑现前", roles)
+                self.assertIn("安全边际", roles)
+                self.assertEqual(json.loads(payload)["paper"], task["paper"])
+                self.assertEqual(text.count("资料如下。"), 1)
+                normal = runner._prompt({k:v for k,v in task.items() if k != "paper"}).decode()
+                self.assertNotIn("模拟决策", normal)
+                self.assertNotIn("decisions", normal)
+
+    def test_probe_role_is_opt_in_and_cannot_bypass_initial_or_global_limits(self):
+        first = dict(BUY, account="probe", sizePct=5)
+        self.assertNotIn("进攻试仓", runner._prompt(stock(*IDS)).decode())
+        self.assertEqual(set(IDS + ["probe"]), runner.paper_records.ACCOUNTS.keys())
+        self.assertEqual(runner._STRATEGIES.keys(), runner.paper_records.ACCOUNTS.keys())
+        for task in (stock(*IDS, "probe"), scheduled(*IDS, "probe")):
+            self.assertIn("进攻试仓", runner._prompt(task).decode())
+            self.assertEqual(self.parse(task, [first])["decisions"], [first])
+            self.assertFalse(self.parse(task, [dict(first, sizePct=6)])["decisions"])
+            task["paper"]["maxBuyPct"] = 2
+            self.assertFalse(self.parse(task, [first])["decisions"])
+        held = stock("probe", positions=[POSITION])
+        add = dict(first, sizePct=8)
+        self.assertEqual(self.parse(held, [add])["decisions"], [add])
+        self.assertFalse(self.parse(held, [dict(first, sizePct=11)])["decisions"])
+
     def test_payload_only_contains_simulation_allowlist_and_matching_inventory(self):
         position = dict(POSITION, **THESIS, cost="PRIVATE_COST", qty="PRIVATE_SIZE", label="PRIVATE_TAG")
         task = stock("event", "PRIVATE_ACCOUNT", positions=[position, dict(position, symbol=FUND),

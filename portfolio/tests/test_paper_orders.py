@@ -21,7 +21,7 @@ import paper_store as store
 STOCK = "600000.XSHG"
 OTHER = "000001.XSHE"
 ETF = "510300.XSHG"
-ACCOUNTS = ("free", "event", "value", "trend")
+ACCOUNTS = ("free", "event", "value", "trend", "probe")
 INITIAL = Decimal("100000.00")
 
 
@@ -122,7 +122,7 @@ class PaperOrders(unittest.TestCase):
                 execution, limit = Decimal(fill["price"]), Decimal(order["price"])
                 self.assertTrue(execution <= limit if order["side"] == "buy" else execution >= limit)
 
-    def test_four_separate_ledgers_initialized_once_no_real_portfolio(self):
+    def test_five_separate_ledgers_initialized_once_no_real_portfolio(self):
         for code in ACCOUNTS:
             data = self.view(code)
             self.assertEqual({a["id"] for a in data["accounts"]}, set(ACCOUNTS))

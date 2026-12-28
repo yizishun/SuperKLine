@@ -2,11 +2,14 @@
 
 import json
 
-ACCOUNTS = {"free": "Codex 自由投资", "event": "事件驱动", "value": "中长期投资", "trend": "趋势投资"}
+ACCOUNTS = {"free": "Codex 自由投资", "event": "事件驱动", "value": "中长期投资",
+            "trend": "趋势投资", "probe": "进攻试仓"}
+PROBE_ENTRY_PCT = 5
 DEFAULTS = dict(
-    enabled=False, accounts=dict.fromkeys(ACCOUNTS, True), maxBuyPct=10, maxPositionPct=25, dailyBuys=6
+    enabled=False, accounts={key: key != "probe" for key in ACCOUNTS},
+    maxBuyPct=10, maxPositionPct=25, dailyBuys=6
 )
-STRATEGY_VERSION = 1
+STRATEGY_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS auto_control (
@@ -35,13 +38,21 @@ CREATE TABLE IF NOT EXISTS message_replies (
  message INTEGER NOT NULL REFERENCES message_inbox, revision INTEGER NOT NULL,
  choice TEXT NOT NULL CHECK(choice IN ('yes','no','later')), stamp INTEGER NOT NULL,
  price INTEGER, quote_stamp INTEGER NOT NULL, PRIMARY KEY(message,revision));
-PRAGMA user_version=3;
+PRAGMA user_version=4;
 """
 
 
 def config(db):
     row = db.execute("SELECT * FROM auto_control WHERE id=1").fetchone()
-    return dict(revision=row["revision"], settings=json.loads(row["settings"]), changed=row["changed"])
+    settings = json.loads(row["settings"])
+    # Opening a pre-v4 ledger must not opt another strategy into automation.
+    settings["accounts"].setdefault("probe", False)
+    return dict(revision=row["revision"], settings=settings, changed=row["changed"])
+
+
+def buy_limit(policy, account, held):
+    cap = policy["maxBuyPct"]
+    return min(cap, PROBE_ENTRY_PCT) if account == "probe" and not held else cap
 
 
 def valid_limits(settings):
@@ -105,6 +116,7 @@ def decisions(db, *, account=None, job=None):
         dict(
             id=r["id"],
             jobId=r["job"],
+            strategyVersion=r["version"],
             account=r["account"],
             symbol=r["symbol"],
             action=r["action"],

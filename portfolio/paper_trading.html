@@ -75,6 +75,10 @@
   #paperTrading .switcher { gap:8px; }
   #paperTrading .switcher button { font-size:11px; }
 }
+@media(max-width:372px) {
+  #paperTrading #paperAccounts { gap:0 6px; }
+  #paperTrading #paperAccounts button { padding:6px 0; }
+}
 @media(max-width:354px) {
   #researchCenter #paperMetrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
   #researchCenter #paperMetrics > div:nth-child(odd) { border:none; padding-left:0; }
@@ -85,6 +89,7 @@
   <div class="switcher" id="paperAccounts" role="group" aria-label="切换模拟账户"></div>
   <small>模拟账户 · 人民币</small>
 </div>
+<p class="help" id="paperStrategy"></p>
 <dl id="paperMetrics" class="metrics"></dl>
 <small id="paperBalance"></small>
 <details id="paperAuto" hidden>
@@ -102,11 +107,12 @@
     <small id="paperAutoNotice" role="status"></small>
   </div>
   <p class="help">保存后生效。勾选的账户可根据新的沪深研究自动模拟买卖，包含立即研究和主动研究。复用研究结果，不额外调用模型，不涉及真实资金。</p>
+  <p class="help" id="paperProbeHelp">进攻试仓可在信号初步成立时提前入场。首次自动买入最多用净值的 5%，单笔上限更低时按该上限执行。</p>
   <p class="help">比例按账户净值计算，笔数按委托交易日累计，撤单也计数。关闭总开关或取消勾选会撤销对应账户未成交的自动委托，手动委托不受影响。</p>
 </details>
 <details id="paperRules">
   <summary>模拟交易规则 · 沪深股票和场内 ETF · T+1</summary>
-  <p class="help">四个账户分别从 10 万元起步，资金和持仓相互独立，不连接券商。盯盘开关不影响模拟撮合。</p>
+  <p class="help">每个账户从 10 万元起步，资金和持仓相互独立，不连接券商。盯盘开关不影响模拟撮合。</p>
   <p class="help">同一账户同一标的已有挂单时不再自动委托，两次自动买入至少间隔 30 分钟。含手动买入的持仓由你管理。跟踪天数按自然日计算，期满不强制卖出。</p>
   <p class="help">自动委托限价与参考价偏差不超过 3%，最多保留 30 个连续竞价分钟。最新价偏离下单参考价超过 3% 时，撤销剩余自动委托。</p>
   <p class="help">休市可挂单。北京时间 09:30–11:30、13:00–14:57 按委托之后的对手方五档报价和挂单量模拟成交，可部分成交。交易日 14:57 未成交部分到期，之后提交的委托进入下一交易日。</p>
@@ -162,8 +168,15 @@ window.createPaperTrading=({load,stamp,metricGrid,selectDetail})=>{
   const decisions=$('#paperDecisions'),auto=$('#paperAuto'),autoSave=$('#paperAutoSave'),autoReset=$('#paperAutoReset');
   const autoNotice=$('#paperAutoNotice'),autoEnabled=$('#paperAutoEnabled'),autoAccounts=$('#paperAutoAccounts');
   const limits={maxBuyPct:$('#paperMaxBuyPct'),maxPositionPct:$('#paperMaxPositionPct'),dailyBuys:$('#paperDailyBuys')};
-  const accountNames={free:'Codex 自由投资',event:'事件驱动',value:'中长期投资',trend:'趋势投资'};
+  const accountNames={free:'Codex 自由投资',event:'事件驱动',value:'中长期投资',trend:'趋势投资',probe:'进攻试仓'};
   const orderStatus={open:'待成交',partial:'部分成交',filled:'已成交',cancelled:'已撤单',expired:'已到期'};
+  const profiles={
+    free:'综合比较催化剂、估值和量价，选择最有力的证据。',
+    event:'核实新增事件，判断价格是否已经反映预期。',
+    value:'看盈利、现金流与估值，关注中长期安全边际。',
+    trend:'结合板块强弱、关键价位和量价确认趋势。',
+    probe:'关注信号刚出现的短线机会，小仓位试错，出现新证据再加仓。首次自动买入上限为净值的 5%，同时受单笔上限约束。'
+  };
   const types={initial:'初始资金',buy:'买入',sell:'卖出',freeze:'冻结',release:'解冻'};
   const number=new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
   const money=value=>value==null?'—':number.format(value);
@@ -274,6 +287,8 @@ window.createPaperTrading=({load,stamp,metricGrid,selectDetail})=>{
   };
   function overview(){
     const s=summary;
+    $('#paperStrategy').textContent=profiles[account];
+    $('#paperProbeHelp').hidden=account==='probe';
     metricGrid(metrics,[['总资产',money(s.equity)],['可用资金',money(s.available)],['冻结资金',money(s.frozen)],
       ['持仓市值',money(s.marketValue)],['累计盈亏',signed(s.pnl)],['累计收益率',(Number(s.returnPct)>0?'+':'')+s.returnPct+'%']]);
     const values=metrics.querySelectorAll('dd');
@@ -309,7 +324,7 @@ window.createPaperTrading=({load,stamp,metricGrid,selectDetail})=>{
     const order=[r.orderId&&'委托 #'+r.orderId,status!==action&&status,r.orderId&&'成交 '+r.filled+' / '+r.qty,
       openOrder(r)&&r.expires&&recent(r.expires)+' 到期'].filter(Boolean);
     if(order.length)heading.append(el('span',order.join(' · ')));
-    heading.append(el('small',stamp(r.stamp).slice(5)));
+    heading.append(el('small',stamp(r.stamp).slice(5)+(r.strategyVersion?' · 策略 v'+r.strategyVersion:'')));
     if(!inReport&&r.jobId)heading.append(button('研究报告 #'+r.jobId+' ›',()=>selectDetail(r.jobId)));
     row.append(heading);
     const plan=[r.sizePct&&r.action==='buy'&&'拟买入净值的 '+r.sizePct+'%',

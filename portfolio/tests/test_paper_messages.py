@@ -51,6 +51,27 @@ class PaperMessages(unittest.TestCase):
         self.assertEqual(count, sum(item["status"] == "pending" for item in state["items"]))
         self.assertNotIn("items", badge)
 
+    def test_one_study_five_roles_only_probe_buys_and_gets_a_message(self):
+        self.f.enable(accounts=dict.fromkeys(store.ACCOUNTS, True))
+        holds = [dict(HOLD, account=key) for key in store.ACCOUNTS if key != "probe"]
+        job = self.f.study(*holds, dict(BUY, account="probe", sizePct=5))
+        self.f.run.assert_called_once()
+        self.assertIn("进攻试仓", self.f.prompt)
+        self.assertEqual(len(holds), 4)
+        for hold in holds:
+            account = self.f.view(hold["account"])
+            self.assertFalse(account["orders"])
+            self.assertEqual(account["decisions"][0]["action"], "hold")
+        notification = self.only()
+        self.assertEqual(notification["jobId"], job)
+        self.assertEqual([r["account"] for r in notification["decisions"]], ["probe"])
+        self.assert_pending(1)
+        self.f.tick()
+        probe = self.f.view("probe")
+        self.assertEqual(probe["decisions"][0]["status"], "filled")
+        self.assertEqual(probe["positions"][0]["qty"], 400)
+        self.assertEqual(self.only()["id"], notification["id"])
+
     def test_no_creation_for_empty_inbox_and_no_manual_or_unaccepted_proposals(self):
         self.assert_pending(0)
         self.assertFalse(store.path().exists())
