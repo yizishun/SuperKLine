@@ -168,6 +168,7 @@ def _reply(db, body, now):
 
 
 def _item(db, row, now, by_job):
+    import paper_validation
     code, job = row["symbol"], row["job"]
     if job not in by_job:
         by_job[job] = records.decisions(db, job=job)
@@ -194,6 +195,7 @@ def _item(db, row, now, by_job):
         summary=row["summary"],
         risks=row["risks"],
         decisions=decisions,
+        estimates=paper_validation.message_estimates(db,job,code),
         history=history,
         **_state(row, now),
     )

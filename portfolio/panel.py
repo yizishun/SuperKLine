@@ -68,6 +68,8 @@ import research_watch
 import research_hub
 import research_recap
 import paper_performance
+import paper_validation
+import research_memory
 import research_worker
 import scan_priority
 import scan_store
@@ -540,6 +542,8 @@ async def monitor(request):
 
 def research_action(body, code, identity, status, kind, watch=False, schedule=False):
     selected = 0
+    if body is not None and body.get("op")=="memory":
+        return memory_action(body)
     if body is not None and body.get("op")=="recap":
         with research_store.transaction(True) as db:
             selected=research_recap.enqueue(db,body,int(time.time()))
@@ -570,11 +574,26 @@ def research_action(body, code, identity, status, kind, watch=False, schedule=Fa
         if identity:
             with research_store.transaction() as db:
                 data["recap"]=research_recap.detail(db,identity)
+                data["memories"]=research_memory.usage(db,identity)
     except (sqlite3.Error, OSError, ValueError):
         data["paperError"] = "本机模拟记录暂不可用。"
     if not identity:
         data["error"] = research_worker.health()
     return data
+
+
+def memory_action(body=None):
+    now=int(time.time())
+    with research_store.transaction(body is not None) as db:
+        if body is not None:
+            research_memory.change(db,body,now)
+        result=research_memory.view(db,now)
+        links=research_memory.links(db,[i["id"] for i in result["items"] if i["uses"]])
+    try:
+        paper_validation.associate(links,result["items"],now)
+    except (OSError,sqlite3.Error):
+        result["error"]="模拟样本暂不可用，记忆记录已保留。"
+    return result
 
 
 async def research(request):
@@ -590,6 +609,11 @@ async def research(request):
             if not isinstance(body,dict):
                 return error("研究请求无效。")
         query = request.query_params
+        if query.get("memory")=="1" and body is None:
+            return JSONResponse(await asyncio.to_thread(memory_action))
+        if query.get("validate")=="1" and body is None:
+            return JSONResponse(await asyncio.to_thread(paper_validation.snapshot,int(time.time()),
+                query.get("account",""),query.get("horizon","5"),query.get("benchmark","sh000300"),query.get("version","")))
         if query.get("compare")=="1" and body is None:
             return JSONResponse(await asyncio.to_thread(paper_performance.snapshot,int(time.time())))
         if query.get("hub")=="1" and body is None:
@@ -682,6 +706,7 @@ def application(host, root):
     page = page.replace("<!-- event-center -->", (BASE / "event_center.html").read_text(), 1)
     page = page.replace("<!-- research-center -->", (BASE / "research_center.html").read_text(), 1)
     page = page.replace("<!-- monitor -->", (BASE / "monitor.html").read_text(), 1)
+    page = page.replace("<!-- paper-learning -->", (BASE / "paper_learning.html").read_text(), 1)
     page = page.replace("<!-- paper-compare -->", (BASE / "paper_compare.html").read_text(), 1)
     page = page.replace("<!-- research-hub -->", (BASE / "research_hub.html").read_text(), 1)
     page = page.replace("<!-- research-watch -->", (BASE / "research_watch.html").read_text(), 1)

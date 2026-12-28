@@ -94,6 +94,9 @@ def transaction(ts, *, read_only=False):
             db.executescript("BEGIN IMMEDIATE;" + paper_evidence.SCHEMA)
             paper_evidence.backfill(db, ts)
             db.commit()
+        if db.execute("PRAGMA user_version").fetchone()[0] < 7:
+            import paper_validation
+            db.executescript("BEGIN IMMEDIATE;" + paper_validation.SCHEMA + "COMMIT;")
         db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
         yield db
 

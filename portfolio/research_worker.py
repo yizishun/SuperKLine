@@ -7,6 +7,9 @@ from contextlib import asynccontextmanager
 
 import paper_auto
 import paper_worker
+import paper_validation
+import paper_store
+import research_memory
 import paper_evidence
 import research_recap
 import research_brief
@@ -469,6 +472,22 @@ def dispatch(stop, lane=None):
                            (now(),identity))
             return True
 
+    if paper:
+        try:
+            with store.transaction() as db:
+                research_memory.context(db,task,ts)
+                items_read=[x for entries in task.get("memory",{}).values() for x in entries]
+                links=research_memory.links(db,[x["id"] for x in items_read]) if task.get("dailyFacts") else []
+            if task.get("memory") and task.get("dailyFacts"):
+                with paper_store.transaction(ts,read_only=True) as ledger:
+                    facts=paper_validation.feedback(ledger,ts)
+                task["validation"]={k:v for k,v in facts.items() if k in task["memory"]}
+                paper_validation.associate(links,items_read,ts)
+            _ERRORS.discard("memory")
+        except Exception:
+            _ERRORS.add("memory")
+            task.pop("memory",None)
+
     if grouped and not paper:
         with store.transaction(True) as db:
             db.execute("UPDATE jobs SET status='dropped',message='没有可复核的模拟仓位',finished=? WHERE id=?",
@@ -504,6 +523,21 @@ def dispatch(stop, lane=None):
                 research_recap.save(db,identity,task["dailyFacts"],daily,finished)
             if scheduled and not schedule.permitted(db, items[0], finished, finishing=True):
                 message = "研究期间设置已变化，仅供回顾"
+            learning=report.pop("learning",[])
+            if task.get("memory"):
+                # Memory must never become a precondition for a valid order or research report.
+                db.execute("SAVEPOINT memory")
+                try:
+                    allowed=bool(daily and scheduled and not message and not stop.is_set() and not cancel.is_set())
+                    if allowed:
+                        with paper_store.transaction(finished,read_only=True) as ledger:
+                            allowed=paper_store.records.config(ledger)["revision"]==paper["revision"]
+                    research_memory.save(db,identity,task,learning,finished,allowed)
+                except Exception:
+                    db.execute("ROLLBACK TO memory")
+                    _ERRORS.add("memory")
+                finally:
+                    db.execute("RELEASE memory")
             if rotating:
                 changes = report.pop("changes", [])
                 if report.pop("ignored", False):
@@ -553,6 +587,7 @@ def _poll(name, stop):
     event = _EVENTS[name]
     attempts = {}
     pending_context = True
+    next_validation = 0
     while not stop.is_set():
         event.clear()
         if stop.is_set():
@@ -567,6 +602,9 @@ def _poll(name, stop):
                     pending_context=paper_evidence.restore_context(now())
                 enabled="CN" in scan_store.market_scope()
                 more=enabled and paper_evidence.collect_close(now(),attempts)
+                if enabled and now()>=next_validation:
+                    paper_validation.refresh(now())
+                    next_validation=now()+600
                 delay=10 if more or pending_context else 900
             elif name == "paper":
                 # Only entries committed with a new report can reach the ledger.
@@ -611,7 +649,7 @@ def _poll(name, stop):
 
 
 def health():
-    warnings = {"samples":"模拟盘口留档","paths":"模拟日线留档","ingest":"接收线索","news":"读取新闻","priority":"读取重点名单","market":"读取行情",
+    warnings = {"memory":"读写策略记忆","samples":"模拟盘口留档","paths":"模拟日线留档","ingest":"接收线索","news":"读取新闻","priority":"读取重点名单","market":"读取行情",
                 "screen":"全市场筛选","codex":"调度普通研究","urgent":"调度紧急研究","watch":"复核观察条件","watch_news":"追踪观察新闻",
                 "rotation":"观察名单调整","schedule":"主动研究调度","paperContext":"模拟账户读取","paper":"模拟决策登记"}
     parts = [label for key,label in warnings.items() if key in _ERRORS]

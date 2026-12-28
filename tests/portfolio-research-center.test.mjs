@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom'
 
 const read=file=>readFileSync(new URL('../portfolio/'+file,import.meta.url),'utf8')
 const page=read('research_center.html').replace('<!-- monitor -->',()=>read('monitor.html'))
+  .replace('<!-- paper-learning -->',()=>read('paper_learning.html'))
   .replace('<!-- paper-compare -->',()=>read('paper_compare.html'))
   .replace('<!-- research-hub -->',()=>read('research_hub.html'))
   .replace('<!-- research-watch -->',()=>read('research_watch.html'))
@@ -1497,4 +1498,73 @@ test('a manual daily review keeps drafts, pending guard, escaped trade rationale
   assert.match(find('#researchArticle').textContent,/假设待核实.*情况 <img>.*延期.*下一交易日核对.*成交量/)
   assert.equal(w.document.querySelectorAll('#researchArticle img').length,0)
   assert.equal(requests.filter(r=>r.body).length,1)
+})
+
+test('strategy memory keeps feedback private, opt out and draft state across refresh',async t=>{
+  const a=app(t),{find,requests,change,w}=a
+  const entry={id:3,account:'free',state:'candidate',origin:'历史复盘',job:10,day:'2026-02-02',
+    uses:0,events:[],idea:'核对量能 <img>',test:'何时失效',hasJob:true}
+  const memory={revision:8,accounts:{free:'自由投资',probe:'进攻试仓'},items:[entry],enabled:true,version:2}
+  find('#researchToggle').click()
+  find('#researchPaperGroup').click()
+  find('#researchMemoryTab').click()
+  assert.equal(requests.at(-1).path,'research?memory=1')
+  requests.at(-1).reply(memory)
+  await setImmediate()
+  assert.equal(find('#researchPaperNav').hidden,false)
+  assert.match(find('#memoryList').textContent,/核对量能 <img>/)
+  assert.equal(w.document.querySelectorAll('#memoryList img').length,0)
+  assert.equal(requests.filter(r=>r.body).length,0)
+  find('#memoryNew').click()
+  change('#memoryText','等待确认')
+  find('#researchRefresh').click()
+  requests.at(-1).reply(memory)
+  await setImmediate()
+  assert.equal(find('#memoryText').value,'等待确认')
+  find('#memorySubmit').click()
+  assert.deepEqual(requests.at(-1).body,{op:'memory',action:'add',revision:8,id:0,account:'free',text:'等待确认'})
+  requests.at(-1).reply({...memory,revision:9,items:[{...entry,id:4,state:'pinned',idea:'等待确认',uses:2,
+    outcomes:{filled:1,pending:1,done:0,avg:null}},entry]})
+  await setImmediate()
+  assert.match(find('#memoryList').textContent,/关联买入成交 1 笔/)
+  find('#memoryEnabled').click()
+  assert.equal(requests.at(-1).body.action,'disable')
+  requests.at(-1).reply({...memory,revision:10,enabled:false})
+  await setImmediate()
+  assert.match(find('#memoryHint').textContent,/已暂停/)
+})
+
+test('validation tabs use filtered read-only snapshots and never turn pending outcomes into wins',async t=>{
+  const {find,w,requests}=app(t)
+  const totals={orders:1,filled:1,pending:1,done:0,missing:0,manual:0,unfilled:0,win:null,wins:0,avg:null}
+  const check={n:0,days:0,check:{n:0,days:0},recent:{},reason:'历史样本不足'}
+  const validation={...initial,accounts:{free:'自由投资'},account:'',benchmark:'sh000300',indices:{sh000300:'沪深300'},
+    versions:[2,1],version:2,horizon:5,totals,strategies:[{name:'自由投资',...totals,check}],
+    details:[{symbol:code,job:10,stamp:now,account:'free',kind:'buy',status:'pending',start:'2026-02-02',end:'2026-02-09'}],
+    n:1,opportunities:1,alternatives:[{kind:'buy',n:1,mature:0}],delays:[{delay:0,n:1,counts:{missing:1},pairs:0,matched:0}],
+    intentions:{n:1,rows:[{choice:'expired',n:1,changed:0,mature:0}],items:[]},thresholds:{train:30,test:30,days:10,gap:10}}
+  find('#researchToggle').click()
+  find('#researchPaperGroup').click()
+  find('#researchValidationTab').click()
+  assert.match(requests.at(-1).path,/validate=1.*horizon=5/)
+  requests.at(-1).reply(validation)
+  await setImmediate()
+  assert.match(find('#sampleResult').textContent,/暂无到期样本.*2026-02-09/)
+  assert.match(find('#sampleItems').textContent,/待到期/)
+  const n=requests.length
+  for(const [tab,expected] of [['actions','观望'],['delay','缺快照'],['reply','已过期'],['check','历史样本不足']]){
+    find('#sampleNav button[data-tab="'+tab+'"]').click()
+    assert.ok(find('#sampleResult').textContent.includes(expected))
+  }
+  assert.equal(requests.length,n)
+  const horizon=find('#sampleHorizon')
+  horizon.value='20'
+  horizon.dispatchEvent(new w.Event('change'))
+  assert.match(requests.at(-1).path,/version=2.*horizon=20/)
+  requests.at(-1).reply({...validation,horizon:20})
+  await setImmediate()
+  find('#sampleNav button[data-tab="buys"]').click()
+  find('#sampleItems button').click()
+  assert.equal(requests.at(-1).path,'research?id=10')
+  assert.ok(requests.every(r=>!r.body))
 })

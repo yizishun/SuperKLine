@@ -113,6 +113,12 @@ def transaction(write=False):
         if db.execute("PRAGMA user_version").fetchone()[0] < 9:
             import research_recap
             db.executescript("BEGIN IMMEDIATE;" + research_recap.SCHEMA + "COMMIT;")
+        if db.execute("PRAGMA user_version").fetchone()[0] < 10:
+            import research_memory
+            db.executescript("BEGIN IMMEDIATE;" + research_memory.SCHEMA)
+            if not db.execute("SELECT 1 FROM strategy_memory LIMIT 1").fetchone():
+                research_memory.upgrade(db)
+            db.commit()
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db
 

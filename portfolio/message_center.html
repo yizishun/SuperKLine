@@ -131,10 +131,12 @@ window.createMessageCenter=({load,stamp,selectDetail,decisionRow})=>{
     return button;
   }
   function quotes(m){
+    const ready=(m.estimates||[]).filter(s=>s.estimate!=null);
+    const forecast=ready.length===1&&m.estimates.length===1?ready[0].estimate.toFixed(1)+'%':ready.length?'按策略查看':'暂无可靠估计';
     const grid=el('dl','');
     grid.className='quotes';
     for(const [label,value,ts] of [['下单参考价',price(m.reference),m.quoteStamp],['最新参考价',price(m.latest),m.asOf],
-        ['预估胜率','暂无可靠估计',0]]){
+        ['预估胜率',forecast,0]]){
       const group=el('div','');
       group.append(el('dt',label),el('dd',value));
       if(ts)group.append(el('small',date(ts)));
@@ -213,6 +215,16 @@ window.createMessageCenter=({load,stamp,selectDetail,decisionRow})=>{
     }else heading.append(el('small',demo?'示例消息':'原报告不可用'));
     detail.dataset.id=m.id;
     detail.replaceChildren(heading,quotes(m));
+    if(m.estimates?.length){
+      const info=el('div','');
+      info.className='help';
+      for(const s of m.estimates){
+        const note=s.estimate==null?s.reason:s.estimate.toFixed(1)+'% · 历史比例参考区间 '+s.interval.join('% – ')+'%';
+        info.append(el('small',s.name+' · 后 5 个交易日 · '+note+' · 历史 '+s.n+' 笔，样本外 '+s.checked+' 笔'),el('br',''));
+      }
+      info.append(el('small','仅取决策前的同版本模拟样本，按策略估计，不代表实盘胜率。'));
+      detail.append(info);
+    }
     for(const [title,value] of [['结论',m.summary],['风险',m.risks]]){
       if(!value)continue;
       const text=el('div','');

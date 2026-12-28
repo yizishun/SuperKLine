@@ -151,6 +151,8 @@
       <button id="researchSimulation" aria-controls="paperTrading">账户交易</button>
       <button id="researchPositionsTab" aria-controls="researchPositions">持仓管理</button>
       <button id="researchCompareTab" aria-controls="paperCompare">策略对比</button>
+      <button id="researchMemoryTab" aria-controls="researchMemory">策略记忆</button>
+      <button id="researchValidationTab" aria-controls="researchValidation">有效性验证</button>
     </nav>
     <nav class="hubNav" id="researchTasksNav" aria-label="研究任务" hidden>
       <button id="researchRecordsTab" aria-controls="researchList">研究记录</button>
@@ -163,6 +165,7 @@
     <div id="monitor" aria-label="后台盯盘" hidden><!-- monitor --></div>
     <div id="researchWatch" hidden><!-- research-watch --></div>
     <div id="researchSchedule" hidden><!-- research-schedule --></div>
+    <!-- paper-learning -->
     <div id="paperCompare" hidden><!-- paper-compare --></div>
     <div id="paperTrading" hidden><!-- paper-trading --></div>
     <div id="messageCenter" hidden><!-- message-center --></div>
@@ -308,10 +311,15 @@ window.portfolioResearch=(()=>{
   };
   const compare={tab:$('#researchCompareTab'),view:$('#paperCompare'),path:'research?compare=1',
     ...window.createPaperCompare({stamp})};
-  const sections=[home,monitor,watch,plan,paper,positions,compare,agenda,policy,messages];
+  const memory={tab:$('#researchMemoryTab'),view:$('#researchMemory'),path:'research?memory=1',
+    ...window.createStrategyMemory({load,stamp,selectDetail})};
+  const validation=Object.assign(window.createValidation({load,stamp,selectDetail,metricGrid}),{
+    tab:$('#researchValidationTab'),view:$('#researchValidation')});
+  const paperPages=[paper,positions,compare,memory,validation];
+  const sections=[home,monitor,watch,plan,...paperPages,agenda,policy,messages];
   const tasksGroup=$('#researchTasksGroup'),paperGroup=$('#researchPaperGroup');
   function syncNav(){
-    const inPaper=!id&&(section===paper||section===positions||section===compare);
+    const inPaper=!id&&paperPages.includes(section);
     const inTasks=!!id||!section||section===plan||section===agenda||section===policy;
     paperGroup.setAttribute('aria-pressed',String(inPaper));
     tasksGroup.setAttribute('aria-pressed',String(inTasks));
@@ -559,6 +567,12 @@ window.portfolioResearch=(()=>{
         changes.append(...detail.outcomes.map(row=>el('li',row.symbol+' · '+row.message)));
         open.onclick=()=>selectTab(watch);
         lines.push(el('h4','AI 观察'),changes,open);
+      }
+      if(detail.memories?.length){
+        const memo=el('details',''),entries=el('ul','');
+        memo.append(el('summary','本次研究带入的策略记忆 · '+detail.memories.length+' 条'));
+        for(const item of detail.memories)entries.append(el('li',item.name+'　'+item.idea+'　'+item.test));
+        memo.append(entries);lines.push(memo);
       }
       if(detail.paperPending||detail.decisions?.length){
         lines.push(el('h4','Codex 自动模拟'));

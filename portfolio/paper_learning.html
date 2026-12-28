@@ -1,0 +1,384 @@
+<style>
+#researchCenter .learning { font-variant-numeric:tabular-nums; }
+#researchCenter .learning .help { line-height:1.75; }
+#researchCenter .learning .minorNav { display:flex; align-items:center; gap:5px 17px; flex-wrap:wrap; }
+#researchCenter .learning .minorNav button { padding:7px 0; color:var(--text-soft); white-space:nowrap; }
+#researchCenter .learning .minorNav button[aria-pressed=true] { color:var(--accent); box-shadow:inset 0 -2px var(--accent); }
+#researchCenter .learning .minorNav button:hover { color:var(--accent); }
+#researchCenter .learning select { width:auto; min-width:85px; max-width:160px; }
+#researchCenter .learning .learnLink { color:#ae4900; }
+#researchCenter .learning .learnEmpty { padding:26px 0; color:var(--text-soft); text-align:center; }
+#researchCenter .learning .summaryBar { display:flex; flex-wrap:wrap; gap:7px 22px; line-height:1.6; padding:9px 0; }
+#researchCenter .learning .summaryBar b { font-weight:600; margin-left:6px; }
+#researchCenter .learning .summaryBar small { font-size:12px; }
+#researchCenter .learning details { margin-top:10px; }
+#researchCenter .learning .barline { gap:7px 16px; }
+#researchMemory .memoryLine { display:grid; grid-template-columns:126px minmax(0,1fr) auto; gap:6px 16px; border-bottom:1px solid var(--border); padding:12px 6px; line-height:1.65; }
+#researchMemory .memoryLine:hover { background:var(--bg-soft); }
+#researchMemory .memoryLine b { font-weight:550; }
+#researchMemory .memoryLine small { display:block; }
+#researchMemory .memoryLine .idea { overflow-wrap:anywhere; }
+#researchMemory .memoryLine .idea small { margin-top:4px; }
+#researchMemory .memoryLine .actions { display:flex; align-items:baseline; flex-wrap:wrap; gap:6px 12px; }
+#researchMemory .memoryLine details { margin-top:3px; padding:0; border:0; }
+#researchMemory .memoryLine summary { font-size:11px; }
+#researchMemory .memoryLine .used { color:#087d63; }
+#researchMemory .memoryLine .actions button { padding-block:2px; }
+#memoryList { border-top:1px solid var(--border); }
+#memoryComposer { padding:7px 0 11px; }
+#memoryComposer input { flex:1; width:auto; min-width:160px; }
+#memoryFeedback:not(:empty) { margin-top:5px; }
+#sampleNav { border-bottom:1px solid var(--border); margin-top:7px; }
+#researchValidation .numbers { overflow:auto; scrollbar-width:thin; scrollbar-color:#d9dfe7 transparent; }
+#researchValidation .numbers table { width:100%; min-width:560px; display:table; table-layout:auto; margin:0; white-space:nowrap; }
+#researchValidation .numbers thead { display:table-header-group; }
+#researchValidation .numbers tbody { display:table-row-group; }
+#researchValidation .numbers tr { display:table-row; }
+#researchValidation .numbers :is(td,th) { width:auto; padding:9px 7px; text-align:right; border-bottom:1px solid var(--border); vertical-align:middle; }
+#researchValidation .numbers :is(td,th):first-child { text-align:left; position:sticky; left:0; background:var(--bg-soft); }
+#researchValidation .numbers tr:not(:hover) td:first-child { background:white; }
+#researchValidation .numbers .learnLink { font-weight:500; }
+#researchValidation .metrics { margin:12px 0; }
+#researchValidation .metrics dd { font-size:17px; }
+#researchValidation .metrics dd small { font-size:11px; margin-left:4px; }
+#researchValidation .metrics dt { white-space:nowrap; }
+#researchValidation .measure { background:var(--bg-soft); padding:10px; line-height:1.6; border-block:1px solid var(--border); }
+#researchValidation .measure strong { font-weight:600; }
+#researchValidation .measure small { margin-left:12px; }
+#sampleMore { margin:10px 0; }
+@media(max-width:680px){
+  #researchMemory .memoryLine { grid-template-columns:minmax(0,1fr) auto; padding-inline:0; }
+  #researchMemory .memoryLine .idea { grid-area:2/1/3/3; }
+  #researchMemory .memoryLine .actions { grid-area:1/2; }
+  #researchCenter .learning .minorNav { gap:0 12px; }
+  #researchCenter .learning select { max-width:132px; }
+}
+</style>
+<div id="researchMemory" class="learning" hidden>
+  <div class="barline">
+    <h2>策略记忆</h2><small id="memoryVersion"></small>
+    <div class="tools controls" style="padding-top:0"><label><input type="checkbox" role="switch" id="memoryEnabled">自动记忆</label></div>
+  </div>
+  <p class="help" id="memoryHint"></p>
+  <div class="controls">
+    <label>策略 <select id="memoryAccount"></select></label>
+    <div id="memoryTabs" class="minorNav" aria-label="记忆状态">
+      <button data-state="all">全部</button><button data-state="active">使用中</button>
+      <button data-state="candidate">待确认</button><button data-state="archived">已归档</button>
+    </div>
+    <button id="memoryNew" class="btn tools">＋ 添加反馈</button>
+  </div>
+  <div id="memoryComposer" hidden>
+    <div class="controls">
+      <select id="memoryTarget" aria-label="反馈策略"></select>
+      <input id="memoryText" placeholder="写一条下次研究时需要核对的经验" maxlength="150" aria-label="策略反馈">
+      <button id="memorySubmit" class="btn action">保存并固定</button><button id="memoryCancel">取消</button>
+    </div>
+    <p class="help">后续模拟研究会把提醒发给 Codex。请勿填写真实账户、个人信息或密钥。</p>
+  </div>
+  <p id="memoryFeedback" role="status"></p>
+  <div class="summaryBar" id="memorySummary"></div>
+  <div id="memoryList"></div>
+  <details>
+    <summary>查看记忆和反馈规则</summary>
+    <p class="help">盘后研究结合当日模拟复盘和已经到期的 5 日样本，按策略提炼待验证的经验，可以不新增。每个策略最多带入 3 条，试用 20 个交易日。名额满时优先保留固定项，再替换最早的试用项。策略升级后旧版记忆不再带入。历史复盘需要手动选择。</p>
+    <p class="help">点「固定」长期保留，点「归档」停止使用。AI 只能归档本策略的试用项。研究记录中能看到当次带入的内容，带入不代表采纳。同一笔成交可关联多条经验，相关表现不能直接归因于这条经验。关闭自动记忆会停止提炼和引用这些条目，已保存内容保留。单独补做复盘和回复买入意向都不会改变记忆。</p>
+  </details>
+</div>
+<div id="researchValidation" class="learning" hidden>
+  <div class="controls">
+    <label>策略 <select id="sampleAccount"></select></label>
+    <label>版本 <select id="sampleVersion"></select></label>
+    <label>期限 <select id="sampleHorizon"><option value="1">后 1 个交易日</option><option value="5" selected>后 5 个交易日</option><option value="20">后 20 个交易日</option></select></label>
+    <label>基准 <select id="sampleIndex"></select></label>
+  </div>
+  <div class="minorNav" id="sampleNav" aria-label="验证项目">
+    <button data-tab="buys">模拟买入</button><button data-tab="actions">决策对照</button>
+    <button data-tab="delay">提醒延迟</button><button data-tab="reply">意向反馈</button><button data-tab="check">样本外验证</button>
+  </div>
+  <div id="sampleResult"></div>
+  <div id="sampleHistory">
+    <div class="barline">
+      <h2>样本明细</h2><small id="sampleScope"></small>
+      <div class="tools">
+        <select id="sampleKind" aria-label="决策类型"></select>
+        <input aria-label="按代码筛选样本" id="sampleSearch" style="width:106px" maxlength="11" placeholder="证券代码">
+      </div>
+    </div>
+    <div id="sampleItems"></div>
+    <button id="sampleMore" class="learnLink" hidden>显示更多 ›</button>
+  </div>
+</div>
+<script>
+window.createStrategyMemory=({load,stamp,selectDetail})=>{
+  const root=$('#researchMemory'),enabled=$('#memoryEnabled'),account=$('#memoryAccount');
+  const box=$('#memoryComposer'),target=$('#memoryTarget'),text=$('#memoryText'),status=$('#memoryFeedback');
+  const labels={candidate:'待确认',trial:'试用中',pinned:'已固定',expired:'已到期',old:'旧版本',archived:'已归档'};
+  const active=i=>i.state==='trial'||i.state==='pinned';
+  const group=i=>active(i)?'active':i.state==='candidate'?'candidate':'archived';
+  let data,tab='all',busy=false;
+  function send(action,item={},note=''){
+    if(!data||busy)return;
+    status.textContent='正在保存…';
+    load({op:'memory',revision:data.revision,account:item.account||'free',action,id:item.id||0,text:note});
+  }
+  function compose(key,value=''){
+    target.value=key||'free';
+    text.value=value.slice(0,150);
+    box.hidden=false;
+    controls(busy);
+    text.focus();
+  }
+  function link(title,fn){
+    const b=el('button',title);
+    b.className='learnLink';b.onclick=fn;return b;
+  }
+  function row(item){
+    const line=el('div',''),meta=el('div',''),idea=el('div',''),actions=el('div','');
+    line.className='memoryLine';idea.className='idea';actions.className='actions';
+    const name=el('b',data.accounts[item.account]),state=el('small',labels[item.state]+' · '+item.origin);
+    if(active(item)&&data.enabled)state.className='used';
+    meta.append(name,state);
+    if(item.hasJob)meta.append(link(item.day+'  #'+item.job+' ›',()=>selectDetail(item.job)));
+    else meta.append(el('small',item.day));
+    idea.append(el('span',item.idea),el('small',item.test));
+    if(item.outcomes){
+      const a=item.outcomes,avg=a.avg==null?'—':a.avg.toFixed(2)+'%';
+      idea.append(el('small','关联买入成交 '+a.filled+' 笔 · 待到期 '+a.pending+' · 有效 '+a.done+' · 后 5 日平均净收益 '+avg));
+    }
+    const log=el('details',''),expire=item.state==='trial'?' · '+stamp(item.until_ts).slice(0,10)+' 到期':'';
+    log.append(el('summary','已带入 '+item.uses+' 次'+expire+' · 记录'));
+    if(item.lastJob)log.append(link('最近研究 #'+item.lastJob+' ›',()=>selectDetail(item.lastJob)));
+    for(const r of item.events)log.append(el('small',stamp(r.stamp)+'　'+labels[r.action]+'　'+r.note));
+    idea.append(log);
+    if(item.state!=='old'){
+      if(!active(item)||item.state==='pinned')actions.append(link('试用',()=>send('trial',item)));
+      if(item.state!=='pinned')actions.append(link('固定',()=>send('pin',item)));
+      if(item.state!=='archived')actions.append(link('归档',()=>send('archive',item)));
+    }
+    if(item.state==='candidate')actions.append(link('改写为反馈',()=>compose(item.account,item.idea)));
+    line.append(meta,idea,actions);
+    return line;
+  }
+  function draw(){
+    if(!data)return;
+    const items=data.items.filter(r=>!account.value||r.account===account.value);
+    const counts=k=>items.filter(r=>k==='all'||group(r)===k).length;
+    for(const b of $('#memoryTabs').children)b.setAttribute('aria-pressed',String(tab===b.dataset.state));
+    $('#memorySummary').replaceChildren(...[['固定',items.filter(i=>i.state==='pinned').length],
+      ['试用',items.filter(i=>i.state==='trial').length],['待确认',counts('candidate')],['归档及到期',counts('archived')]].map(([k,v])=>{
+      const label=el('small',k);label.append(el('b',String(v)));return label;
+    }));
+    const order={active:0,candidate:1,archived:2};
+    const shown=items.filter(i=>tab==='all'||group(i)===tab).sort((a,b)=>order[group(a)]-order[group(b)]);
+    const list=$('#memoryList');
+    list.replaceChildren(...shown.map(row));
+    if(!shown.length){
+      const empty=el('div','暂无该类经验。可添加自己的反馈或等待下一次盘后研究。');
+      empty.className='learnEmpty';list.append(empty);
+    }
+    controls(busy);
+  }
+  function controls(on){
+    busy=on;
+    for(const input of root.querySelectorAll('input,select,button'))input.disabled=busy;
+    $('#memorySubmit').disabled=busy||!text.value.trim();
+  }
+  for(const b of $('#memoryTabs').children)b.onclick=()=>{tab=b.dataset.state;draw()};
+  account.onchange=draw;
+  enabled.onchange=()=>send(enabled.checked?'enable':'disable');
+  $('#memoryNew').onclick=()=>compose(account.value,text.value);
+  $('#memoryCancel').onclick=()=>{box.hidden=true;text.value=''};
+  $('#memorySubmit').onclick=()=>send('add',{account:target.value},text.value.trim());
+  text.oninput=()=>controls(busy);
+  function render(response,post){
+    const changed=!data||response.revision!==data.revision||response.items.some((r,i)=>r.uses!==data.items[i]?.uses||r.state!==data.items[i]?.state||JSON.stringify(r.outcomes)!==JSON.stringify(data.items[i]?.outcomes));
+    data=response;
+    if(!account.options.length){
+      account.add(new Option('全部策略',''));
+      for(const [k,v] of Object.entries(data.accounts)){account.add(new Option(v,k));target.add(new Option(v,k))}
+    }
+    if(post){
+      status.textContent='已保存，下次研究时生效。';
+      status.className='help';
+      if(post.action==='add'){text.value='';box.hidden=true;account.value=post.account;tab='active'}
+    }
+    enabled.checked=data.enabled;
+    $('#memoryHint').textContent=data.enabled?'每个策略独立保留经验，仅供后续模拟研究核对。盘后自动提炼，不额外调用 Codex。':'已暂停提炼和引用，保留现有记录。';
+    $('#memoryVersion').textContent='策略 v'+data.version+' · 每个策略最多 3 条';
+    if(changed||post)draw();
+    return (data.enabled?'已开启':'已暂停')+' · '+stamp(data.now).slice(11)+' 更新';
+  }
+  function failure(err){
+    enabled.checked=!!data?.enabled;status.className='warning';
+    status.textContent=[400,409].includes(err.status)?err.message:'保存结果未知，请刷新后核对。';
+  }
+  return {render,controls,loaded:()=>!!data,reset(){data=null;status.textContent='';$('#memoryList').replaceChildren()},failure};
+};
+</script>
+<script>
+window.createValidation=({load,selectDetail,stamp,metricGrid})=>{
+  const root=$('#researchValidation'),result=$('#sampleResult'),nav=$('#sampleNav');
+  const account=$('#sampleAccount'),version=$('#sampleVersion'),horizon=$('#sampleHorizon'),index=$('#sampleIndex');
+  const kind=$('#sampleKind'),search=$('#sampleSearch'),more=$('#sampleMore');
+  const actions={buy:'买入成交',sell:'卖出成交',hold:'观望',blocked:'拦截',unfilled:'未成交'};
+  const choices={yes:'打算买入',no:'不买',later:'稍后提醒',pending:'待回复',expired:'已过期',cancelled:'已撤销'};
+  const states={pending:'待到期',done:'已到期',missing:'缺行情',manual:'手动介入',calendar:'缺日历'};
+  let tab='buys',data,count=10;
+  const percent=v=>Number.isFinite(v)?v.toFixed(2)+'%':'—';
+  const diff=(v,suffix='%')=>{
+    const field=el('b',Number.isFinite(v)?(v>0?'+':'')+v.toFixed(2)+suffix:'—');
+    field.style.fontWeight='500';
+    field.className=v>0?'positiveValue':v<0?'negativeValue':'';
+    return field;
+  };
+  const seconds=s=>Number.isFinite(s)?(s<60?Math.round(s)+' 秒':(s/60).toFixed(1)+' 分'):'—';
+  function table(title,cols,rows){
+    const wrap=el('div',''),t=el('table',''),head=el('thead',''),tr=el('tr',''),body=el('tbody','');
+    wrap.className='numbers';t.setAttribute('aria-label',title);
+    for(const h of cols)tr.append(el('th',h));
+    head.append(tr);
+    for(const row of rows){
+      const line=el('tr','');
+      for(const val of row){
+        const cell=el('td','');
+        cell.append(val??'—');
+        line.append(cell);
+      }
+      body.append(line);
+    }
+    t.append(head,body);wrap.append(t);return wrap;
+  }
+  function title(text,small=''){
+    const h=el('div','');h.className='barline';
+    h.append(el('h2',text),el('small',small));result.append(h);
+  }
+  function note(text){
+    const p=el('p',text);p.className='help';result.append(p);
+  }
+  function measures(entries){
+    const list=el('dl','');list.className='metrics';metricGrid(list,entries);result.append(list);
+  }
+  function info(title,body){
+    const block=el('div','');block.className='measure';
+    block.append(el('strong',title),el('small',body));result.append(block);
+  }
+  function buys(){
+    const t=data.totals,rows=data.strategies;
+    measures([['买入委托',t.orders],['已成交',t.filled],['待到期',t.pending],['有效样本',t.done],
+      ['历史胜率',percent(t.win)],['平均净收益',percent(t.avg)]]);
+    const ends=data.details.filter(r=>r.kind==='buy'&&r.status==='pending'&&r.end).map(r=>r.end).sort();
+    if(!t.done)info('暂无到期样本',ends.length?'最早一批预计在 '+ends[0]+' 收盘后核对。':'仅计有成交和完整估值的自动买入。');
+    title('买入结果','按策略分别统计 · 已扣模拟费用');
+    result.append(table('买入结果',['策略','成交 / 委托','成交率','待到期','盈利 / 有效','胜率','平均净收益'],
+      rows.map(r=>[r.name,r.filled+' / '+r.orders,percent(r.orders?100*r.filled/r.orders:null),r.pending,
+        r.wins+' / '+r.done,percent(r.win),diff(r.avg)])));
+    title('收益与风险','相对 '+data.indices[data.benchmark]);
+    result.append(table('收益与风险',['策略','平均盈利','平均亏损','最深回撤','可比笔数','跑赢占比','超额 / 百分点'],
+      rows.map(r=>[r.name,diff(r.profit),diff(r.loss),diff(r.worst),r.paired,percent(r.beat),diff(r.relative,'')])));
+    note('未成交 '+t.unfilled+' 笔，缺少行情或日历 '+t.missing+' 笔，手动介入 '+t.manual+' 笔。均不计入胜率。');
+    note('首次成交日为起点，向后数 '+data.horizon+' 个交易日。部分成交按实计，卖出按先进先出扣费，剩余份额用截止日收盘价估值。最深回撤取单笔按日估值的最大跌幅。超额和跑赢占比用标的与指数同一段收盘价计算，单独衡量选股结果。');
+  }
+  function actionsView(){
+    title('各类决策后的股价表现',data.n+' 条决策 · '+data.opportunities+' 次研究机会');
+    result.append(table('各类决策对照',['当时决策','记录','可比','上涨占比','平均涨跌','超额 / 百分点','卖出优势'],
+      data.alternatives.map(r=>[actions[r.kind],r.n,r.mature,percent(r.up),diff(r.move),diff(r.relative,''),diff(r.edge)])));
+    note('对照标的从成交日或决策日收盘到后 '+data.horizon+' 个交易日的涨跌，与 '+data.indices[data.benchmark]+' 比较。观望、拦截和未成交仅作机会对照，没有模拟盈亏。');
+    note('卖出优势用卖出净额与同份额持有到截止日的市值比较，正数表示卖出后避开了下跌。一次研究同一标的算一次机会，各策略的选择分别计数。');
+  }
+  function delays(){
+    const rows=data.delays;
+    title('提醒之后还有机会吗','按原委托的限价和数量核对卖盘');
+    result.append(table('延迟盘口',['取样时点','委托','足量','部分','错过','失效','休市','待取样','缺快照'],
+      rows.map(({delay,counts:c,n})=>[delay?'延迟 '+delay+' 分钟':'决策时',n,...['available','partial','missed','invalid','closed','pending','missing'].map(k=>c[k]||0)])));
+    title('同一委托的延迟成本','仅配对决策时和延迟后均足量的盘口');
+    result.append(table('延迟影响',['取样时点','配对数','买入价差','到期配对','收益差 / 百分点'],
+      rows.map(r=>[r.delay?'延迟 '+r.delay+' 分钟':'决策时',r.pairs,diff(r.slip),r.matched,diff(r.delta,'')])));
+    note('正价差表示晚买更贵。收益差按同一截止日收盘估值，扣除模拟买入费。只核对当时可见的五档挂单，不保证成交，不重放委托。');
+    note('取研究完成后第 0、1、5、15 分钟起 30 秒内的首个有效快照。错过指原限价内无可买挂单，失效含已撤销、已过期或报价偏离超限。休市和缺失不补价。');
+  }
+  function replies(){
+    const d=data.intentions;
+    title('买入意向与后续表现',d.n+' 次买入提醒 · 同研究同标的合并');
+    result.append(table('意向与结果',['最终选择','提醒数','有改选','首次回复中位','已到期','上涨占比','平均涨跌'],
+      d.rows.map(r=>[choices[r.choice],r.n,r.changed,seconds(r.seconds),r.mature,percent(r.up),diff(r.avg)])));
+    note('所有组从消息中的同一参考价算到指定期限收盘，回复用时从研究完成起算。选择只表示意向，不代表实盘成交，不会影响模拟或自动记忆。');
+    title('回复明细','最近 100 次 · 可在消息中心查看修改记录');
+    result.append(table('回复明细',['研究 / 标的','首次选择','最后状态','首次用时','最后用时','截止日','后续涨跌'],
+      d.items.map(i=>[source(i),choices[i.first]||'—',choices[i.group],seconds(i.seconds),seconds(i.last),i.end||'—',diff(i.gain)])));
+  }
+  function checks(){
+    const rows=data.strategies,limits=data.thresholds;
+    title('能否提供胜率估计','每个策略独立验证 · 仅使用下次决策前已知的结果');
+    result.append(table('样本外验证',['策略','历史样本','覆盖交易日','样本外','当前状态','基准估计'],
+      rows.map(({name,check:c})=>[name,c.n,c.days,c.check.n,c.reason||'通过初步验证',c.reason?'—':percent(c.estimate)])));
+    title('预测与实际','仅使用决策前已留存估计、后来到期的样本');
+    result.append(table('校准结果',['策略','样本外天数','平均预测','实际盈利占比','累计偏差','近期偏差'],
+      rows.map(({name,check:c})=>[name,c.check.days,percent(c.check.expected),percent(c.check.observed),
+        c.check.gap==null?'—':c.check.gap.toFixed(2)+' 个百分点',c.recent.gap==null?'—':c.recent.gap.toFixed(2)+' 个百分点'])));
+    note('同策略、版本、期限内，同一交易日同一证券只取首次成交决策。历史至少 '+limits.train+' 笔且覆盖 '+limits.days+' 天后，用平滑历史盈利率做基准。早期记录不倒填预测。');
+    note('后续至少 '+limits.test+' 笔到期预测、覆盖 '+limits.days+' 天，累计与最近 '+limits.test+' 笔的预测均值和实际盈利占比相差都不超过 '+limits.gap+' 个百分点，才会向新消息提供参考。阈值仅用于筛查，行情相关性和策略变化仍可能让结果失效。');
+  }
+  function source(i){
+    const b=el('button','#'+i.job+'  '+i.symbol.slice(0,6)+' ›');
+    b.title=stamp(i.stamp)+' · 查看原研究';b.className='learnLink';b.onclick=()=>selectDetail(i.job);
+    return b;
+  }
+  function history(){
+    const box=$('#sampleHistory');
+    box.hidden=!['buys','actions'].includes(tab);
+    if(box.hidden||!data)return;
+    const term=search.value.trim().toUpperCase();
+    const items=data.details.filter(r=>(!kind.value||kind.value===r.kind)&&r.symbol.includes(term));
+    const labels=['研究 / 代码','策略','决策','起点','截止日','状态',tab==='buys'?'净收益':'标的涨跌'];
+    const nodes=$('#sampleItems');
+    $('#sampleScope').textContent='各类最近 100 条';
+    if(items.length){
+      const rows=items.slice(0,count).map(r=>[source(r),data.accounts[r.account],actions[r.kind],r.start.slice(5),r.end||'—',
+        states[r.status],diff(tab==='buys'?r.net:r.move)]);
+      nodes.replaceChildren(table('样本明细',labels,rows));
+    }else{
+      const empty=el('div','暂无匹配的样本。');empty.className='learnEmpty';nodes.replaceChildren(empty);
+    }
+    more.hidden=items.length<=count;
+  }
+  function draw(){
+    if(!data)return;
+    for(const b of nav.children)b.setAttribute('aria-pressed',String(b.dataset.tab===tab));
+    result.replaceChildren();
+    ({buys,actions:actionsView,delay:delays,reply:replies,check:checks})[tab]();
+    const allowed=tab==='buys'?['buy']:['',...Object.keys(actions)];
+    if(kind.dataset.tab!==tab){
+      kind.dataset.tab=tab;
+      kind.replaceChildren(...allowed.map(k=>new Option(actions[k]||'全部决策',k)));
+    }
+    kind.hidden=tab==='buys';
+    history();
+  }
+  for(const b of nav.children)b.onclick=()=>{tab=b.dataset.tab;count=10;draw()};
+  kind.onchange=search.oninput=()=>{count=10;history()};
+  more.onclick=()=>{count+=10;history()};
+  function path(){
+    const params=new URLSearchParams({validate:'1',account:account.value,version:version.value,horizon:horizon.value,benchmark:index.value||'sh000300'});
+    return 'research?'+params;
+  }
+  for(const field of [account,version,horizon,index])field.onchange=()=>{
+    count=10;result.replaceChildren(el('p','正在核对样本…'));$('#sampleHistory').hidden=true;
+    load();
+  };
+  function render(response){
+    data=response;
+    if(!account.options.length){
+      account.add(new Option('全部策略',''));
+      for(const [key,title] of Object.entries(data.accounts))account.add(new Option(title,key));
+      for(const [key,title] of Object.entries(data.indices))index.add(new Option(title,key));
+    }
+    version.replaceChildren(...data.versions.map(v=>new Option('策略 v'+v,String(v))));
+    account.value=data.account;version.value=String(data.version);index.value=data.benchmark;horizon.value=String(data.horizon);
+    draw();
+    return stamp(data.now).slice(11)+' 更新';
+  }
+  return {get path(){return path()},render,loaded:()=>!!data,controls(){},interval:()=>60000,
+    readFailed(){result.replaceChildren();$('#sampleHistory').hidden=true},reset(){data=null;result.replaceChildren();$('#sampleItems').replaceChildren()}};
+};
+</script>

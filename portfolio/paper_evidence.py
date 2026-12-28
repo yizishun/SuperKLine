@@ -216,8 +216,10 @@ def collect_close(ts, attempts=None):
             return False
         for symbol, day in db.execute(
             """SELECT DISTINCT symbol,day FROM study_cases WHERE day>=?
+                             UNION SELECT o.symbol,o.day FROM orders o JOIN decisions d
+                             ON d.order_id=o.id WHERE o.day>=?
                              UNION SELECT symbol,? FROM managed""",
-            (days[0], days[-1]),
+            (days[0], days[0], days[-1]),
         ):
             path = [d for d in days if d >= day][:21]
             if path:
