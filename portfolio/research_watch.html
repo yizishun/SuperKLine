@@ -80,12 +80,13 @@
   <p class="help">保存后生效。触发复核按入队次数统计。复核和关联股研究在启动时占用 Codex 重点研究额度。AI 事件追踪通过 DeepSeek 筛选新报道，与个人事件分开管理。</p>
   <p class="help">盘中有新候补时每小时最多比较一次，紧急披露可提前，至少间隔 15 分钟。收盘 10 分钟后整理一次。每轮占 1 次重点研究额度，最多调整 3 项，证据不足可不调整。</p>
   <p class="help">锁定后不会自动移出或到期。新入选首个交易日内只在有明确反证时允许调出。自动移出后冷却至下个交易日收盘。</p>
-  <p class="help">名单上限包含已暂停的证券，暂停期间继续计时。交易日按当地工作日估算，节假日可能有偏差。所有时间按北京时间显示。</p>
+  <p class="help">名单上限包含已暂停的证券，暂停期间继续计时。交易日按交易所日历计算，超出日历时按工作日估算。所有时间按北京时间显示。</p>
 </details>
 <div class="barline">
   <h2>观察名单</h2>
   <div class="selector" role="group" aria-label="查看观察名单">
     <button id="watchCurrent" aria-pressed="true">跟踪中</button>
+    <button id="watchManaged" hidden>持仓管理 ›</button>
     <button id="watchPaper" aria-pressed="false">模拟持仓</button>
     <button id="watchBench" aria-pressed="false">候补</button>
     <button id="watchHistory" aria-pressed="false">已退出</button>
@@ -239,6 +240,7 @@ window.createResearchWatch=({load,selectDetail,selectScope,stamp,metricGrid,stat
   function group(row){
     if(row.status==='candidate')return 'bench';
     if(!['active','paused'].includes(row.status))return 'history';
+    if(row.paper&&data.managed?.includes(row.symbol))return 'managed';
     return row.paper?'paper':'current';
   }
   function sideCell(side){
@@ -283,7 +285,12 @@ window.createResearchWatch=({load,selectDetail,selectScope,stamp,metricGrid,stat
     const {stats:s,settings:c}=data;
     for(const [key,node] of Object.entries(tabs))node.setAttribute('aria-pressed',String(key===tab));
     tabs.current.textContent='跟踪中 '+s.active+'/'+c.capacity;
-    tabs.paper.textContent='模拟持仓 '+s.paper;
+    const managed=data.managed||[];
+    $('#watchManaged').hidden=!managed.length;
+    $('#watchManaged').textContent='持仓管理 '+managed.length+' ›';
+    tabs.paper.hidden=s.paper<=managed.length;
+    tabs.paper.textContent=(managed.length?'手动模拟持仓 ':'模拟持仓 ')+(s.paper-managed.length);
+    if(tab==='paper'&&tabs.paper.hidden){tab='current';return rows()}
     tabs.bench.textContent='候补 '+s.candidate+'/'+s.candidateLimit;
     const term=search.value.trim().toUpperCase();
     const nodes=[];
@@ -305,7 +312,7 @@ window.createResearchWatch=({load,selectDetail,selectScope,stamp,metricGrid,stat
     $('#watchEmpty').textContent=nodes.length||!reviews.hidden?'':term?'没有符合筛选条件的证券。':
       tab==='moves'?'还没有比较记录。':tab==='history'?'还没有退出记录。':tab==='paper'?'暂无正在观察的模拟持仓。':
       tab==='bench'?'暂时没有候补。跟踪名单满后，新建议会保留在这里。':
-      !data.researchEnabled?'请在「研究记录」开启自动研究并保存。':!c.enabled?'开启 AI 观察并保存后可自动跟踪。':
+      !data.researchEnabled?'请在「调用设置」开启自动研究并保存。':!c.enabled?'开启 AI 观察并保存后可自动跟踪。':
       !data.markets.length?'请在「盯盘」中选择需要观察的市场并保存。':
       '暂无观察标的。研究报告提出可验证的跟进条件后，名单会自动更新。';
   }

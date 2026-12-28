@@ -12,6 +12,7 @@ import sqlite3
 import time
 
 import paper_market as market
+import paper_plans as plans
 import paper_messages
 import paper_records as records
 import paper_risk as risk
@@ -133,7 +134,7 @@ def _inventory(db, account, symbol, day, ts):
                 left = thesis["days"] - (research.day_start(ts) - research.day_start(thesis["stamp"])) // 86400
                 pos.update(thesis=thesis["reason"], invalidIf=thesis["invalid_if"], daysLeft=max(0, left))
         result.append(pos)
-    return sorted(result, key=lambda p: p.get("daysLeft", 366))[:30]
+    return sorted(result, key=lambda p: p.get("daysLeft", 366))
 
 
 def prepare(task, job, ts, revision, scope):
@@ -146,6 +147,10 @@ def prepare(task, job, ts, revision, scope):
                 return None
         except ValueError:
             return None
+    with research.transaction() as queue:
+        paused = {r[0] for r in queue.execute("SELECT symbol FROM watches WHERE paper AND status='paused'")}
+    if task["symbol"] in paused:
+        return None
     with store.transaction(ts) as db:
         state = records.config(db)
         policy = state["settings"]
@@ -153,11 +158,30 @@ def prepare(task, job, ts, revision, scope):
             return None
         day = market.session(ts)["day"]
         store.expire(db, ts)
-        accounts = [
-            dict(id=a, positions=_inventory(db, a, task["symbol"], day, ts))
-            for a in records.ACCOUNTS
-            if policy["accounts"][a]
-        ]
+        accounts, overview, current, versions = [], [], [], {}
+        targets=task.get("review",{}).get("pairs")
+        for key in records.ACCOUNTS:
+            if not policy["accounts"][key]:
+                continue
+            inventory=[row for row in _inventory(db,key,"",day,ts) if row["symbol"] not in paused]
+            cash,frozen=store._balance(db,key)
+            overview.append(dict(id=key,availablePct=round(100*(cash-frozen)/max(1,_equity(db,key)),1),
+                                 holdings=[dict(symbol=r["symbol"],weightPct=r["weightPct"]) for r in inventory]))
+            positions=[]
+            for row in inventory:
+                code=row["symbol"]
+                if task["symbol"] and task["symbol"]!=code or targets is not None and [key,code] not in targets:
+                    continue
+                positions.append(row)
+                plan=plans.current(db,key,code)
+                versions[key+"/"+code]=plan["id"] if plan else 0
+                if plan:
+                    current.append(dict(json.loads(plan["body"]),nextAt=plan["next_at"]))
+            if positions or targets is None:
+                accounts.append(dict(id=key,positions=positions))
+        if not accounts:
+            return None
+        task.update(manage=True,overview=overview,currentPlans=current)
         ledger = db.execute("SELECT coalesce(max(id),0) FROM ledger").fetchone()[0]
         task["paper"] = dict(
             accounts=accounts,
@@ -170,7 +194,7 @@ def prepare(task, job, ts, revision, scope):
             research=revision,
             resumed=scope["CN"],
             day=day,
-            ledger=ledger,
+            ledger=ledger, versions=versions, paused=sorted(paused),
             policy=policy,
             version=records.STRATEGY_VERSION,
         )
@@ -233,7 +257,7 @@ def _book(code, now):
 def _place(db, job, guard, proposal, book, ts, limit):
     account, code, action = proposal["account"], proposal["symbol"], proposal["action"]
     policy = guard["policy"]
-    if job["symbol"] and code != job["symbol"] or not job["symbol"] and job["kind"] != "scheduled":
+    if job["symbol"] and code != job["symbol"] or not job["symbol"] and job["kind"] not in ("scheduled","portfolio"):
         raise ValueError("标的超出研究范围")
     if not policy["accounts"][account]:
         raise ValueError("该策略未开启")
@@ -314,11 +338,21 @@ def _record(db, job, guard, proposal, book, ts, blocked):
         "SELECT 1 FROM decisions WHERE job=? AND account=? AND symbol=?", (job["id"], account, code)
     ).fetchone():
         return
+    plan=proposal.get("management")
     action = proposal.get("action", "blocked")
+    original_block=blocked
+    if plan:
+        previous=plans.current(db,account,code)
+        if ((previous["id"] if previous else 0)!=guard.get("versions",{}).get(account+"/"+code,0)
+                or db.execute("SELECT 1 FROM ledger WHERE id>? AND account=? AND symbol=?",
+                              (guard["ledger"],account,code)).fetchone()):
+            blocked=original_block="研究期间计划或持仓已变化"
+        if (plan["account"],plan["symbol"])!=(account,code):
+            blocked=original_block="计划与决策不匹配"
     order = price = None
     operation = {"buy": "买入", "sell": "卖出"}.get(action, "已拦截")
     if action == "hold":
-        operation, blocked = "观望", ""
+        operation, blocked = "观望", (original_block if plan else "")
     elif action == "blocked":
         blocked = proposal["reason"]
     else:
@@ -354,6 +388,14 @@ def _record(db, job, guard, proposal, book, ts, blocked):
         ),
     )
 
+    if plan and not original_block:
+        if order and action=="buy" and not db.execute(
+                "SELECT 1 FROM managed WHERE account=? AND symbol=?",(account,code)).fetchone():
+            db.execute("INSERT INTO plan_drafts VALUES(?,?,?)",
+                       (order,job["id"],json.dumps(plan,ensure_ascii=False)))
+        else:
+            plans.save(db,plan,job["id"],ts,"持仓复核",started=job["started"])
+
 
 def drain(now=time.time):
     """Retry persisted work after restart. Never reinterpret earlier free-text reports."""
@@ -388,8 +430,12 @@ def drain(now=time.time):
                 or guard["version"] != records.STRATEGY_VERSION
             ):
                 blocked = "自动模拟设置已变化"
+            paused = set(guard.get("paused", []))
+            paused.update(r[0] for r in db.execute(
+                "SELECT symbol FROM watches WHERE paper AND (status='paused' OR since>?)", (job["started"],)))
             for proposal in guard["decisions"] + guard["rejected"]:
-                _record(ledger, job, guard, proposal, books.get(proposal["symbol"]), ts, blocked)
+                reason = "该股复核已暂停或设置已变化" if proposal["symbol"] in paused else blocked
+                _record(ledger, job, guard, proposal, books.get(proposal["symbol"]), ts, reason)
             paper_messages.record(ledger, job)
         db.execute("DELETE FROM paper_queue WHERE job=?", (job["id"],))
     return True

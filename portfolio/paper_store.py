@@ -14,6 +14,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import holdings
 import paper_market as market
 import paper_records as records
+import paper_plans as plans
 
 ACCOUNTS = records.ACCOUNTS
 INITIAL = 100_000 * 1000
@@ -86,6 +87,8 @@ def transaction(ts, *, read_only=False):
                 ).rowcount:
                     _record(db, account, "initial", INITIAL, ts)
             db.commit()
+        if db.execute("PRAGMA user_version").fetchone()[0] < 5:
+            db.executescript("BEGIN IMMEDIATE;" + plans.SCHEMA + "COMMIT;")
         db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
         yield db
 
@@ -152,6 +155,7 @@ def _record(db, account, kind, delta, ts, order=None):
 
 
 def _close(db, order, ts, status, note):
+    db.execute("DELETE FROM plan_drafts WHERE order_id=?", (order["id"],))
     db.execute(
         "UPDATE orders SET status=?,frozen=0,updated=?,note=? WHERE id=?", (status, ts, note, order["id"])
     )
@@ -470,6 +474,8 @@ def _fill(db, order, price, qty, stamp, ts):
                   VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
         (order["id"], account, code, order["name"], order["side"], qty, price, charge, order["day"], stamp, ts),
     )
+    if buying:
+        plans.fill(db, order, ts)
     _record(db, account, order["side"], delta, ts, order)
     return True
 

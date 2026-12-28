@@ -55,12 +55,11 @@
 #researchQuotaGrid small { display:block; }
 #researchQuotaSlots { font-size:11px; color:var(--text-soft); display:flex; flex-wrap:wrap; gap:3px 18px; padding:3px 0; }
 #researchQuotas .warning { font-size:11px; }
-#researchCenter #researchPolicy { padding:6px 0 9px; }
-#researchCenter #researchPolicy summary { color:var(--text); }
-#researchCenter #researchPolicy summary small { margin-left:10px; }
-#researchCenter #researchPolicy .controls { padding:0 0 6px; }
-#researchPolicy .save { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-#researchPolicy .help { margin:0 0 8px; }
+#researchCenter #researchPolicy .controls { padding:6px 0 9px; gap:8px 18px; }
+#researchPolicy .policyBlock { padding:9px 0 6px; border-bottom:1px solid var(--border); }
+#researchPolicy .policyBlock h3 { margin:0; font-size:13px; font-weight:600; }
+#researchPolicy .save { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:12px; }
+#researchCenter #researchPolicy .help { margin:0 0 8px; line-height:1.6; }
 #researchSymbol { width:176px; }
 #researchScope { color:#b74d00; }
 #researchCenter table { width:100%; margin-top:8px; table-layout:fixed; border-collapse:collapse; text-align:left; }
@@ -136,11 +135,11 @@
 <section id="researchCenter" aria-label="研究中心" hidden>
   <div class="sheet">
     <nav class="heading" aria-label="研究中心页面">
-      <button id="researchRecordsTab" aria-controls="researchList" aria-pressed="true">研究记录</button>
-      <button id="researchMonitorTab" aria-controls="monitor" aria-pressed="false">盯盘</button>
+      <button id="researchHomeTab" aria-controls="researchHome" aria-pressed="true">总览</button>
+      <button id="researchMonitorTab" aria-controls="monitor" aria-pressed="false">市场盯盘</button>
       <button id="researchWatchTab" aria-controls="researchWatch" aria-pressed="false">AI 观察</button>
-      <button id="researchScheduleTab" aria-controls="researchSchedule" aria-pressed="false">主动研究</button>
-      <button id="researchSimulation" aria-controls="paperTrading" aria-pressed="false">模拟投资</button>
+      <button id="researchPaperGroup" aria-controls="researchPaperNav" aria-pressed="false">模拟投资</button>
+      <button id="researchTasksGroup" aria-controls="researchTasksNav" aria-pressed="false">研究任务</button>
       <button id="researchMessagesTab" aria-controls="messageCenter" aria-pressed="false">消息中心</button>
       <small id="researchState"></small>
       <div class="tools">
@@ -148,12 +147,51 @@
         <button class="btn" id="researchClose" aria-label="返回图表">返回<span>图表</span></button>
       </div>
     </nav>
+    <nav class="hubNav" id="researchPaperNav" aria-label="模拟投资" hidden>
+      <button id="researchSimulation" aria-controls="paperTrading">账户交易</button>
+      <button id="researchPositionsTab" aria-controls="researchPositions">持仓管理</button>
+    </nav>
+    <nav class="hubNav" id="researchTasksNav" aria-label="研究任务" hidden>
+      <button id="researchRecordsTab" aria-controls="researchList">研究记录</button>
+      <button id="researchScheduleTab" aria-controls="researchSchedule">主动研究</button>
+      <button id="researchAgendaTab" aria-controls="researchAgenda">复核日程</button>
+      <button id="researchSettingsLink" aria-controls="researchPolicy">调用设置</button>
+    </nav>
+    <!-- research-hub -->
     <div id="researchError" role="status"></div>
     <div id="monitor" aria-label="后台盯盘" hidden><!-- monitor --></div>
     <div id="researchWatch" hidden><!-- research-watch --></div>
     <div id="researchSchedule" hidden><!-- research-schedule --></div>
     <div id="paperTrading" hidden><!-- paper-trading --></div>
     <div id="messageCenter" hidden><!-- message-center --></div>
+    <section id="researchPolicy" aria-label="调用设置" hidden>
+      <div class="barline"><h2>调用设置</h2><small id="researchPolicyState"></small></div>
+      <div class="policyBlock">
+        <h3>Codex 自动研究</h3>
+        <div class="controls">
+          <label><input id="researchEnabled" type="checkbox" role="switch">自动研究</label>
+          <label>Codex 每日上限 <input id="researchLimit" type="number" min="1" max="200" required></label>
+          <label>紧急预留 <input id="researchReserve" type="number" min="0" max="199" required></label>
+          <label>重点上限 <input id="researchFocusLimit" type="number" min="0" max="200" required></label>
+          <label>探索上限 <input id="researchExploreLimit" type="number" min="0" max="200" required></label>
+        </div>
+        <p class="help" id="researchPolicyHint"></p>
+        <p class="help">紧急研究可用全部余额。重点研究含手动、持仓、自选、事件、AI 观察和主动研究。</p>
+      </div>
+      <div class="policyBlock">
+        <h3>DeepSeek 初筛</h3>
+        <div class="controls">
+          <label><input id="researchScreen" type="checkbox" role="switch">DeepSeek 全市场初筛</label>
+          <label>初筛每日上限 <input id="researchScreenLimit" type="number" min="1" max="200" required> 批</label>
+        </div>
+        <p class="help">探索与初筛按上午 45%、下午 45%、机动 10% 分配，次数取整。机动全天可用，13:00 起可用全部余量。</p>
+      </div>
+      <div class="save">
+        <button id="researchSave" class="btn action" disabled>保存设置</button>
+        <button id="researchReset" class="btn" hidden>重载设置</button>
+        <small id="researchNotice" role="status"></small>
+      </div>
+    </section>
     <div id="researchList" hidden>
       <div class="barline">
         <h2>今日统计</h2><small id="researchDate"></small>
@@ -177,27 +215,6 @@
         <div id="researchQuotaSlots"></div>
         <div id="researchQuotaStatus" class="warning"></div>
       </section>
-      <details id="researchPolicy">
-        <summary>额度设置<small id="researchPolicyState"></small></summary>
-        <div class="controls">
-          <label><input id="researchEnabled" type="checkbox" role="switch">自动研究</label>
-          <label>Codex 每日上限 <input id="researchLimit" type="number" min="1" max="200" required></label>
-          <label>紧急预留 <input id="researchReserve" type="number" min="0" max="199" required></label>
-          <label>重点上限 <input id="researchFocusLimit" type="number" min="0" max="200" required></label>
-          <label>探索上限 <input id="researchExploreLimit" type="number" min="0" max="200" required></label>
-        </div>
-        <div class="controls">
-          <label><input id="researchScreen" type="checkbox" role="switch">DeepSeek 全市场初筛</label>
-          <label>初筛每日上限 <input id="researchScreenLimit" type="number" min="1" max="200" required> 批</label>
-        </div>
-        <p class="help" id="researchPolicyHint"></p>
-        <p class="help">紧急研究可用全部余额。重点研究含手动、持仓、自选、事件、AI 观察和主动研究。探索与初筛按上午 45%、下午 45%、机动 10% 分配，次数取整。机动全天可用，13:00 起可用全部余量。</p>
-        <div class="save">
-          <button id="researchSave" class="btn action" disabled>保存设置</button>
-          <button id="researchReset" class="btn" hidden>重载设置</button>
-          <small id="researchNotice" role="status"></small>
-        </div>
-      </details>
       <div class="barline">
         <h2>研究记录</h2>
         <select id="researchFilter" aria-label="筛选研究状态">
@@ -207,6 +224,7 @@
         <select id="researchKind" aria-label="筛选触发来源">
           <option value="">全部来源</option><option value="market">行情</option><option value="news">新闻</option>
           <option value="watch">AI 观察</option><option value="rotation">名单比较</option><option value="scheduled">主动研究</option>
+          <option value="position">持仓复核</option><option value="portfolio">批量复核</option><option value="planning">补录计划</option>
           <option value="mixed">多来源</option><option value="manual">手动</option>
         </select>
         <div class="tools lookup">
@@ -249,7 +267,7 @@ window.portfolioResearch=(()=>{
   const table=$('#researchTable'),body=table.querySelector('tbody'),article=$('#researchArticle');
   const statuses={queued:'待 Codex',running:'研究中',done:'已完成',failed:'失败',dropped:'已放弃',screening:'待初筛'};
   const stages=$('#researchQueue').querySelectorAll('button');
-  const kinds={market:'行情',news:'新闻',mixed:'多来源',manual:'手动',watch:'AI 观察',rotation:'名单比较',scheduled:'主动研究'};
+  const kinds={market:'行情',news:'新闻',mixed:'多来源',manual:'手动',watch:'AI 观察',rotation:'名单比较',scheduled:'主动研究',position:'持仓复核',portfolio:'批量复核',planning:'补录计划'};
   const conclusions={skip:'暂不跟进',watch:'继续关注',review:'需要复核'};
   const clock=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',
     hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
@@ -266,7 +284,36 @@ window.portfolioResearch=(()=>{
     tab:$('#researchMessagesTab'),view:$('#messageCenter'),postPath:'messages'});
   const monitor={tab:$('#researchMonitorTab'),view:$('#monitor'),path:'monitor',postPath:'monitor',
     ...window.createResearchMonitor({load,selectDetail,selectScope})};
-  const sections=[monitor,watch,plan,paper,messages];
+  const {home,positions,agenda}=window.createResearchHub({load,stamp,metricGrid,selectDetail,selectScope,statuses,kinds});
+  const policy={
+    tab:$('#researchSettingsLink'),view:$('#researchPolicy'),path:'research',
+    loaded:()=>!!base,reset(){notify('')},
+    controls(busy){
+      for(const input of Object.values(fields))input.disabled=busy;
+      save.disabled=busy||!edited()||conflict;
+      reset.hidden=!conflict;
+      reset.disabled=busy;
+    },
+    render(response,post,reload){
+      syncSettings(response,reload||!!post);
+      if(post)notify('设置已保存');
+      return stamp(response.now).slice(11)+' 更新';
+    },
+    failure(err){
+      conflict=err.status===409;
+      notify(conflict?'设置已变更，请重载后再修改。':'未收到保存结果，请刷新核对。',true);
+    }
+  };
+  const sections=[home,monitor,watch,plan,paper,positions,agenda,policy,messages];
+  const tasksGroup=$('#researchTasksGroup'),paperGroup=$('#researchPaperGroup');
+  function syncNav(){
+    const inPaper=!id&&(section===paper||section===positions);
+    const inTasks=!!id||!section||section===plan||section===agenda||section===policy;
+    paperGroup.setAttribute('aria-pressed',String(inPaper));
+    tasksGroup.setAttribute('aria-pressed',String(inTasks));
+    $('#researchTasksNav').hidden=!inTasks;
+    $('#researchPaperNav').hidden=!inPaper;
+  }
   let timer,request,writing,data,detail,base,conflict,scope='',id=0,offset=0,section=null;
 
   function inputs(){
@@ -281,24 +328,22 @@ window.portfolioResearch=(()=>{
     notice.classList.toggle('warning',bad);
   }
   function controls(){
-    recordsTab.disabled=!!writing;
+    paperGroup.disabled=tasksGroup.disabled=recordsTab.disabled=!!writing;
     for(const button of stages)button.disabled=!!writing;
     for(const page of sections){
       page.tab.disabled=!!writing;
       page.controls(!!writing);
     }
-    for(const input of Object.values(fields))input.disabled=!!writing;
-    save.disabled=!!writing||!edited()||conflict;
-    reset.hidden=!conflict;
-    reset.disabled=lookup.disabled=symbol.disabled=scopeButton.disabled=filter.disabled=kind.disabled=!!writing;
+    lookup.disabled=symbol.disabled=scopeButton.disabled=filter.disabled=kind.disabled=!!writing;
     refresh.disabled=!!request;
-    if(!data)return;
+    if(!base)return;
     const cap=fields.limit.valueAsNumber-fields.reserve.valueAsNumber;
-    $('#researchPolicyState').textContent=['自动研究'+(data.settings.enabled?'已开启':'已关闭'),
-      '初筛'+(data.settings.screen?'已开启':'已关闭'),conflict?'请重载':edited()?'尚未保存':''].filter(Boolean).join(' · ');
+    $('#researchPolicyState').textContent=['自动研究'+(base.settings.enabled?'已开启':'已关闭'),
+      '初筛'+(base.settings.screen?'已开启':'已关闭'),conflict?'请重载':edited()?'尚未保存':''].filter(Boolean).join(' · ');
     $('#researchPolicyHint').textContent=Number.isInteger(cap)&&cap>0?
       '重点与探索共用 '+cap+' 次普通额度，各自上限可设为 0 至 '+cap+' 次。保存后立即生效，今日已用次数保留。':'请先设置每日上限和紧急预留。';
-    const blocked=conflict||edited()?'请先保存或重载设置。':!data.settings.enabled?'开启自动研究并保存后才可发起任务。':
+    if(!data)return;
+    const blocked=conflict||edited()?'请先在「调用设置」保存或重载设置。':!base.settings.enabled?'请在「调用设置」开启自动研究并保存后再发起任务。':
       data.stats.focusReason||(!data.stats.normalRemaining?'今日普通额度已用完。':'');
     run.disabled=!!writing||!!blocked;
     $('#researchCost').textContent=blocked||'手动研究启动时占用 1 次重点研究额度，同一标的的任务可能合并。';
@@ -307,8 +352,15 @@ window.portfolioResearch=(()=>{
     hint.textContent=(data.paperActive?'Codex 自动模拟已开启，':'开启 Codex 自动模拟后，')+
       '新的沪深研究（含立即研究和主动研究）可能产生模拟委托，不额外调用模型，不涉及真实资金。';
   }
-  function applySettings(){
-    base={settings:data.settings,revision:data.revision};
+  function syncSettings(response,force=false){
+    if(!force&&(edited()||conflict)){
+      if(base.revision!==response.revision){
+        conflict=true;
+        notify('设置已在其他页面更新，请重载。',true);
+      }
+      return;
+    }
+    base={settings:response.settings,revision:response.revision};
     for(const [key,input] of Object.entries(fields)){
       if(input.type==='checkbox')input.checked=base.settings[key];
       else input.value=base.settings[key];
@@ -551,7 +603,7 @@ window.portfolioResearch=(()=>{
     const control=request=new AbortController();
     writing=post?.op;
     error.textContent='';
-    if(!section&&writing==='settings')notify('正在保存…');
+    if(writing==='settings')notify('正在保存…');
     if(writing==='run')feedback.textContent='正在提交研究任务…';
     const loading=id?!detail:section?section.view.hidden:!data;
     if(loading)state.textContent='正在读取…';
@@ -561,7 +613,7 @@ window.portfolioResearch=(()=>{
     if(filter.value)params.set('status',filter.value);
     if(kind.value)params.set('kind',kind.value);
     const path=id?'research?id='+id:section?section.path:params.toString()?'research?'+params:'research';
-    let next=0,saved=false;
+    let next=0;
     try{
       let response=await api(post?(section?.postPath||'research'):path,post?JSON.stringify(post):null,control.signal);
       if(control!==request)return;
@@ -573,6 +625,17 @@ window.portfolioResearch=(()=>{
         showDetail();
         return;
       }
+      if(section===positions&&writing==='watchAction'){
+        response=await api(path,null,control.signal);
+        if(control!==request)return;
+      }
+      if(section===home&&!response.hub){
+        section=null;
+        home.view.hidden=true;
+        home.tab.setAttribute('aria-pressed','false');
+        recordsTab.setAttribute('aria-pressed','true');
+        syncNav();
+      }
       if(section){
         state.textContent=section.render(response,post,reload);
         if(section===paper&&response.auto&&data)data.paperActive=response.auto.active;
@@ -581,19 +644,8 @@ window.portfolioResearch=(()=>{
         if(section===messages)window.portfolioMessageBadge?.update?.(response);
         return;
       }
-      if(writing==='settings'&&path!=='research'){
-        saved=true;
-        response=await api(path,null,control.signal);
-        if(control!==request)return;
-      }
       data=response;
-      if(reload||writing==='settings'||(!edited()&&!conflict)){
-        applySettings();
-        if(writing==='settings')notify('设置已保存');
-      }else if(base.revision!==data.revision){
-        conflict=true;
-        notify('设置已在其他页面更新，请重载。',true);
-      }
+      syncSettings(data);
       if(writing==='run'){
         feedback.textContent='研究任务已提交。';
         next=data.selectedId;
@@ -610,9 +662,6 @@ window.portfolioResearch=(()=>{
       if(control!==request)return;
       if(section&&!id&&writing){
         section.failure(err,writing);
-      }else if(writing==='settings'){
-        conflict=saved||err.status===409;
-        notify(saved?'设置已保存，读取记录失败，请重载。':conflict?'设置已变更，请重载后再修改。':'未收到保存结果，请刷新核对。',true);
       }else if(writing==='run'){
         feedback.textContent=[400,409,422,429].includes(err.status)?err.message:'未收到提交结果，请刷新核对任务记录后再试。';
       }else{
@@ -638,12 +687,13 @@ window.portfolioResearch=(()=>{
     id=next;
     article.replaceChildren();
     for(const button of [$('#researchSame'),$('#researchChart')])button.hidden=button.disabled=true;
+    syncNav();
     recordsTab.setAttribute('aria-pressed',String(!section||!!id));
     for(const page of sections){
       page.tab.setAttribute('aria-pressed',String(section===page&&!id));
       page.view.hidden=!!id||page!==section||!page.loaded();
     }
-    $('#researchBack').textContent=section?'‹ 返回 '+section.tab.textContent:'‹ 返回研究记录';
+    $('#researchBack').textContent=section?'‹ 返回 '+(section===paper?'模拟投资 · ':'')+section.tab.textContent:'‹ 返回研究记录';
     listView.hidden=!!id||!data||!!section;
     detailView.hidden=!id;
     panel.scrollTop=id?0:offset;
@@ -657,7 +707,9 @@ window.portfolioResearch=(()=>{
     offset=0;
     selectDetail(0);
   }
-  recordsTab.onclick=()=>selectTab(null);
+  paperGroup.onclick=()=>selectTab(paper);
+  tasksGroup.onclick=recordsTab.onclick=()=>selectTab(null);
+  $('#watchManaged').onclick=()=>selectTab(positions);
   for(const page of sections)page.tab.onclick=()=>selectTab(page);
   function scheduledRecords(){
     if(writing)return;
@@ -667,7 +719,7 @@ window.portfolioResearch=(()=>{
     if(writing)return;
     section?.leave?.();
     if(section)filter.value=kind.value='';
-    if(source||code&&['rotation','scheduled'].includes(kind.value))kind.value=source;
+    if(source||code&&['rotation','scheduled','portfolio','planning'].includes(kind.value))kind.value=source;
     section=null;
     scope=symbol.value=code;
     feedback.textContent='';
@@ -689,7 +741,7 @@ window.portfolioResearch=(()=>{
     else selectScope(code);
   }
   kind.onchange=filter.onchange=()=>{
-    if(['rotation','scheduled'].includes(kind.value)&&scope)selectScope('');
+    if(['rotation','scheduled','portfolio','planning'].includes(kind.value)&&scope)selectScope('');
     else {tasks();load()}
   };
   for(const button of stages)button.onclick=()=>{
@@ -719,7 +771,7 @@ window.portfolioResearch=(()=>{
     }
     section=null;
     conflict=false;
-    $('#researchCounts').open=$('#researchPolicy').open=false;
+    $('#researchCounts').open=false;
     body.replaceChildren();
     article.replaceChildren();
     panel.hidden=detailView.hidden=listView.hidden=true;
@@ -737,7 +789,7 @@ window.portfolioResearch=(()=>{
     panel.hidden=false;
     document.body.classList.add('analyzing');
     trigger.setAttribute('aria-expanded','true');
-    section=target;
+    section=target||(!code&&!taskId?home:null);
     scope=symbol.value=code;
     filter.value=kind.value=feedback.textContent='';
     offset=panel.scrollTop=0;

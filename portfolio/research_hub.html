@@ -1,0 +1,288 @@
+<style>
+#researchCenter .hubNav { display:flex; align-items:center; flex-wrap:wrap; gap:6px 16px; min-height:36px; border-bottom:1px solid var(--border); }
+#researchCenter .hubNav button { color:var(--text-soft); padding:8px 0; font-weight:550; }
+#researchCenter .hubNav button[aria-pressed=true] { color:var(--accent); }
+#researchCenter .hubNav button:hover,#researchCenter .hubLink { color:#b74d00; }
+#researchCenter .hub { font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+#researchCenter .hub :is(.hubLink,summary):hover { color:var(--accent); }
+#researchCenter .hub .gain { color:var(--up); }
+#researchCenter .hub .loss { color:#009d69; }
+#researchCenter .hubSplit { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:24px; }
+#researchCenter .hubStatus { display:flex; align-items:center; flex-wrap:wrap; gap:6px 18px; padding:10px 0; border-bottom:1px solid var(--border); }
+#researchCenter .hubStatus button:before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; margin:0 6px 2px 0; background:#adb6c1; }
+#researchCenter .hubStatus button.on:before { background:#38ac82; }
+#researchCenter .hubRow { display:grid; align-items:center; gap:4px 12px; padding:9px 8px; border-bottom:1px solid var(--border); line-height:1.5; }
+#researchCenter .hubRow > * { min-width:0; }
+#researchCenter .hubRow small { display:block; }
+#researchCenter .hubRow:hover { background:var(--bg-soft); }
+#researchCenter .hubRow.head { background:var(--bg-soft); color:var(--text-soft); padding-block:6px; }
+#researchCenter .hubRow.money { grid-template-columns:1.3fr 1fr 1fr 1fr .65fr; text-align:right; }
+#researchCenter .money > :first-child { text-align:left; }
+#researchCenter .hubRow.appointment { grid-template-columns:98px 1fr 1.1fr 1.6fr; }
+#researchCenter .hubRow.execution { grid-template-columns:70px 1.2fr 1fr 1fr 1fr 58px; }
+#researchCenter .hubRow.alarm { grid-template-columns:1fr 1fr 2fr; }
+#researchCenter .hubRow.log { grid-template-columns:105px 1fr 1fr 72px; }
+#researchCenter .hubRow.position { grid-template-columns:1fr 1fr .8fr .8fr 1fr .65fr 62px; }
+#researchCenter .hubRow button { text-align:left; }
+#researchCenter .hub details { padding:0; }
+#researchCenter .hub summary { width:auto; color:var(--text); list-style:none; margin:0; border:none; }
+#researchCenter .hub summary::-webkit-details-marker { display:none; }
+#researchCenter .hub details[open] > summary { background:#fff8f2; }
+#researchCenter .hub details[open] > summary .hubLink:after { content:" ︿"; }
+#researchCenter .hub details:not([open]) > summary .hubLink:after { content:" ﹀"; }
+#researchCenter .revision { margin:4px 10px 12px; line-height:1.7; }
+#researchCenter .revision p { margin:0; display:grid; grid-template-columns:80px minmax(0,1fr); padding-top:6px; }
+#researchCenter .revision b { font-weight:500; color:var(--text-soft); }
+#researchCenter .revision summary { padding:6px; color:var(--text-soft); }
+#researchCenter .hubEmpty { color:var(--text-soft); text-align:center; padding:28px 0; }
+#researchCenter .hubNote { margin:8px 0; line-height:1.6; }
+#researchCenter .hub input { width:160px; max-width:100%; }
+@media(max-width:1020px) {
+  #researchCenter .hubSplit { grid-template-columns:minmax(0,1fr); gap:0; }
+}
+@media(max-width:680px) {
+  #researchCenter .hubRow { gap:4px 8px; padding-inline:3px; }
+  #researchCenter .hubRow.head:not(.money) { display:none; }
+  #researchCenter .hubRow.position,#researchCenter .hubRow.execution { grid-template-columns:1.2fr 1fr 1fr; }
+  #researchCenter .hubRow.position > :nth-child(5) { grid-column:1 / span 3; }
+  #researchCenter .hubRow.position > :nth-child(5):before { content:"定时复核　"; color:var(--text-soft); }
+  #researchCenter .hubRow.position > :nth-child(6) { grid-area:2 / 3; text-align:right; }
+  #researchCenter .hubRow.position .hubLink { grid-area:1 / 3; text-align:right; }
+  #researchCenter .hubRow.appointment,#researchCenter .hubRow.log { grid-template-columns:94px 1fr; }
+  #researchCenter .hubRow.alarm { grid-template-columns:1fr 1fr; }
+  #researchCenter .hubRow.alarm :last-child { grid-column:1 / -1; }
+  #researchCenter .hubRow.money { grid-template-columns:1.25fr 1fr 1fr .6fr; font-size:11px; }
+  #researchCenter .money > :nth-child(4) { display:none; }
+  #researchCenter .revision { margin-inline:2px; }
+  #researchCenter .revision p { grid-template-columns:64px minmax(0,1fr); }
+  #researchCenter .hubNav { column-gap:12px; }
+}
+</style>
+<div id="researchHome" class="hub" hidden></div>
+<div id="researchPositions" class="hub" hidden>
+  <div class="barline"><h2>持仓管理</h2><small id="hubCount"></small>
+    <div class="tools"><input type="search" id="hubFind" placeholder="证券或策略" aria-label="筛选模拟持仓"></div>
+  </div>
+  <p class="help">仅管理 Codex 已成交的模拟仓位。触发条件只唤醒研究，同股多策略共用一次研究，独立决定持有或卖出。</p>
+  <div id="hubPositions"></div>
+</div>
+<div id="researchAgenda" class="hub" hidden>
+  <div class="barline"><h2>复核日程</h2><small>北京时间</small>
+    <div class="tools"><input id="agendaFind" type="search" aria-label="筛选复核日程" placeholder="证券、策略或任务"></div>
+  </div>
+  <nav class="hubNav" aria-label="日程类型">
+    <button id="agendaTimers" aria-pressed="true">定时任务</button>
+    <button id="agendaRules" aria-pressed="false">条件触发</button>
+    <button id="agendaHistory" aria-pressed="false">复核记录</button>
+  </nav>
+  <div id="agendaBody"></div>
+</div>
+<script>
+window.createResearchHub=({load,stamp,metricGrid,selectDetail,selectScope,statuses,kinds})=>{
+  const short=t=>t?stamp(t).slice(5,16):'—';
+  const empty=text=>node('div',text,'hubEmpty');
+  const note=text=>node('p',text,'help hubNote');
+  function node(tag,text='',cls=''){
+    const n=el(tag,text);
+    n.className=cls;
+    return n;
+  }
+  function link(text,action){
+    const button=node('button',text,'hubLink');
+    button.onclick=typeof action==='string'?()=>$(action).click():action;
+    return button;
+  }
+  const job=id=>id?link('#'+id,()=>selectDetail(id)):'—';
+  function bar(title,right){
+    const line=node('div','','barline');
+    line.append(el('h2',title));
+    if(right){
+      const tools=node('div','','tools');
+      tools.append(right);
+      line.append(tools);
+    }
+    return line;
+  }
+  function row(cls,values,tag='div'){
+    const n=node(tag,'','hubRow '+cls);
+    n.append(...values.map(v=>v?.nodeType?v:el('span',v??'—')));
+    return n;
+  }
+  function signed(v){
+    return node('span',v==null?'—':(+v>0?'+':'')+v,+v>0?'gain':+v<0?'loss':'');
+  }
+  function summary(r){
+    const name=el('strong',r.name);
+    if(r.symbol)name.append(el('small',r.symbol));
+    return name;
+  }
+  function match(filter,...values){
+    return values.join(' ').toUpperCase().includes(filter.value.trim().toUpperCase());
+  }
+  function times(h,filter){
+    const entries=new Map();
+    for(const r of h.calendar){
+      if(filter&&!match(filter,r.name,r.symbol,r.source,r.why))continue;
+      const key=[r.at,r.symbol||r.name,r.why].join('/');
+      if(!entries.has(key))entries.set(key,{...r,sources:[]});
+      entries.get(key).sources.push(r.source);
+    }
+    return [...entries.values()].map(r=>row('appointment',[short(r.at),r.name,r.sources.join('、'),r.why]));
+  }
+  function overview(view,res){
+    const {hub:h,stats:s,settings:c}=res;
+    const m=node('dl','','metrics'),status=node('div','','hubStatus');
+    const amount=signed(h.dayPnl);
+    metricGrid(m,[['今日模拟盈亏',amount.textContent],['受管证券',new Set(h.positions.map(r=>r.symbol)).size],
+      ['持仓计划',h.positions.filter(r=>r.versions.length).length,h.positions.length],
+      ['Codex 今日调用',s.calls,c.limit],['待研究 / 执行中',s.queued+' / '+s.running],['需关注',h.alerts.length]]);
+    m.querySelector('dd').className=amount.className;
+    for(const [name,on,tab] of [['市场盯盘',h.monitor,'MonitorTab'],['AI 观察 '+h.watchCount,h.watch,'WatchTab'],
+      ['自动模拟',h.active,'Simulation'],['自动研究',h.research,'RecordsTab']]){
+      const b=link(name+(on?'':' · 已关闭'),'#research'+tab);
+      b.className=on?'on':'';
+      status.append(b);
+    }
+    view.replaceChildren(bar('今日概况',el('small',stamp(h.time).slice(0,10)+' · 北京时间')),m,status);
+    for(const a of h.alerts)view.append(node('p',a,'warning hubNote'));
+    const split=node('div','','hubSplit'),left=el('div',''),right=el('div','');
+    left.append(bar('模拟账户',link('持仓管理 ›','#researchPositionsTab')));
+    if(h.totals.length){
+      left.append(row('money head',['策略','总权益','今日盈亏','累计盈亏','持仓']));
+      for(const a of h.totals)left.append(row('money',[a.name,a.equity,signed(a.dayPnl),signed(a.pnl),a.positions]));
+      if(h.dayPnl==null)left.append(note('缺少上一交易日收盘净值或持仓估值，相关盈亏留空。'));
+    }else left.append(empty('暂无模拟账户'));
+    right.append(bar('接下来',link('复核日程 ›','#researchAgendaTab')));
+    const coming=times(h).slice(0,5);
+    if(coming.length)right.append(row('appointment head',['时间','任务','来源','复核内容']),...coming);
+    else right.append(empty('暂无定时任务'));
+    split.append(left,right);
+    view.append(split,bar('今日模拟成交',link('账户交易 ›','#researchSimulation')));
+    if(!h.fills.length)view.append(empty('今日暂无成交'));
+    else{
+      view.append(row('execution head',['成交时间','证券','策略','方向 / 数量','成交价','研究']));
+      for(const f of h.fills)view.append(row('execution',[stamp(f.stamp).slice(11),f.name,h.accounts[f.account],
+          node('span',(f.side==='buy'?'买入 ':'卖出 ')+f.qty,f.side==='buy'?'gain':'loss'),f.price/1000,job(f.job)]));
+    }
+  }
+  function field(container,title,value){
+    const p=el('p',''),body=el('span','');
+    body.append(value||'—');
+    p.append(el('b',title),body);
+    container.append(p);
+  }
+  function revision(container,v){
+    field(container,'研究来源',job(v.job));
+    for(const [k,t] of [['thesis','持有依据'],['target','预期目标'],['invalidIf','失效条件'],['profit','止盈复核']])field(container,t,v[k]);
+    const rules=el('span','');
+    rules.append(...v.rules.map(rule=>el('div',rule)));
+    field(container,'触发条件',rules);
+    field(container,'定时复核',stamp(v.nextAt));
+    field(container,'调整依据',v.change);
+  }
+  let managed,current,mode='Timers';
+  function positionRows(){
+    if(!managed)return;
+    const view=$('#hubPositions'),filter=$('#hubFind');
+    const open=new Set([...view.querySelectorAll('details[open]')].map(d=>d.dataset.key));
+    const details=key=>{
+      const d=el('details','');
+      d.dataset.key=key;
+      d.open=open.has(key);
+      return d;
+    };
+    const list=managed.positions;
+    $('#hubCount').textContent=new Set(list.map(r=>r.symbol)).size+' 只证券 · '+list.length+' 个策略仓位';
+    const entries=[];
+    for(const r of list){
+      if(!match(filter,r.name,r.symbol,r.strategy))continue;
+      const d=details(r.symbol+r.account),v=r.versions[0],body=node('div','','revision');
+      const price=el('span',r.price?r.price/1000:'—');
+      price.append(el('small',short(r.quoteAt)));
+      d.append(row('position',[summary(r),r.strategy,r.quantity+' 股',price,short(r.due),
+        node('span',r.state||'缺计划',!v||r.state==='待补查'?'warning':''),node('span','计划','hubLink')],'summary'));
+      field(body,'买入研究',job(r.origin));
+      field(body,'买入理由',r.original);
+      field(body,'原失效条件',r.invalid);
+      if(v){
+        field(body,'最新版本',v.source+' · '+stamp(v.stamp));
+        revision(body,v);
+      }else body.append(note('尚未生成计划，等待持仓复核。'));
+      for(const old of r.versions.slice(1)){
+        const prior=details('v'+old.version);
+        prior.append(el('summary','历史计划 · '+stamp(old.stamp)+' · '+old.source));
+        revision(prior,old);
+        body.append(prior);
+      }
+      if(r.watch){
+        const w=r.watch,paused=w.status==='paused';
+        const toggle=link(paused?'恢复该股复核':'暂停该股复核',()=>load({op:'watchAction',id:w.id,
+          version:w.version,action:paused?'resume':'pause'}));
+        toggle.className='btn';
+        field(body,'同股各策略',toggle);
+      }
+      body.append(link('同股研究记录 ›',()=>selectScope(r.symbol)));
+      d.append(body);
+      entries.push(d);
+    }
+    view.replaceChildren();
+    if(!managed.monitor)view.append(note('市场盯盘已关闭，价格和成交量条件暂停。'));
+    if(!managed.news)view.append(note('AI 观察的资讯监测已关闭，新闻条件暂停。'));
+    if(entries.length)view.append(row('position head',['证券','策略','持仓量','最新价','下次定时复核','状态','详情']),...entries);
+    else view.append(empty(list.length?'无匹配持仓':'暂未持有由 Codex 管理的模拟仓位'));
+  }
+  function agendaRows(){
+    if(!current)return;
+    const view=$('#agendaBody'),filter=$('#agendaFind'),h=current;
+    view.replaceChildren();
+    for(const k of ['Timers','Rules','History'])$('#agenda'+k).setAttribute('aria-pressed',String(mode===k));
+    const entries=[];
+    if(mode==='Timers'){
+      view.append(note('各任务只列下一次。盘前、午间和盘后随主动研究检查模拟持仓，收盘前单独复核。同股同一时刻的策略合并展示。'));
+      entries.push(...times(h,filter));
+      if(entries.length)view.append(row('appointment head',['时间','任务','来源','复核内容']));
+    }else if(mode==='Rules'){
+      view.append(note('满足条件后提交研究，受市场开关、研究额度和数据时效限制。不会直接下单。'));
+      for(const r of h.conditions)if(match(filter,r.name,r.symbol,r.source,r.rule))
+        entries.push(row('alarm',[summary(r),r.source,r.rule]));
+      if(entries.length)view.append(row('alarm head',['证券','来源','唤醒条件']));
+    }else{
+      for(const r of h.checks)if(match(filter,'持仓',r.status,r.items,r.job))
+        entries.push(row('log',[short(r.stamp),r.items||'持仓覆盖 · '+r.n+' 个仓位',r.status,job(r.job)]));
+      for(const r of h.recent)if(match(filter,r.name,r.symbol,kinds[r.kind],r.id,statuses[r.status]))
+        entries.push(row('log',[short(r.created),r.name||kinds[r.kind],statuses[r.status],job(r.id)]));
+      if(entries.length)view.append(row('log head',['时间','今日覆盖 / 最近研究','状态','研究']));
+    }
+    if(entries.length)view.append(...entries);
+    else view.append(empty('暂无匹配记录'));
+  }
+  for(const k of ['Timers','Rules','History'])$('#agenda'+k).onclick=()=>{mode=k;agendaRows()};
+  $('#agendaFind').oninput=agendaRows;
+  $('#hubFind').oninput=positionRows;
+  function page(name,draw,reset){
+    const view=$('#research'+name);
+    let last;
+    return {view,tab:$('#research'+name+'Tab'),path:name==='Home'?'research':'research?hub=1',
+      loaded:()=>!!last,controls(busy){
+        for(const b of view.querySelectorAll('button.btn'))b.disabled=busy;
+      },
+      failure(err){$('#researchError').textContent=err.status===409?'状态已变化，请刷新核对。':'未收到结果，请刷新核对。'},
+      reset(){last=null;view.hidden=true;reset()},
+      pending:()=>last?.stats?.running||last?.stats?.queued,
+      render(data){
+        last=data;
+        draw(view,data);
+        return stamp(data.time||data.now).slice(11)+' 更新';
+      }};
+  }
+  return {
+    home:page('Home',overview,()=>$('#researchHome').replaceChildren()),
+    positions:page('Positions',(_,data)=>{managed=data;positionRows()},()=>{
+      managed=null;$('#hubFind').value='';$('#hubPositions').replaceChildren();
+    }),
+    agenda:page('Agenda',(_,data)=>{current=data;agendaRows()},()=>{
+      current=null;mode='Timers';$('#agendaFind').value='';$('#agendaBody').replaceChildren();
+    })
+  };
+};
+</script>

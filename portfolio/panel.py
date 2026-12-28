@@ -65,6 +65,7 @@ import readonly_api
 import research_store
 import research_schedule
 import research_watch
+import research_hub
 import research_worker
 import scan_priority
 import scan_store
@@ -579,9 +580,14 @@ async def research(request):
             if not isinstance(body,dict):
                 return error("研究请求无效。")
         query = request.query_params
+        if query.get("hub")=="1" and body is None:
+            data=await asyncio.to_thread(research_hub.snapshot,int(time.time()))
+            return JSONResponse(dict(data,error=research_worker.health()))
         data = await asyncio.to_thread(research_action, body, query.get("symbol",""), int(identity),
                                        query.get("status",""), query.get("kind",""), query.get("watch") == "1",
                                        query.get("schedule") == "1")
+        if not body and not query:
+            data["hub"]=await asyncio.to_thread(research_hub.snapshot,data["now"])
         return JSONResponse(data)
     except research_store.Conflict:
         return error("其他页面已更新设置，请重新加载。", 409)
@@ -664,6 +670,7 @@ def application(host, root):
     page = page.replace("<!-- event-center -->", (BASE / "event_center.html").read_text(), 1)
     page = page.replace("<!-- research-center -->", (BASE / "research_center.html").read_text(), 1)
     page = page.replace("<!-- monitor -->", (BASE / "monitor.html").read_text(), 1)
+    page = page.replace("<!-- research-hub -->", (BASE / "research_hub.html").read_text(), 1)
     page = page.replace("<!-- research-watch -->", (BASE / "research_watch.html").read_text(), 1)
     page = page.replace("<!-- research-schedule -->", (BASE / "research_schedule.html").read_text(), 1)
     page = page.replace("<!-- paper-trading -->", (BASE / "paper_trading.html").read_text(), 1)

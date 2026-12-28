@@ -11,6 +11,7 @@ import research_calendar as calendar
 import research_codex as codex
 from research_leads import NEWS_TTL
 import research_store as store
+import research_positions as positions
 import research_watch_news as news
 import scan_store
 
@@ -61,13 +62,16 @@ def config(db):
 
 
 def deadline(market, ts, days, *, morning=False):
-    """Nth subsequent local weekday. Use wall time, including across US DST."""
-    day = datetime.fromtimestamp(ts, scan_store.ZONES[market]).replace(hour=0, minute=0, second=0, microsecond=0)
+    """Count exchange sessions, including early closes and local DST changes."""
+    day = datetime.fromtimestamp(ts, scan_store.ZONES[market]).date()
+    phase = "pre" if morning else "post"
+    wall = "10:00" if morning else calendar.RANGES[market]["post"][0]
     while days > 0:
         day += timedelta(days=1)
-        if day.weekday() < 5:
+        _, end, reason = calendar.window(market,day,phase,wall)
+        if end or (reason=="请更新交易日历" and day.weekday()<5):
             days -= 1
-    return int((day + timedelta(minutes=600 if morning else scan_store.HOURS[market][-1][1])).timestamp())
+    return calendar.window(market,day,phase,wall)[0]
 
 
 def protected(row, ts):
@@ -211,6 +215,7 @@ def active(db, ts, *, articles=False):
         return []
     scope = scan_store.market_scope()
     result = []
+    groups=positions.group(ts) if any(r["paper"] for r in rows) else {}
     for row in rows:
         if row["market"] not in scope:
             continue
@@ -218,6 +223,10 @@ def active(db, ts, *, articles=False):
         if w["locked"] or w["paper"]:
             w["until"] = max(w["until"], ts + 86400)
         w["since"] = max(w["since"], state["since"], parent["news_since"], scope[w["market"]])
+        if w["paper"] and w["symbol"] in groups:
+            if not groups[w["symbol"]]:
+                continue
+            positions.decorate(w,groups[w["symbol"]])
         if articles:
             w["conditions"] = [c for c in w["conditions"] if c["kind"] in ("news", "risk")]
             if not w["conditions"]:
@@ -349,6 +358,7 @@ def snapshot(ts=None):
     with scan_store.transaction() as conn:
         monitor = scan_store.config(conn)[1]
     return dict(now=ts, revision=state["revision"], settings=state["settings"],
+                managed=sorted(positions.group(ts).keys()) if stats["paper"] else [],
                 researchEnabled=parent["enabled"], monitorEnabled=monitor["enabled"],
                 markets=[k for k,v in monitor["markets"].items() if v], stats=stats, items=items, reviews=reviews)
 
@@ -371,7 +381,7 @@ def prepare(db, task, ts):
     if not s["enabled"] or task["market"] not in scope:
         return None
     w = next((w for w in active(db, ts) if w["symbol"] == code), None)
-    if w and (not w["paper"] or w["sourceId"]):
+    if w and not w["paper"]:
         task["observation"] = {k:w[k] for k in ("symbol","reason","sourceSymbol","conditions","until")}
     child = any(x.get("trigger") == "immediate" for x in task["leads"])
     markets = [task["market"]] if "schedule" in task else list(scope)
@@ -420,6 +430,14 @@ def _plan(db, plan, main, source, ts, state, guard, limits, cited):
     row = prior if prior and prior["status"] in ("active", "paused", "candidate") else None
     if prior and prior["blockUntil"] > ts:
         return "手动移除保护期内，未重新加入" if prior["status"] == "removed" else "自动调整冷却期内，未重新加入"
+    if row and row["paper"] and action != "stop" and code in positions.group(ts):
+        if not main and action=="research" and limits["immediate"] and row["status"]=="active":
+            recent=db.execute("SELECT 1 FROM jobs WHERE symbol=? AND started>?",(code,ts-s["cooldown"]*60)).fetchone()
+            if (not recent and store.budget(db,store.config(db)["settings"],ts)["focusRemaining"]
+                    and queue(db,dict(row,until=ts+1800),ts,"immediate",f"peer:{source}:{code}",
+                              "关联持仓复核 · "+plan["reason"])):
+                return "已单独提交关联持仓复核"
+        return "已有独立持仓管理计划，保留原观察条件"
     if row and row["status"] == "paused":
         return "已手动暂停，保留原设置"
     if main and guard.current != ((row["id"],row["version"]) if row else None):

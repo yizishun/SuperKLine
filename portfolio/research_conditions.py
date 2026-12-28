@@ -5,6 +5,7 @@ import math
 import time
 
 import research_store as store
+import research_positions as positions
 import research_watch as watch
 import research_watch_news as news
 import scan_feeds
@@ -92,6 +93,12 @@ def _prices(db, w, ts, quote, volumes):
     if data.get("since") != w["since"]:
         data = dict(since=w["since"])
     stamp, price = quote["stamp"], quote["price"]
+    if w.get("management"):
+        positions.prices(db,w,ts,price,stamp,volumes.get(code))
+        if code in volumes:
+            data["volumeAt"]=ts
+            db.execute("UPDATE watches SET runtime=? WHERE id=?",(json.dumps(data),w["id"]))
+        return
     if stamp < data.get("stamp", 0):
         return
     data["stamp"] = stamp
@@ -158,8 +165,20 @@ def poll(stop):
             return
         by_id = {w["id"]: w for w in watch.eligible(db,ts)}
         pricing = []
+        with scan_store.transaction() as conn:
+            monitor=scan_store.config(conn)[1]["enabled"]
         for w in rows:
             article = by_id.get(w["id"])
+            if w.get("management"):
+                positions.timers(db,w,ts,news.pending(db,article,ts) if article else [])
+                if monitor:
+                    if scan_store.window("CN",ts)[0]:
+                        pricing.append(w)
+                    else:
+                        r=w["management"][0]
+                        if r["price"] and r["quoteAt"]:
+                            positions.prices(db,w,ts,r["price"]/1000,r["quoteAt"],closing=True)
+                continue
             if article and any(watch.queue(db, w, ts, "news", a["key"], a["title"], stamp=a["stamp"])
                                for a in news.pending(db, article, ts) if a["stamp"] > w["lastTrigger"]):
                 continue

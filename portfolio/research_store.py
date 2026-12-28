@@ -100,6 +100,16 @@ def transaction(write=False):
             db.execute("BEGIN IMMEDIATE")
             research_watch.upgrade(db)
             db.commit()
+        if db.execute("PRAGMA user_version").fetchone()[0] < 8:
+            db.executescript("""BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS position_state(
+                    account TEXT,symbol TEXT,origin INTEGER,high REAL,flags TEXT,
+                    PRIMARY KEY(account,symbol));
+                CREATE TABLE IF NOT EXISTS review_slots(
+                    slot TEXT,account TEXT,symbol TEXT,origin INTEGER,stamp INTEGER,job INTEGER DEFAULT 0,
+                    status TEXT,PRIMARY KEY(slot,account,symbol,origin));
+                CREATE INDEX IF NOT EXISTS by_slot_time ON review_slots(stamp);
+                PRAGMA user_version=8; COMMIT;""")
         db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db
 
@@ -351,7 +361,7 @@ def snapshot(now=None, *, code="", identity=0, selected=0, status="", kind=""):
         data = stats(db, settings, now)
         if status and status not in ("queued","screening","running","done","failed","dropped"):
             raise ValueError("不支持的任务状态。")
-        if kind and kind not in ("manual","news","market","mixed","watch","scheduled","rotation"):
+        if kind and kind not in ("manual","news","market","mixed","watch","scheduled","rotation","portfolio","position","planning"):
             raise ValueError("不支持的触发来源。")
         filters = {k:v for k,v in (("symbol",symbol(code) if code else ""),("status",status),("kind",kind)) if v}
         where = " WHERE " + " AND ".join(k+"=?" for k in filters) if filters else ""

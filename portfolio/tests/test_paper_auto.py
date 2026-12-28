@@ -119,6 +119,10 @@ class AutomaticPaper(unittest.TestCase):
             risks="风险",
             followUp="待复核",
             decisions=self.proposals,
+            management=[dict(account=r["account"],symbol=r["symbol"],thesis="订单",target="跟踪一周",
+                             invalidIf="合同取消",profit="上涨后复核",change="等待确认",nextDays=1,nextTime="10:00",
+                             conditions=[dict(kind="price_below",value=9.5,text="",keywords=[])])
+                        for r in self.proposals if isinstance(r,dict) and "account" in r and "symbol" in r],
             plans=[],
             sources=[dict(title="原文", url="https://example.org/filing")] if self.sources else [],
         )

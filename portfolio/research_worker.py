@@ -8,10 +8,12 @@ from contextlib import asynccontextmanager
 import paper_auto
 import paper_worker
 import research_brief
+import research_hub
 import research_codex as codex
 import research_conditions as conditions
 import research_leads as leads
 import research_schedule as schedule
+import research_positions as positions
 import research_rotation as rotation
 import research_store as store
 import research_watch as watch
@@ -270,6 +272,9 @@ def _refresh(item, ts):
     """Require a fresh, still material price signal. News can stand on its own."""
     if item["kind"] == "manual":
         return True
+    if item["kind"] in ("position","portfolio"):
+        with store.transaction() as db:
+            return positions.permitted(db,item,ts)
     if item["kind"] == "rotation":
         with store.transaction() as db:
             return rotation.permitted(db, item, ts)
@@ -341,7 +346,7 @@ def _next(db, ts, lane=None):
                            AND active.symbol=jobs.symbol)
             AND (NOT EXISTS(SELECT 1 FROM dispatch_pauses WHERE lane IN ('all',?) AND until_ts>?)
                  OR EXISTS(SELECT 1 FROM evidence WHERE job=jobs.id AND kind='manual'))
-            ORDER BY priority,ready,id LIMIT 1""", (ts,kind=="urgent",counts["exploreRemaining"],kind,ts)).fetchone()
+            ORDER BY priority,kind NOT IN ('position','portfolio'),ready,id LIMIT 1""", (ts,kind=="urgent",counts["exploreRemaining"],kind,ts)).fetchone()
         if row:
             return row if lane is None or lane == kind else None
     return None
@@ -358,6 +363,7 @@ def dispatch(stop, lane=None):
         original = store.evidence(db,identity)
         scheduled = row["kind"] == "scheduled"
         rotating = row["kind"] == "rotation"
+        grouped = row["kind"] == "portfolio"
     try:
         items = _active(original,ts)
         if scheduled and items:
@@ -379,6 +385,7 @@ def dispatch(stop, lane=None):
             return False
         scope = scan_store.market_scope()
         items = [e for e in items if e["expires"]>ts and _permitted(e,scope) and watch.allowed(db,e,ts)]
+        items = [e for e in items if e["kind"] not in ("portfolio","position") or positions.permitted(db,e,ts)]
         if scheduled and items and not schedule.permitted(db, items[0], ts):
             items = []
         if not items:
@@ -403,14 +410,17 @@ def dispatch(stop, lane=None):
                 _EVENTS["codex"].set()
                 return True
         history = [dict(h) for h in db.execute("""SELECT finished time,summary,conclusion FROM jobs
-            WHERE symbol=? AND market=? AND status='done' AND kind!='rotation' ORDER BY finished DESC,id DESC LIMIT ?""",
+            WHERE symbol=? AND market=? AND status='done' AND kind NOT IN ('rotation','portfolio','planning') ORDER BY finished DESC,id DESC LIMIT ?""",
             (row["symbol"],row["market"],2 if scheduled else 3))]
         task = dict(symbol=row["symbol"],name=row["name"],market=row["market"],reason=row["reason"],
                     leads=[] if scheduled or rotating else items,history=history)
         if scheduled:
             lead = items[0]
             task["schedule"] = dict(brief, phase=lead["phase"], day=lead["day"], at=lead["stamp"])
-        if rotating:
+        if grouped:
+            guard=None
+            task["review"]=dict(pairs=positions.batch(db,items[0],ts),phase=items[0]["phase"])
+        elif rotating:
             guard = rotation.prepare(db, task, items[0], ts)
             if not guard:
                 store.drop(db,ts,"名单比较条件已变化","id=?",(identity,))
@@ -433,6 +443,12 @@ def dispatch(stop, lane=None):
         paper = None
         task.pop("paper",None)
         _ERRORS.add("paperContext")
+
+    if grouped and not paper:
+        with store.transaction(True) as db:
+            db.execute("UPDATE jobs SET status='dropped',message='没有可复核的模拟仓位',finished=? WHERE id=?",
+                       (now(),identity))
+        return True
 
     def started():
         with store.transaction(True) as db:
@@ -532,6 +548,9 @@ def _poll(name, stop):
                 delay = 30
             elif name == "schedule":
                 if schedule.poll(now()):
+                    _EVENTS["codex"].set()
+                research_hub.save_close(now())
+                if positions.coverage(now()):
                     _EVENTS["codex"].set()
                 delay = 15
             elif name == "watch_news":
