@@ -87,6 +87,8 @@
 }
 @media(max-width:460px) {
   #researchCenter .heading { column-gap:9px; }
+  #researchCenter .heading .tools { padding:4px 0; }
+  #researchCenter #researchState { width:56%; order:0; }
   #researchCenter .statsLine { gap:2px 10px; }
   #researchCenter .statsLine strong { width:100%; }
   #researchCenter .barline { gap:7px; }
@@ -105,6 +107,7 @@
       <button id="researchWatchTab" aria-controls="researchWatch" aria-pressed="false">AI 观察</button>
       <button id="researchScheduleTab" aria-controls="researchSchedule" aria-pressed="false">主动研究</button>
       <button id="researchSimulation" aria-controls="paperTrading" aria-pressed="false">模拟投资</button>
+      <button id="researchMessagesTab" aria-controls="messageCenter" aria-pressed="false">消息中心</button>
       <small id="researchState"></small>
       <div class="tools">
         <button class="btn" id="researchRefresh" aria-label="刷新研究中心"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg><span>刷新</span></button>
@@ -115,6 +118,7 @@
     <div id="researchWatch" hidden><!-- research-watch --></div>
     <div id="researchSchedule" hidden><!-- research-schedule --></div>
     <div id="paperTrading" hidden><!-- paper-trading --></div>
+    <div id="messageCenter" hidden><!-- message-center --></div>
     <div id="researchList" hidden>
       <div class="barline">
         <h2>今日统计</h2><small id="researchDate"></small>
@@ -199,7 +203,9 @@ window.portfolioResearch=(()=>{
     ...window.createResearchSchedule({load,selectDetail,scheduledRecords,stamp,metricGrid,statuses,pending,taskRow})};
   const paper=Object.assign(window.createPaperTrading({load,stamp,metricGrid,selectDetail}),{
     tab:$('#researchSimulation'),view:$('#paperTrading'),postPath:'paper'});
-  const sections=[watch,plan,paper];
+  const messages=Object.assign(window.createMessageCenter({load,stamp,selectDetail,decisionRow:paper.decisionRow}),{
+    tab:$('#researchMessagesTab'),view:$('#messageCenter'),postPath:'messages'});
+  const sections=[watch,plan,paper,messages];
   let timer,request,writing,data,detail,base,conflict,scope='',id=0,offset=0,section=null;
 
   function inputs(){
@@ -441,6 +447,7 @@ window.portfolioResearch=(()=>{
         if(section===paper&&response.auto&&data)data.paperActive=response.auto.active;
         error.textContent=response.error||'';
         section.view.hidden=false;
+        if(section===messages)window.portfolioMessageBadge?.update?.(response);
         return;
       }
       if(writing==='settings'&&path!=='research'){
@@ -573,6 +580,7 @@ window.portfolioResearch=(()=>{
       page.reset();
       page.view.hidden=true;
     }
+    section=null;
     conflict=false;
     $('#researchCounts').open=false;
     body.replaceChildren();
@@ -583,7 +591,7 @@ window.portfolioResearch=(()=>{
     trigger.focus({preventScroll:true});
     loadBook();
   }
-  function open(code='',taskId=0){
+  function open(code='',taskId=0,target=null){
     if(writing)return;
     section?.leave?.();
     window.portfolioAnalysis?.close();
@@ -593,7 +601,7 @@ window.portfolioResearch=(()=>{
     panel.hidden=false;
     document.body.classList.add('analyzing');
     trigger.setAttribute('aria-expanded','true');
-    section=null;
+    section=target;
     scope=symbol.value=code;
     filter.value=kind.value=feedback.textContent='';
     offset=panel.scrollTop=0;
@@ -614,6 +622,17 @@ window.portfolioResearch=(()=>{
       else close();
     }
   });
-  return {open,close};
+  function openMessages(){
+    if(writing)return;
+    messages.focusPending();
+    if(panel.hidden)open('',0,messages);
+    else if(section===messages){
+      offset=panel.scrollTop=0;
+      if(id)selectDetail(0);
+      else load();
+    }
+    else selectTab(messages);
+  }
+  return {open,close,openMessages};
 })();
 </script>

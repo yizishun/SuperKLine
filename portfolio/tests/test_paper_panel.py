@@ -92,6 +92,27 @@ class PaperPanel(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(paper_store.path().exists())
         self.assertFalse(holdings.DATABASE.exists())
 
+    async def test_inbox_is_private_and_cannot_submit_orders_or_run_research(self):
+        url = "/private/messages"
+        for path in ("", "/badge"):
+            self.assertEqual((await self.client.get("/messages" + path)).status_code, 404)
+            response = await self.client.get(url + path)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            self.assertEqual(response.json()["pending"], 0)
+            self.assertEqual("items" in response.json(), not path)
+        vote = dict(op="reply", id=1, revision=0, choice="yes")
+        for headers in ({"Origin": "https://example.org"}, {"Host": "example.org"}):
+            self.assertEqual((await self.client.post(url, json=vote, headers=headers)).status_code, 403)
+        self.assertEqual((await self.client.post(url + "/badge", json=vote)).status_code, 405)
+        self.assertEqual((await self.client.post(url, content=b"x" * 1025)).status_code, 413)
+        for raw in (b"null", b"[]", b"{", b"\xff"):
+            self.assertEqual((await self.client.post(url, content=raw)).status_code, 400)
+        for body in (self.buy, dict(op="run", symbol="600000.XSHG"), dict(vote, qty=100)):
+            self.assertEqual((await self.client.post(url, json=body)).status_code, 400)
+        self.assertEqual((await self.client.post(url, json=vote)).status_code, 409)
+        self.feed.assert_not_called()
+        self.assertFalse(paper_store.path().exists())
+
     async def test_quote_preview_and_order_cancel(self):
         q = (await self.client.get(self.url + "/quote?symbol=600000")).json()
         self.assertEqual([q["symbol"], q["ask"], q["bid"], q["last"]], ["600000.XSHG", "10.01", "9.99", "10.00"])

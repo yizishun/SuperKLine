@@ -1,0 +1,331 @@
+<style>
+#messageCenter #messageSearch { width:150px; }
+#messageCenter #messageFeedback:not(:empty) { padding-top:6px; }
+#messageCenter .intro { line-height:1.6; margin:0; }
+#messageCenter .empty { text-align:center; padding:48px 0; }
+#messageCenter .empty p { margin:4px 0 12px; }
+#messageCenter .demo { margin-top:8px; padding:5px 10px; display:flex; align-items:center; justify-content:space-between; gap:10px; color:#994200; background:#fff8f2; border-left:2px solid var(--accent); }
+#messageCenter .demo button { white-space:nowrap; padding:5px 0; }
+#messageCenter .inbox { margin-top:10px; border-top:1px solid var(--border); display:grid; grid-template-columns:clamp(206px,26%,300px) minmax(0,1fr); }
+#messageCenter .messages { max-height:70vh; overflow:auto; position:sticky; top:0; align-self:start; scrollbar-width:thin; scrollbar-color:#d7dee6 transparent; }
+#messageCenter .messages button { display:block; width:100%; text-align:left; padding:10px 11px; border-bottom:1px solid var(--border); line-height:1.7; overflow-wrap:anywhere; }
+#messageCenter .messages button:hover { background:var(--bg-soft); }
+#messageCenter .messages button[aria-pressed=true] { background:#fff8f2; box-shadow:inset 2px 0 var(--accent); }
+#messageCenter .messages .messageLine { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+#messageCenter .messages .messageLine > :last-child { white-space:nowrap; }
+#messageCenter .messages strong { font-weight:600; }
+#messageCenter .messages .unanswered { color:#ac4800; }
+#messageDetail { padding:10px 0 0 16px; border-left:1px solid var(--border); line-height:1.65; overflow-wrap:anywhere; }
+#messageDetail .title { display:flex; flex-wrap:wrap; gap:3px 9px; align-items:baseline; }
+#messageCenter .title > :last-child { margin-left:auto; }
+#messageCenter .title button { color:#ac4800; }
+#messageCenter .quotes { margin:10px 0; display:flex; gap:6px 0; flex-wrap:wrap; }
+#messageCenter .quotes div { padding:0 14px; border-left:1px solid var(--border); }
+#messageCenter .quotes div:first-child { padding-left:0; border:0; }
+#messageCenter .quotes dd { margin:0; font-size:15px; font-weight:560; }
+#messageCenter .quotes div:last-child dd { font-weight:500; font-size:12px; line-height:2; }
+#messageCenter .quotes small { display:block; }
+#messageCenter .summary { margin:3px 0; display:grid; grid-template-columns:4em minmax(0,1fr); }
+#messageCenter .summary span { white-space:pre-line; }
+#messageCenter .reply { padding:8px 0 10px; }
+#messageCenter .reply .controls { padding-top:5px; gap:6px; }
+#messageCenter .reply .btn[aria-pressed=true] { opacity:1; border-color:#ffbc90; color:#ac4800; background:#fff8f2; }
+#messageCenter .reply details { padding:6px 0 0; border:none; }
+#messageCenter .reply details[open] summary { margin-bottom:3px; }
+#messageCenter .reply li { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 12px; }
+#messageCenter .reply ol { padding:0; margin:0; }
+#messageCount { font-size:11px; color:var(--text-soft); }
+#messageCount:enabled { color:#ac4800; }
+#messageCount:disabled { cursor:default; }
+#messageCenter h3 { margin:0 0 6px; font-size:12px; font-weight:600; }
+@media(max-width:890px) {
+  #messageDetail { padding-left:10px; }
+  #messageCenter .quotes div { padding-inline:8px; }
+  #messageCenter .quotes div:last-child { padding-right:0; }
+}
+@media(max-width:680px) {
+  #messageCenter .inbox { display:block; }
+  #messageCenter .messages { max-height:142px; position:relative; border-bottom:1px solid var(--border); }
+  #messageCenter .messages button { padding:6px 9px; line-height:1.55; }
+  #messageDetail { padding-left:0; border:0; }
+  #messageCenter .tools { margin-left:0; }
+}
+@media(max-width:440px) {
+  #messageCenter .tools { width:100%; }
+  #messageCenter #messageSearch { flex:1; min-width:0; }
+  #messageCenter .quotes { justify-content:space-between; }
+  #messageCenter .quotes div { padding-inline:6px; }
+  #messageCenter .quotes small { font-size:10px; }
+}
+</style>
+<div class="barline">
+  <h2>模拟投资消息</h2><button id="messageCount" disabled></button>
+  <div class="tools">
+    <select id="messageFilter" aria-label="筛选消息状态">
+      <option value="">全部状态</option><option value="pending">待回复</option>
+      <option value="snoozed">稍后提醒</option><option value="answered">已回复</option>
+      <option value="expired">已过期</option><option value="cancelled">已失效 / 撤销</option><option value="info">卖出动态</option>
+    </select>
+    <input id="messageSearch" type="search" placeholder="证券名称或代码" aria-label="筛选消息证券" maxlength="50">
+  </div>
+</div>
+<p class="help intro">同一次研究中，同一证券的模拟委托合并显示。答复只记录意向，不改变模拟委托，不执行实盘交易。时间均为北京时间。</p>
+<div id="messageFeedback" role="status"></div>
+<div id="messageDemo" class="demo" hidden>
+  <span>示例 · 证券和价格均为虚构。答复仅在本页演示，不会保存。</span>
+  <button id="messageExitDemo">退出示例</button>
+</div>
+<div id="messageEmpty" class="empty" hidden>
+  <strong>暂无模拟投资消息</strong>
+  <p class="help">Codex 自动模拟提交委托后，消息会显示在这里。</p>
+  <button id="messageTry" class="btn">查看示例</button>
+</div>
+<div id="messageNoMatch" class="empty" hidden>没有符合筛选条件的消息。 <button class="btn" id="messageClear">清除筛选</button></div>
+<div id="messageInbox" class="inbox" hidden>
+  <div id="messageList" class="messages" role="group" aria-label="模拟投资消息列表"></div>
+  <article id="messageDetail" aria-label="模拟投资消息详情"></article>
+</div>
+<script>
+window.createMessageCenter=({load,stamp,selectDetail,decisionRow})=>{
+  const list=$('#messageList'),detail=$('#messageDetail'),feedback=$('#messageFeedback'),count=$('#messageCount');
+  const filter=$('#messageFilter'),search=$('#messageSearch'),example=$('#messageTry'),exit=$('#messageExitDemo');
+  const choices={yes:'打算买入',no:'不买',later:'稍后提醒'};
+  const statuses={pending:'待回复',snoozed:'稍后提醒',answered:'已回复',expired:'已过期',cancelled:'已失效',info:'卖出动态'};
+  const date=ts=>ts?stamp(ts).slice(5):'—';
+  const price=n=>n==null?'—':n+' 元';
+  const status=m=>m.status==='pending'&&m.reminded?'再次提醒':statuses[m.status];
+  let data,selected=null,demo=null,busy=false,stale=false,locate=false,received=0;
+  const currentTime=()=>data.now+Math.floor((Date.now()-received)/1000);
+  function notify(text,bad=false){
+    feedback.classList.toggle('warning',bad);
+    feedback.textContent=text;
+  }
+  function controls(writing){
+    busy=writing;
+    count.disabled=busy||!data?.pending;
+    filter.disabled=search.disabled=busy||!!demo;
+    for(const button of list.querySelectorAll('button'))button.disabled=busy;
+    for(const button of detail.querySelectorAll('button'))button.disabled=busy||button.dataset.locked==='true'||(stale&&!!button.dataset.choice);
+  }
+  function matches(m){
+    const term=search.value.trim().toUpperCase();
+    return (!filter.value||filter.value===m.status)&&(!term||(m.name+' '+m.symbol).toUpperCase().includes(term));
+  }
+  function row(m){
+    const button=el('button',''),name=el('div',''),meta=el('div','');
+    name.className=meta.className='messageLine';
+    const state=el('small',status(m));
+    if(m.status==='pending')state.className='unanswered';
+    name.append(el('strong',m.name||m.symbol),state);
+    meta.append(el('small',m.symbol),el('small',date(m.stamp).slice(0,11)));
+    const actions=[...new Set(m.decisions.map(d=>d.operation))].join('、');
+    button.append(name,meta,el('small',actions+' · '+m.decisions.length+' 个账户'));
+    button.setAttribute('aria-pressed',String(selected===m.id));
+    button.onclick=()=>{
+      if(busy||selected===m.id)return;
+      selected=m.id;
+      notify('');
+      for(const item of list.children)item.setAttribute('aria-pressed',String(item===button));
+      show(m);
+    };
+    return button;
+  }
+  function quotes(m){
+    const grid=el('dl','');
+    grid.className='quotes';
+    for(const [label,value,ts] of [['下单参考价',price(m.reference),m.quoteStamp],['最新参考价',price(m.latest),m.asOf],
+        ['预估胜率','暂无可靠估计',0]]){
+      const group=el('div','');
+      group.append(el('dt',label),el('dd',value));
+      if(ts)group.append(el('small',date(ts)));
+      grid.append(group);
+    }
+    return grid;
+  }
+  function reply(m,choice){
+    if(busy||stale||selected!==m.id||!m.active||choice===m.choice||choice==='later'&&!m.canSnooze)return;
+    if(currentTime()>=m.expires){
+      if(demo)endDemo();
+      else {stale=true;notify('已到答复期限，正在刷新。');load()}
+      return;
+    }
+    if(demo){
+      if(m!==demo)return;
+      const time=currentTime();
+      demo.history.push({choice,stamp:time,price:m.latest,asOf:m.asOf});
+      Object.assign(demo,{choice,status:choice==='later'?'snoozed':'answered',canSnooze:false,reminded:false,
+        remindAt:choice==='later'?time+300:0});
+      draw();
+      return;
+    }
+    if(!Number.isSafeInteger(m.id)||m.id<1)return;
+    notify('正在记录意向…');
+    load({op:'reply',id:m.id,revision:m.revision,choice});
+  }
+  function answer(m,expanded){
+    const area=el('div','');
+    area.className='reply';
+    const selectedChoice=m.choice&&choices[m.choice];
+    const reminder=m.status==='snoozed'&&m.remindAt?'将在 '+date(m.remindAt)+' 再次提醒':status(m);
+    const label=el('strong',[m.status==='answered'?'已选择「'+selectedChoice+'」':reminder,
+      m.active&&'有效至 '+date(m.expires),m.active&&m.status==='answered'&&'可改选'].filter(Boolean).join(' · '));
+    if(m.status==='pending')label.className='warning';
+    area.append(label);
+    if(m.note)area.append(el('div',m.note));
+    if(m.active){
+      const buttons=el('div','');
+      buttons.className='controls';
+      for(const [choice,text] of Object.entries(choices)){
+        const button=el('button',text);
+        button.className='btn';
+        button.dataset.choice=choice;
+        button.dataset.locked=String(choice===m.choice||choice==='later'&&!m.canSnooze);
+        button.setAttribute('aria-pressed',String(choice===m.choice));
+        button.onclick=()=>reply(m,choice);
+        buttons.append(button);
+      }
+      if(m.canSnooze)buttons.append(el('small','5 分钟后提醒，仅一次'));
+      else if(!m.choice)buttons.append(el('small','有效期剩余不超过 5 分钟，无法稍后提醒'));
+      area.append(buttons);
+    }
+    if(m.history.length){
+      const log=el('details',''),entries=el('ol','');
+      log.open=expanded;
+      log.append(el('summary','答复历史 · '+m.history.length+' 次'),entries);
+      for(const h of m.history){
+        const li=el('li','');
+        li.append(el('small',date(h.stamp)),el('span',choices[h.choice]),el('small',h.price?
+          '参考价 '+price(h.price)+(h.asOf?' · 行情 '+date(h.asOf):''):'暂无参考价'));
+        entries.append(li);
+      }
+      area.append(log);
+    }
+    return area;
+  }
+  function show(m){
+    const heading=el('div',''),expanded=detail.dataset.id===String(m.id)&&detail.querySelector('details')?.open;
+    heading.className='title';
+    heading.append(el('h2',m.name||m.symbol),el('small',m.symbol),el('small',date(m.stamp)));
+    if(!demo&&m.reportAvailable){
+      const report=el('button','研究报告 #'+m.jobId+' ›');
+      report.onclick=()=>selectDetail(m.jobId);
+      heading.append(report);
+    }else heading.append(el('small',demo?'示例消息':'原报告不可用'));
+    detail.dataset.id=m.id;
+    detail.replaceChildren(heading,quotes(m));
+    for(const [title,value] of [['结论',m.summary],['风险',m.risks]]){
+      if(!value)continue;
+      const text=el('div','');
+      text.className='summary';
+      text.append(el('small',title),el('span',value));
+      detail.append(text);
+    }
+    detail.append(answer(m,expanded),el('h3','模拟委托 · '+m.decisions.length+' 个账户'),
+      ...m.decisions.map(d=>decisionRow(d,true)));
+    controls(busy);
+  }
+  function draw(){
+    const rows=demo?[demo]:data.items.filter(matches);
+    count.textContent=demo?'示例':'待回复 '+data.pending+' 条'+(data.items.some(m=>m.reminded)?' · 提醒已到':'');
+    $('#messageDemo').hidden=!demo;
+    $('#messageEmpty').hidden=!!demo||!!data.items.length;
+    $('#messageNoMatch').hidden=!!demo||!data.items.length||!!rows.length;
+    $('#messageInbox').hidden=!rows.length;
+    const removed=selected>0&&!data.items.some(m=>m.id===selected);
+    const current=rows.find(m=>m.id===selected)||(removed?null:rows[0]);
+    if(!removed)selected=current?.id??null;
+    const offset=list.scrollTop;
+    list.replaceChildren(...rows.map(row));
+    if(current){
+      show(current);
+      list.scrollTop=offset;
+      const active=list.querySelector('[aria-pressed=true]');
+      if(active.offsetTop<offset||active.offsetTop+active.offsetHeight>offset+list.clientHeight)list.scrollTop=active.offsetTop;
+    }else{
+      detail.textContent=removed?'当前消息已不在列表内，请选择其他消息。':'';
+      controls(busy);
+    }
+  }
+  function exampleMessage(now){
+    const stamp=now-120,expires=now+1800,symbol='DEMO',reference='18.50';
+    const first={account:'free',symbol,stamp,expires,reference,action:'buy',operation:'买入',status:'open',
+      orderId:1,qty:200,filled:0,sizePct:4,limit:'18.48',days:7,reason:'试产通过验收，等待批量交付。',
+      invalidIf:'首批交付推迟。',note:'等待模拟成交'};
+    const second={...first,account:'event',orderId:2,qty:100,sizePct:2,limit:'18.52',days:3,
+      reason:'订单落地后可跟踪首批回款。',invalidIf:'客户缩减订单。',status:'filled',filled:100,note:'示例成交'};
+    return {id:-1,symbol,name:'云舟科技（虚构）',stamp,expires,reference,quoteStamp:stamp,latest:'18.52',asOf:now,
+      summary:'新订单已公布，两个账户在同次研究中模拟买入。',risks:'若交付延期，回款可能晚于预期。',
+      decisions:[first,second],status:'pending',active:true,choice:'',canSnooze:true,history:[]};
+  }
+  function clear(){
+    filter.value=search.value='';
+    notify('');
+  }
+  function focusPending(){
+    locate=true;
+    if(demo)endDemo();
+  }
+  function selectPending(){
+    clear();
+    selected=(data.items.find(m=>m.reminded)||data.items.find(m=>m.status==='pending'))?.id??null;
+    if(selected)filter.value='pending';
+    locate=false;
+  }
+  count.onclick=()=>{selectPending();draw()};
+  function endDemo(){
+    demo=null;
+    clear();
+    draw();
+  }
+  example.onclick=()=>{
+    if(!data||data.items.length||busy)return;
+    selected=null;
+    demo=exampleMessage(currentTime());
+    clear();
+    draw();
+  };
+  exit.onclick=endDemo;
+  $('#messageClear').onclick=()=>{clear();selected=null;draw()};
+  filter.onchange=search.oninput=()=>{notify('');selected=null;draw()};
+  function render(response,post){
+    const unchanged=data&&!demo&&!locate&&!post&&!stale&&JSON.stringify(data.items)===JSON.stringify(response.items);
+    data=response;
+    received=Date.now();
+    const title='消息 · '+stamp(data.now).slice(11)+' 更新';
+    if(unchanged)return title;
+    stale=false;
+    if(demo&&data.items.length){
+      demo=null;
+      clear();
+      notify('已收到正式消息，已退出示例。');
+    }
+    if(demo){
+      if(demo.expires<=data.now)Object.assign(demo,{active:false,status:'expired'});
+      else if(demo.status==='snoozed'&&data.now>=demo.remindAt)Object.assign(demo,{status:'pending',reminded:true});
+    }
+    if(locate)selectPending();
+    const active=data.items.find(m=>m.id===selected);
+    if(active&&!matches(active)){
+      filter.value='';
+      if(!matches(active))search.value='';
+    }
+    if(post)notify(data.message||'已记录意向。');
+    draw();
+    return title;
+  }
+  function failure(err){
+    stale=true;
+    notify(err.status===409?'消息状态已变化，请核对最新状态后再选择。':'未确认答复结果，请核对答复历史。',true);
+    queueMicrotask(()=>load());
+  }
+  function reset(){
+    data=demo=selected=null;
+    stale=busy=locate=false;
+    clear();
+    list.replaceChildren();
+    detail.replaceChildren();
+  }
+  return {path:'messages',render,controls,failure,reset,focusPending,loaded:()=>!!data,pending:()=>true,
+    escape:()=>{if(!demo)return false;endDemo();return true},leave:()=>{locate=false;if(demo)endDemo()}};
+};
+</script>

@@ -43,6 +43,25 @@ def _prices(symbol, limit, last):
     return spec
 
 
+def check_reference_time(stamp, ts, session):
+    """Use the same quote window for orders and recorded user intentions."""
+    if type(stamp) is not int or not 0 < stamp <= ts:
+        raise ValueError("报价时间无效或晚于委托时间。")
+    opening = session["opens"]
+    if session["live"]:
+        if ts - stamp > 15:
+            raise ValueError("连续竞价期间盘口延迟或无效。")
+    elif ts >= opening:
+        close = opening + _MORNING
+        if not close - 900 <= stamp <= close:
+            raise ValueError("午休期间缺少当日上午收盘前 15 分钟内的有效报价。")
+    else:
+        # The previous session may be days ago. The vendor may restamp its close until 17:00.
+        close = _previous_open(opening) + 330 * 60
+        if not close - 900 <= stamp <= close + 2 * 3600:
+            raise ValueError("缺少上一交易日 14:45 至 17:00 的有效收盘报价。")
+
+
 def check_book(book, ts, limit):
     """Check the actual submission time, independently of when research began."""
     session = market.session(ts)
@@ -51,24 +70,11 @@ def check_book(book, ts, limit):
     symbol, stamp, last = book.get("symbol"), book.get("stamp"), book.get("last")
     if market.normalize(symbol) != symbol:
         raise ValueError("盘口证券代码不完整，请核对交易所。")
-    if type(stamp) is not int or not 0 < stamp <= ts:
-        raise ValueError("报价时间无效或晚于委托时间。")
+    check_reference_time(stamp, ts, session)
     spec = _prices(symbol, limit, last)
     opening = session["opens"]
-    if session["live"]:
-        if not market.valid(book, ts):
-            raise ValueError("连续竞价期间盘口延迟或无效。")
-    elif ts >= opening:
-        # Lunch uses today's morning close. Never substitute yesterday's quote.
-        close = opening + _MORNING
-        if not close - 900 <= stamp <= close:
-            raise ValueError("午休期间缺少当日上午收盘前 15 分钟内的有效报价。")
-    else:
-        # Only the most recently completed session, including over a long
-        # weekend. Closing snapshots can be restamped by the vendor until 17:00.
-        close = _previous_open(opening) + 330 * 60
-        if not close - 900 <= stamp <= close + 2 * 3600:
-            raise ValueError("缺少上一交易日 14:45 至 17:00 的有效收盘报价。")
+    if session["live"] and not market.valid(book, ts):
+        raise ValueError("连续竞价期间盘口延迟或无效。")
     if abs(limit - last) * 100 > last * 3:
         raise ValueError("自动委托限价偏离最新价超过 3%。")
     # A prior session's price band cannot constrain tomorrow's limit.

@@ -24,7 +24,18 @@ CREATE INDEX IF NOT EXISTS decisions_buys ON decisions(account,action,symbol,sta
 CREATE TABLE IF NOT EXISTS managed (
  account TEXT, symbol TEXT, PRIMARY KEY(account,symbol),
  FOREIGN KEY(account,symbol) REFERENCES positions(account,symbol) ON DELETE CASCADE);
-PRAGMA user_version=2;
+CREATE TABLE IF NOT EXISTS message_inbox (
+ id INTEGER PRIMARY KEY, job INTEGER NOT NULL, symbol TEXT NOT NULL, name TEXT NOT NULL,
+ stamp INTEGER NOT NULL, expires INTEGER NOT NULL, has_buy INTEGER NOT NULL,
+ reference INTEGER NOT NULL, quote_stamp INTEGER NOT NULL, invalidated INTEGER NOT NULL DEFAULT 0,
+ summary TEXT NOT NULL, risks TEXT NOT NULL, UNIQUE(job,symbol));
+CREATE INDEX IF NOT EXISTS message_deadlines ON message_inbox(expires);
+CREATE INDEX IF NOT EXISTS message_quotes ON message_inbox(symbol,expires);
+CREATE TABLE IF NOT EXISTS message_replies (
+ message INTEGER NOT NULL REFERENCES message_inbox, revision INTEGER NOT NULL,
+ choice TEXT NOT NULL CHECK(choice IN ('yes','no','later')), stamp INTEGER NOT NULL,
+ price INTEGER, quote_stamp INTEGER NOT NULL, PRIMARY KEY(message,revision));
+PRAGMA user_version=3;
 """
 
 

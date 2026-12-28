@@ -11,6 +11,7 @@ import sqlite3
 import time
 
 import paper_market as market
+import paper_messages
 import paper_records as records
 import paper_risk as risk
 import paper_store as store
@@ -235,6 +236,10 @@ def _place(db, job, guard, proposal, book, ts, limit):
     if not book or book["symbol"] != code:
         raise ValueError("未取得该标的可核对的盘口")
     risk.check_book(book, ts, limit)
+    # A different worker may have advanced the price while we fetched the book.
+    mark = db.execute("SELECT price,stamp FROM marks WHERE symbol=?", (code,)).fetchone()
+    if mark and mark["stamp"] >= book["stamp"] and abs(mark["price"] - book["last"]) * 100 > book["last"] * 3:
+        raise ValueError("最新价已偏离本次决策参考价超过 3%")
     cash, frozen = store._balance(db, account)
     sellable, _ = store._shares(db, account, code, day)
     qty = risk.quantity(
@@ -351,5 +356,6 @@ def drain(now=time.time):
                 blocked = "自动模拟设置已变化"
             for proposal in guard["decisions"] + guard["rejected"]:
                 _record(ledger, job, guard, proposal, books.get(proposal["symbol"]), ts, blocked)
+            paper_messages.record(ledger, job)
         db.execute("DELETE FROM paper_queue WHERE job=?", (job["id"],))
     return True

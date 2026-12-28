@@ -28,10 +28,10 @@ def health():
 
 
 async def tick(seen, ts):
-    held, resting = await asyncio.to_thread(paper_store.targets, ts)
-    for symbol in set(seen) - held - resting:
+    held, fast = await asyncio.to_thread(paper_store.targets, ts)
+    for symbol in set(seen) - held - fast:
         del seen[symbol]
-    if not held and not resting:
+    if not held and not fast:
         return 30
     session = paper_market.session(ts)
     if not session["live"]:
@@ -53,9 +53,9 @@ async def tick(seen, ts):
                 seen[symbol] = cutoff
         return 5 if len(due) == 4 else min(30, max(1, session["opens"] - ts))
     due = []
-    for symbol in held | resting:
+    for symbol in held | fast:
         last = seen.get(symbol)
-        deadline = last + (5 if symbol in resting else 30) if isinstance(last, int) else 0
+        deadline = last + (5 if symbol in fast else 30) if isinstance(last, int) else 0
         if deadline <= ts:
             due.append((deadline, symbol))
     batch = [s for _, s in sorted(due)[:4]]

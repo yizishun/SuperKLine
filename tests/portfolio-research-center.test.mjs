@@ -8,6 +8,7 @@ const read=file=>readFileSync(new URL('../portfolio/'+file,import.meta.url),'utf
 const page=read('research_center.html').replace('<!-- research-watch -->',()=>read('research_watch.html'))
   .replace('<!-- research-schedule -->',()=>read('research_schedule.html'))
   .replace('<!-- paper-trading -->',()=>read('paper_trading.html'))
+  .replace('<!-- message-center -->',()=>read('message_center.html'))
 const now=Date.UTC(2026,1,1,16,5)/1000
 const code='600000.XSHG'
 const settings={enabled:true,limit:30,reserve:6,screen:true,screenLimit:20}
@@ -994,4 +995,186 @@ test('a completed report keeps polling only until the journal is ready and stays
   assert.match(find('#researchError').textContent,/模拟记录暂不可用/)
   assert.match(article.textContent,/测试摘要/)
   assert.ok(requests.every(r=>!r.body&&r.path==='research?id=10'))
+})
+
+const pendingMessage={id:11,jobId:10,reportAvailable:true,symbol:code,name:'模拟证券',stamp:now-60,expires:now+1800,
+  reference:'9.99',quoteStamp:now-90,latest:'10.01',asOf:now-12,summary:'新订单已签订，两项策略在同一次研究中决定配置。',risks:'产线爬坡期间可能出现交付延迟。',
+  status:'pending',note:'',active:true,choice:'',revision:0,remindAt:0,reminded:false,canSnooze:true,history:[],
+  decisions:[{...paperChoice,expires:now+1800},{...paperChoice,account:'event',operation:'买入',orderId:10,limit:'10.01',
+    expires:now+1800,qty:100,filled:100,status:'filled',sizePct:2,days:4,reason:'观察新订单首批回款。',invalidIf:'客户推迟验收。',note:'已全部成交'}]}
+const sellMessage={...pendingMessage,id:13,jobId:61,symbol:'000001.XSHE',name:'示例科技',stamp:now-10,active:false,status:'info',canSnooze:false,
+  decisions:[{...paperChoice,jobId:61,symbol:'000001.XSHE',account:'trend',action:'sell',operation:'减仓',sizePct:25,orderId:15}]}
+const selectedMessage={...pendingMessage,id:9,symbol:'600002.XSHG',name:'示例材料',stamp:now-1250,status:'answered',choice:'no',
+  revision:1,history:[{choice:'no',stamp:now-20,price:'10.00',asOf:now-30}],canSnooze:false}
+const emptyInbox={now,pending:0,latestId:0,reminder:0,items:[],message:'',error:''}
+const inbox={...emptyInbox,pending:1,latestId:11,items:[sellMessage,pendingMessage,selectedMessage]}
+
+async function messageApp(t,fixture=inbox,bell=false){
+  const a=app(t)
+  const updates=[]
+  a.w.portfolioMessageBadge={update:s=>updates.push(s.pending)}
+  if(bell)a.w.portfolioResearch.openMessages()
+  else {a.w.portfolioResearch.open();a.find('#researchMessagesTab').click()}
+  const request=a.requests.at(-1)
+  assert.equal(request.path,'messages')
+  assert.equal(request.body,null)
+  request.reply(fixture)
+  await setImmediate()
+  return {...a,updates}
+}
+
+test('bell opens pending decisions directly, combines strategies and returns from a report to the same message',async t=>{
+  const {find,w,requests,updates}=await messageApp(t,inbox,true)
+  assert.equal(requests.length,1)
+  assert.deepEqual(updates,[1])
+  const list=find('#messageList'),panel=find('#messageDetail'),filter=find('#messageFilter')
+  assert.ok(!find('#messageCenter').hidden)
+  assert.equal(filter.value,'pending')
+  assert.equal(list.children.length,1)
+  assert.equal(panel.querySelectorAll('.paperDecision').length,2)
+  assert.match(panel.textContent,/下单参考价9.99.*最新参考价10.01.*暂无可靠估计.*风险.*交付延迟/)
+  assert.match(panel.textContent,/Codex 自由投资.*委托 #9.*事件驱动.*委托 #10/)
+  assert.equal(panel.querySelectorAll('[data-choice]').length,3)
+  assert.match(find('#messageCenter').textContent,/只记录意向.*不执行实盘交易/)
+  panel.querySelector('.title button').click()
+  assert.equal(requests[1].path,'research?id=10')
+  requests[1].reply(detail)
+  await setImmediate()
+  assert.match(find('#researchBack').textContent,/返回 消息中心/)
+  find('#researchBack').click()
+  requests[2].reply({...inbox,pending:2,items:[{...pendingMessage,id:17,name:'新消息'},...inbox.items]})
+  await setImmediate()
+  assert.equal(list.lastChild.getAttribute('aria-pressed'),'true')
+  assert.equal(panel.querySelector('h2').textContent,pendingMessage.name)
+  w.portfolioResearch.openMessages()
+  assert.equal(requests[3].path,'messages')
+  requests[3].reply(inbox)
+  await setImmediate()
+  assert.equal(list.children.length,1)
+  w.portfolioResearch.close()
+  w.portfolioResearch.openMessages()
+  requests[4].reply(inbox)
+  await setImmediate()
+  assert.equal(filter.value,'pending')
+  assert.equal(panel.querySelector('h2').textContent,pendingMessage.name)
+  assert.ok(requests.every(r=>!r.body))
+})
+
+test('one snooze refreshes into a reminder, then a revised intent shows history and stays selected on expiry',async t=>{
+  const {find,requests,updates,tick}=await messageApp(t,inbox,true)
+  const answer=choice=>find('#messageDetail [data-choice='+choice+']')
+  answer('later').click()
+  answer('yes').click()
+  assert.equal(requests.length,2)
+  assert.deepEqual(requests[1].body,{op:'reply',id:11,revision:0,choice:'later'})
+  const h={choice:'later',stamp:now,price:'10.01',asOf:now-12}
+  const snooze={...pendingMessage,status:'snoozed',choice:'later',revision:1,canSnooze:false,remindAt:now+300,history:[h]}
+  requests[1].reply({...inbox,pending:0,items:[sellMessage,snooze]})
+  await setImmediate()
+  assert.deepEqual(updates,[1,0])
+  assert.match(find('#messageDetail').textContent,/00:10:00 再次提醒/)
+  assert.ok(answer('later').disabled&&!answer('yes').disabled)
+  find('#messageDetail details').open=true
+  tick(5000)
+  const due={...snooze,status:'pending',reminded:true}
+  requests[2].reply({...inbox,now:now+300,items:[sellMessage,due]})
+  await setImmediate()
+  assert.match(find('#messageCount').textContent,/待回复 1 条.*提醒已到/)
+  assert.match(find('#messageDetail').textContent,/再次提醒.*有效至/)
+  assert.ok(answer('later').disabled&&find('#messageDetail details').open)
+  answer('yes').click()
+  assert.deepEqual(requests[3].body,{op:'reply',id:11,revision:1,choice:'yes'})
+  const yes={...pendingMessage,status:'answered',choice:'yes',revision:2,canSnooze:false,history:[h,{...h,stamp:now+301,choice:'yes'}]}
+  requests[3].reply({...inbox,now:now+301,pending:0,items:[sellMessage,yes]})
+  await setImmediate()
+  assert.ok(answer('yes').disabled&&answer('later').disabled)
+  assert.match(find('#messageDetail .reply').textContent,/已选择「打算买入」.*可改选/)
+  answer('no').click()
+  assert.deepEqual(requests[4].body,{op:'reply',id:11,revision:2,choice:'no'})
+  const no={...yes,choice:'no',revision:3,history:[...yes.history,{choice:'no',stamp:now+320,price:null,asOf:0}]}
+  requests[4].reply({...inbox,now:now+320,pending:0,items:[sellMessage,no]})
+  await setImmediate()
+  assert.match(find('#messageDetail details').textContent,/3 次.*稍后提醒.*打算买入.*不买.*暂无参考价/)
+  tick(5000)
+  requests[5].reply({...inbox,now:no.expires,pending:0,items:[sellMessage,{...no,active:false,note:'已超过原模拟委托的有效期。'}]})
+  await setImmediate()
+  assert.match(find('#messageDetail').textContent,/已选择「不买」.*已超过原模拟委托的有效期/)
+  assert.equal(answer('yes'),null)
+  assert.ok(requests.every(r=>r.path==='messages'&&(!r.body||r.body.op==='reply')))
+})
+
+test('status and symbol filters keep sell-only, expired and revoked intents read-only and render plain text',async t=>{
+  const expired={...pendingMessage,id:22,name:'过期 <script>',status:'expired',active:false,reportAvailable:false,latest:null,
+    asOf:0,note:'有效期已过',summary:'消息 <img>',risks:'风险 <a>'}
+  const cancelled={...expired,id:23,name:'撤销',status:'cancelled',note:'模拟委托已撤销'}
+  const {find,change,requests}=await messageApp(t,{...inbox,items:[...inbox.items,expired,cancelled]})
+  assert.equal(find('#messageList').children.length,5)
+  assert.match(find('#messageDetail').textContent,/卖出动态/)
+  assert.equal(find('#messageDetail [data-choice]'),null)
+  const filter=find('#messageFilter')
+  for(const m of [expired,cancelled]){
+    filter.value=m.status
+    filter.onchange()
+    assert.equal(find('#messageList').children.length,1)
+    assert.ok(find('#messageDetail').textContent.includes(m.note))
+    assert.match(find('#messageDetail').textContent,/原报告不可用.*最新参考价—.*消息 <img>.*风险 <a>/)
+    assert.equal(find('#messageDetail button, #messageDetail img, #messageDetail a, #messageList script'),null)
+  }
+  change('#messageSearch','不存在')
+  assert.equal(find('#messageNoMatch').hidden,false)
+  find('#messageClear').click()
+  change('#messageSearch','000001.xshe')
+  assert.equal(find('#messageList').children.length,1)
+  assert.match(find('#messageDetail').textContent,/示例科技/)
+  assert.equal(requests.length,2)
+})
+
+test('a conflicting reply refreshes without another write, keeps the selected id and never exposes raw failures',async t=>{
+  const {find,requests}=await messageApp(t,inbox,true)
+  find('#messageDetail [data-choice=no]').click()
+  requests[1].reject({status:409,message:'private error'})
+  await setImmediate()
+  assert.equal(requests[2].path,'messages')
+  assert.equal(requests[2].body,null)
+  assert.ok(find('#messageDetail [data-choice=yes]').disabled)
+  requests[2].reply({...inbox,pending:0,items:[sellMessage,{...pendingMessage,status:'cancelled',active:false,note:'挂单已撤销'}]})
+  await setImmediate()
+  assert.match(find('#messageFeedback').textContent,/消息状态已变化/)
+  assert.match(find('#messageDetail').textContent,/模拟证券.*挂单已撤销/)
+  assert.doesNotMatch(find('#messageCenter').textContent,/private error/)
+  assert.equal(find('#messageDetail [data-choice=yes]'),null)
+  assert.equal(requests.length,3)
+})
+
+test('empty and sample inboxes keep polling, sample actions stay entirely local and live arrivals take precedence',async t=>{
+  const {find,requests,tick,updates}=await messageApp(t,emptyInbox,true)
+  const example=find('#messageTry'),banner=find('#messageDemo')
+  assert.equal(find('#messageEmpty').hidden,false)
+  tick(5000)
+  requests[1].reply(emptyInbox)
+  await setImmediate()
+  example.click()
+  assert.equal(banner.hidden,false)
+  assert.match(banner.textContent,/示例.*虚构.*不会保存/)
+  assert.equal(find('#messageDetail .title button'),null)
+  assert.equal(find('#messageDetail').querySelectorAll('.paperDecision').length,2)
+  for(const choice of ['later','yes','no'])find('#messageDetail [data-choice='+choice+']').click()
+  assert.match(find('#messageDetail details').textContent,/3 次.*稍后提醒.*打算买入.*不买/)
+  assert.equal(requests.length,2)
+  find('#messageExitDemo').click()
+  assert.ok(!find('#messageEmpty').hidden&&banner.hidden)
+  example.click()
+  assert.equal(find('#messageDetail details'),null)
+  const oldButton=find('#messageDetail [data-choice=yes]')
+  tick(5000)
+  requests[2].reply(inbox)
+  await setImmediate()
+  oldButton.click()
+  assert.ok(banner.hidden)
+  assert.match(find('#messageFeedback').textContent,/已退出示例/)
+  assert.doesNotMatch(find('#messageDetail').textContent,/DEMO/)
+  assert.equal(find('#messageList').children.length,3)
+  assert.equal(requests.length,3)
+  assert.ok(requests.every(r=>r.path==='messages'&&!r.body))
+  assert.deepEqual(updates,[0,0,1])
 })

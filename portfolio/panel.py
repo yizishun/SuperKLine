@@ -53,6 +53,7 @@ import news_event_worker
 import news_review
 import overview
 import paper_auto
+import paper_messages
 import paper_store
 import paper_worker
 import performance
@@ -592,6 +593,28 @@ async def research(request):
         return error("本机研究记录暂不可用，请稍后重试。", 503)
 
 
+async def messages(request):
+    try:
+        if request.url.path.endswith("/badge"):
+            return JSONResponse(await asyncio.to_thread(paper_messages.badge))
+        body = None
+        if request.method == "POST":
+            if int(request.headers["content-length"]) > 1024:
+                return error("消息回复过大。", 413)
+            body = await request.json()
+            if not isinstance(body, dict):
+                return error("消息回复格式无效。")
+        return JSONResponse(await asyncio.to_thread(paper_messages.handle, body))
+    except (json.JSONDecodeError, RecursionError, UnicodeError):
+        return error("消息回复格式无效。")
+    except paper_store.Conflict as exc:
+        return error(str(exc), 409)
+    except ValueError:
+        return error("请核对消息和回复选项。")
+    except (OSError, sqlite3.Error):
+        return error("本机消息暂不可用，请刷新并核对回复。", 503)
+
+
 async def paper(request):
     try:
         if request.url.path.endswith("/paper/quote"):
@@ -644,6 +667,7 @@ def application(host, root):
     page = page.replace("<!-- research-watch -->", (BASE / "research_watch.html").read_text(), 1)
     page = page.replace("<!-- research-schedule -->", (BASE / "research_schedule.html").read_text(), 1)
     page = page.replace("<!-- paper-trading -->", (BASE / "paper_trading.html").read_text(), 1)
+    page = page.replace("<!-- message-center -->", (BASE / "message_center.html").read_text(), 1)
     app = Starlette(
         lifespan=lifespan,
         routes=[
@@ -663,6 +687,8 @@ def application(host, root):
             Route(root + "event-badges", event_badges),
             Route(root + "monitor", monitor, methods=["GET", "POST"]),
             Route(root + "research", research, methods=["GET", "POST"]),
+            Route(root + "messages", messages, methods=["GET", "POST"]),
+            Route(root + "messages/badge", messages),
             Route(root + "paper", paper, methods=["GET", "POST"]),
             Route(root + "paper/quote", paper),
             Route(root + "initial", initial),

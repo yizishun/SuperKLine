@@ -67,7 +67,7 @@ def path():
 
 
 @contextmanager
-def transaction(ts):
+def transaction(ts, *, read_only=False):
     file = path()
     file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not file.exists():
@@ -75,7 +75,7 @@ def transaction(ts):
     with closing(sqlite3.connect(file, timeout=5)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+        if db.execute("PRAGMA user_version").fetchone()[0] < 3:
             db.executescript("BEGIN IMMEDIATE;" + _SCHEMA + records.SCHEMA)
             db.execute(
                 "INSERT OR IGNORE INTO auto_control(id,settings) VALUES(1,?)", (json.dumps(records.DEFAULTS),)
@@ -86,7 +86,7 @@ def transaction(ts):
                 ).rowcount:
                     _record(db, account, "initial", INITIAL, ts)
             db.commit()
-        db.execute("BEGIN IMMEDIATE")
+        db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
         yield db
 
 
@@ -245,14 +245,26 @@ def quote(value):
     )
 
 
-def mark(db, book):
+def mark(db, book, ts=None):
     if book["last"] > 0:
-        db.execute(
+        changed = db.execute(
             """INSERT INTO marks(symbol,price,stamp) VALUES(?,?,?)
                       ON CONFLICT(symbol) DO UPDATE SET price=excluded.price,stamp=excluded.stamp
                       WHERE excluded.stamp>marks.stamp""",
             (book["symbol"], book["last"], book["stamp"]),
-        )
+        ).rowcount
+        if changed:
+            # A filled order can still have an open intent prompt. A price
+            # reversal must not revive a prompt that already breached its limit.
+            db.execute(
+                """UPDATE message_inbox SET invalidated=:stamp
+                   WHERE symbol=:symbol AND expires>:received AND quote_stamp<:stamp
+                   AND has_buy AND NOT invalidated AND abs(:last-reference)*100>reference*3
+                   AND EXISTS (SELECT 1 FROM decisions d JOIN orders o ON d.order_id=o.id
+                       WHERE d.job=message_inbox.job AND d.symbol=:symbol AND d.action='buy'
+                         AND o.status IN ('open','partial','filled'))""",
+                dict(book, received=ts if ts is not None else book["stamp"]),
+            )
 
 
 def _place(db, req, book, ts, *, deadline=None):
@@ -314,7 +326,7 @@ def _place(db, req, book, ts, *, deadline=None):
             "等待新盘口" if session["live"] else "等待连续竞价",
         ),
     ).lastrowid
-    mark(db, book)
+    mark(db, book, ts)
     _record(db, account, "freeze", 0, ts, dict(id=identity, symbol=code))
     return identity
 
@@ -479,7 +491,7 @@ def process(book, ts):
                 _waiting(db, book["symbol"], "等待有效盘口")
             return
         code, stamp = book["symbol"], book["stamp"]
-        mark(db, book)
+        mark(db, book, ts)
         # Competing workers or a restart must not consume the same depth again.
         if not db.execute(
             """UPDATE marks SET processed=? WHERE symbol=? AND stamp=?
@@ -683,10 +695,22 @@ def targets(ts):
     with transaction(ts) as db:
         expire(db, ts)
         held = {r[0] for r in db.execute("SELECT DISTINCT symbol FROM positions")}
-        resting = {
+        fast = {
             r[0] for r in db.execute("SELECT DISTINCT symbol FROM orders WHERE status IN ('open','partial')")
         }
-    return held, resting
+        # Keep a fresh response-time price during the original prompt window,
+        # even if a simulated purchase filled before the user could answer.
+        fast.update(
+            r[0]
+            for r in db.execute(
+                """SELECT DISTINCT m.symbol FROM message_inbox m
+                   JOIN decisions d ON d.job=m.job AND d.symbol=m.symbol
+                   JOIN orders o ON o.id=d.order_id
+                   WHERE m.expires>? AND NOT m.invalidated AND d.action='buy' AND o.status='filled'""",
+                (ts,),
+            )
+        )
+    return held, fast
 
 
 def refresh(symbol, *, valuation=False):
@@ -702,6 +726,6 @@ def refresh(symbol, *, valuation=False):
     if valuation:
         if book["stamp"] <= now and not book["halted"]:
             with transaction(now) as db:
-                mark(db, book)
+                mark(db, book, now)
     else:
         process(book, now)
