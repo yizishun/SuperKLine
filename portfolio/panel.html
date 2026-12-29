@@ -752,13 +752,14 @@ window.portfolioMessageBadge=(()=>{
   const bell=$('#messagesToggle'), badge=$('#messagesBadge'), notice=$('#messagesNotice');
   const inbox=$('#messageCenter');
   if(!inbox){bell.hidden=true;return}
-  let latestId=0, reminder=0, request, hide, observed=0;
+  let latestId=0, latestExit=0, reminder=0, request, hide, observed=0;
   const seenKey='superkline.inbox.seen';
   try{
     const seen=JSON.parse(sessionStorage.getItem(seenKey));
     if(Number.isSafeInteger(seen?.id)&&Number.isSafeInteger(seen?.due)){
       latestId=seen.id;
       reminder=seen.due;
+      if(Number.isSafeInteger(seen.exit))latestExit=seen.exit;
     }
   }catch{}
   function dismiss(){
@@ -773,23 +774,27 @@ window.portfolioMessageBadge=(()=>{
     if(data.now<observed)return;
     request?.abort();
     observed=data.now;
-    const count=data.pending, due=data.reminder>reminder;
-    const label=count?'消息中心 · '+count+' 条待回复':'消息中心';
+    const pending=data.pending||0, exits=data.exitUnread||0, due=data.reminder>reminder;
+    const count=pending+exits-(data.pendingExits||0);
+    const newExit=exits>0&&data.exitLatestId>latestExit;
+    const label=['消息中心',exits&&exits+' 条卖出提醒未读',pending&&pending+' 条待回复'].filter(Boolean).join(' · ');
     bell.title=label;
     bell.setAttribute('aria-label',label);
     badge.textContent=count>99?'99+':String(count);
     badge.hidden=!count;
     if(document.hidden||!count||!inbox.hidden)dismiss();
-    else if(due||data.latestId>latestId){
-      notice.textContent=(due?'稍后提醒已到 · ':'')+count+' 条模拟买入消息待回复　查看 ›';
+    else if(newExit||due||data.latestId>latestId){
+      const prompt=exits?exits+' 条模拟卖出提醒未读':(due?'稍后提醒已到 · ':'')+pending+' 条模拟买入消息待回复';
+      notice.textContent=prompt+(exits&&pending?' · '+pending+' 条买入待回复':'')+'　查看 ›';
       notice.hidden=false;
       clearTimeout(hide);
       hide=setTimeout(dismiss,8000);
     }
-    if(!document.hidden&&(due||data.latestId>latestId)){
+    if(!document.hidden&&(newExit||due||data.latestId>latestId)){
       latestId=Math.max(latestId,data.latestId||0);
+      latestExit=Math.max(latestExit,data.exitLatestId||0);
       reminder=Math.max(reminder,data.reminder||0);
-      try{sessionStorage.setItem(seenKey,JSON.stringify({id:latestId,due:reminder}))}catch{}
+      try{sessionStorage.setItem(seenKey,JSON.stringify({id:latestId,due:reminder,exit:latestExit}))}catch{}
     }
   }
   async function refresh(){

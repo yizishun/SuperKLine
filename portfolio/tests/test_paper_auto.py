@@ -313,6 +313,28 @@ class AutomaticPaper(unittest.TestCase):
         self.assertNotIn("100000", self.prompt)
         self.assertFalse(holdings.DATABASE.exists())
 
+    def test_recent_holds_do_not_hide_a_filled_sell_in_the_direction_filter(self):
+        self.enable()
+        self.study()
+        self.tick()
+        self.ts = stamp(day="2026-06-02")
+        sale = self.study(SELL)
+        self.tick()
+        with store.transaction(self.ts) as db:
+            db.executemany(
+                """INSERT INTO decisions(job,account,symbol,action,operation,size_pct,days,stamp,note,version,policy)
+                   VALUES(?,'free',?,'hold','观望',0,0,?,'',2,'{}')""",
+                [(10000+i, CODE, self.ts+i) for i in range(110)],
+            )
+        decisions = self.view()["decisions"]
+        self.assertEqual(len(decisions), 102)
+        self.assertTrue(all(d["action"] == "hold" for d in decisions[:100]))
+        sold, = [d for d in decisions if d["action"] == "sell"]
+        self.assertEqual((sold["jobId"],sold["status"],sold["fillStamp"]), (sale,"filled",self.ts))
+        other = self.view("trend")["decisions"]
+        self.assertTrue(all(d["account"] == "trend" and d["jobId"] < 10000 for d in other))
+        self.assertFalse(any(d["action"] == "sell" for d in other))
+
     def test_full_lifecycle_thesis_t_plus_one_and_reduction(self):
         self.enable()
         self.study()
@@ -328,7 +350,11 @@ class AutomaticPaper(unittest.TestCase):
         self.ts = stamp(day="2026-06-02")
         self.study(dict(SELL, sizePct=50))
         self.assertEqual(self.view()["decisions"][0]["operation"], "减仓")
+        self.assertEqual(self.view()["decisions"][0]["fillStamp"], 0)
+        self.assertIsNone(self.view()["decisions"][0]["average"])
         self.tick()
+        self.assertEqual(self.view()["decisions"][0]["fillStamp"], self.ts)
+        self.assertEqual(self.view()["decisions"][0]["average"], "9.9900")
         self.assertEqual(self.view()["positions"][0]["qty"], 700)
         self.study(SELL)
         self.tick()
@@ -431,8 +457,83 @@ class AutomaticPaper(unittest.TestCase):
         self.assertIn("研究设置", self.view()["decisions"][0]["note"])
         self.assertFalse(self.view()["orders"])
 
-    def test_price_gap_no_fill_and_daily_quota_not_replenished(self):
+    def test_count_tracks_uncapped_buys_and_is_preserved_across_toggles(self):
         self.enable(dailyBuys=1)
+        self.assertFalse(self.view()["auto"]["settings"]["dailyLimitEnabled"])
+        self.study()
+        self.study(dict(BUY, symbol=PEER), symbol=PEER)
+        self.assertNotIn("dailyBuys", self.prompt)
+        self.assertEqual(self.view()["auto"]["buysToday"], 2)
+        self.assertEqual(self.view("trend")["auto"]["buysToday"], 0)
+        self.tick()
+        self.ts += 1801
+        self.enable(dailyLimitEnabled=True)
+        self.study()
+        self.assertIn("买入笔数", self.view()["decisions"][0]["note"])
+        paper = json.loads(self.prompt.split("资料如下。\n")[-1])["paper"]
+        by_account = {a["id"]:a for a in paper["accounts"]}
+        self.assertEqual(by_account["free"]["buysRemaining"], 0)
+        self.assertEqual(by_account["trend"]["buysRemaining"], 1)
+        self.enable(dailyLimitEnabled=False)
+        self.study()
+        self.assertEqual(self.view()["auto"]["buysToday"], 3)
+        self.assertEqual(self.view()["decisions"][0]["operation"], "加仓")
+        self.ts = stamp(day="2026-06-02")
+        self.assertEqual(self.view()["auto"]["buysToday"], 0)
+
+    def test_seventh_order_on_default_policy_is_allowed_without_waiving_other_controls(self):
+        self.enable()
+        for clock in ("10:00", "10:31", "11:02", "13:00", "13:31", "14:02", "14:33"):
+            self.ts = stamp(clock)
+            self.study(dict(BUY, sizePct=2))
+            self.tick()
+        self.assertEqual(self.view()["auto"]["buysToday"], 7)
+        self.assertEqual(len(self.view()["fills"]), 7)
+        self.study(dict(BUY, sizePct=2))
+        self.assertIn("30 分钟", self.view()["decisions"][0]["note"])
+        self.assertEqual(self.view()["auto"]["buysToday"], 7)
+
+    def test_sell_decision_uses_volume_weighted_fills_and_latest_quote_time(self):
+        self.enable()
+        self.study()
+        self.tick()
+        self.ts = stamp(day="2026-06-02")
+        self.study(SELL)
+        self.tick(qty=100)
+        first = self.view()["decisions"][0]
+        self.assertEqual((first["status"],first["average"],first["fillStamp"]), ("partial","9.9900",self.ts))
+        self.tick(last=10020)
+        final = self.view()["decisions"][0]
+        self.assertEqual((final["status"],final["average"],final["fillStamp"]), ("filled","10.0078",self.ts))
+        self.assertEqual(self.view()["auto"]["buysToday"], 0)
+
+    def test_legacy_setting_keeps_saved_count_and_old_forms_cannot_flip_switch(self):
+        self.enable(dailyLimitEnabled=True, dailyBuys=3)
+        with store.transaction(self.ts) as db:
+            db.execute("UPDATE auto_control SET settings=json_remove(settings,'$.dailyLimitEnabled')")
+        state = self.view()["auto"]
+        self.assertFalse(state["settings"]["dailyLimitEnabled"])
+        self.assertEqual(state["settings"]["dailyBuys"], 3)
+        for enabled in (False, True):
+            state = self.enable(dailyLimitEnabled=enabled)["auto"]
+            policy = dict(state["settings"], dailyBuys=state["settings"]["dailyBuys"]+1)
+            policy.pop("dailyLimitEnabled")
+            saved = store.handle(dict(op="autoSettings", account="free", revision=state["revision"],
+                                      settings=policy), self.ts)["auto"]["settings"]
+            self.assertIs(saved["dailyLimitEnabled"], enabled)
+            self.assertEqual(saved["dailyBuys"], policy["dailyBuys"])
+
+    def test_staged_pre_switch_decision_is_not_executed_under_relaxed_rules(self):
+        self.enable()
+        self.study(drain=False)
+        with research.transaction(True) as db:
+            db.execute("UPDATE paper_queue SET payload=json_remove(payload,'$.policy.dailyLimitEnabled')")
+        self.assertTrue(auto.drain(lambda: self.ts))
+        self.assertFalse(self.view()["orders"])
+        self.assertIn("设置已变化",self.view()["decisions"][0]["note"])
+
+    def test_price_gap_no_fill_and_daily_quota_not_replenished(self):
+        self.enable(dailyLimitEnabled=True, dailyBuys=1)
         self.study()
         self.tick(last=9550)
         self.assertEqual(self.view()["orders"][0]["status"], "cancelled")
@@ -489,6 +590,10 @@ class AutomaticPaper(unittest.TestCase):
         self.enable()
         for update in (
             dict(dailyBuys=True),
+            dict(dailyLimitEnabled=1),
+            dict(dailyLimitEnabled=None),
+            dict(dailyBuys=0),
+            dict(dailyBuys=51),
             dict(maxBuyPct=30, maxPositionPct=20),
             dict(accounts={"free": True}),
             dict(enabled=2),

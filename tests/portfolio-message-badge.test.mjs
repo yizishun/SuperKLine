@@ -55,4 +55,21 @@ test('message bell signals new and due prompts once, ignoring a stale badge fetc
   update({ ...initial, now: 404, pending: 2, latestId: 3 })
   assert.equal(notice.hidden, true)
   assert.equal(badge.textContent, '2')
+  view.hidden = true
+  const exit = { ...initial, now: 405, latestId: 3, exitUnread: 1, exitLatestId: 5, pendingExits: 1 }
+  update(exit)
+  assert.equal(badge.textContent, '1') // same research triggered a buy and a sell
+  assert.match(bell.title, /卖出提醒未读.*待回复/)
+  assert.match(notice.textContent, /模拟卖出提醒未读.*买入待回复/)
+  notice.click()
+  assert.equal(opens, 3)
+  update({ ...exit, now: 406 })
+  assert.equal(notice.hidden, true)
+  update({ ...exit, pending: 0, pendingExits: 0, exitLatestId: 6, now: 407 })
+  assert.equal(badge.hidden, false)
+  assert.equal(notice.hidden, false)
+  assert.match(notice.textContent, /卖出提醒/)
+  update({ ...exit, pending: 0, pendingExits: 0, exitUnread: 0, exitLatestId: 0, now: 408 })
+  assert.equal(notice.hidden, true)
+  assert.equal(badge.hidden, true)
 })

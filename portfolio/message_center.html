@@ -15,6 +15,12 @@
 #messageCenter .messages .messageLine > :last-child { white-space:nowrap; }
 #messageCenter .messages strong { font-weight:600; }
 #messageCenter .messages .unanswered { color:#ac4800; }
+#messageExitCount { color:#ac4800; font-size:11px; }
+#messageCenter .exitAlert { margin:8px 0; padding:6px 10px; border-left:2px solid var(--border); background:var(--bg-soft); }
+#messageCenter .exitAlert.unread { border-color:var(--accent); }
+#messageCenter .exitAlert .line { display:flex; align-items:center; flex-wrap:wrap; gap:2px 12px; }
+#messageCenter .exitAlert button { margin-left:auto; color:#ac4800; white-space:nowrap; }
+#messageCenter .exitAlert small { display:block; }
 #messageDetail { padding:10px 0 0 16px; border-left:1px solid var(--border); line-height:1.65; overflow-wrap:anywhere; }
 #messageDetail .title { display:flex; flex-wrap:wrap; gap:3px 9px; align-items:baseline; }
 #messageCenter .title > :last-child { margin-left:auto; }
@@ -59,17 +65,18 @@
 }
 </style>
 <div class="barline">
-  <h2>模拟投资消息</h2><button id="messageCount" disabled></button>
+  <h2>模拟投资消息</h2><button id="messageExitCount" hidden></button><button id="messageCount" disabled></button>
   <div class="tools">
     <select id="messageFilter" aria-label="筛选消息状态">
       <option value="">全部状态</option><option value="pending">待回复</option>
       <option value="snoozed">稍后提醒</option><option value="answered">已回复</option>
-      <option value="expired">已过期</option><option value="cancelled">已失效 / 撤销</option><option value="info">卖出动态</option>
+      <option value="expired">已过期</option><option value="cancelled">已失效 / 撤销</option>
+      <option value="exit">卖出提醒</option><option value="info">全部卖出动态</option>
     </select>
     <input id="messageSearch" type="search" placeholder="证券名称或代码" aria-label="筛选消息证券" maxlength="50">
   </div>
 </div>
-<p class="help intro">同一次研究中，同一证券的模拟委托合并显示。答复只记录意向，不改变模拟委托，不执行实盘交易。时间均为北京时间。</p>
+<p class="help intro">选择「打算买入」后，对应策略在这轮模拟持仓中提交减仓或卖出委托时会提醒你。答复只记录意向，不改变模拟委托，不执行实盘交易。时间均为北京时间。</p>
 <div id="messageFeedback" role="status"></div>
 <div id="messageDemo" class="demo" hidden>
   <span>示例 · 证券和价格均为虚构。答复仅在本页演示，不会保存。</span>
@@ -86,8 +93,9 @@
   <article id="messageDetail" aria-label="模拟投资消息详情"></article>
 </div>
 <script>
-window.createMessageCenter=({load,stamp,selectDetail,decisionRow})=>{
+window.createMessageCenter=({load,stamp,selectDetail,decisionRow,accountNames={}})=>{
   const list=$('#messageList'),detail=$('#messageDetail'),feedback=$('#messageFeedback'),count=$('#messageCount');
+  const exits=$('#messageExitCount');
   const filter=$('#messageFilter'),search=$('#messageSearch'),example=$('#messageTry'),exit=$('#messageExitDemo');
   const choices={yes:'打算买入',no:'不买',later:'稍后提醒'};
   const statuses={pending:'待回复',snoozed:'稍后提醒',answered:'已回复',expired:'已过期',cancelled:'已失效',info:'卖出动态'};
@@ -103,23 +111,28 @@ window.createMessageCenter=({load,stamp,selectDetail,decisionRow})=>{
   function controls(writing){
     busy=writing;
     count.disabled=busy||!data?.pending;
+    exits.disabled=busy||!data?.exitUnread;
     filter.disabled=search.disabled=busy||!!demo;
     for(const button of list.querySelectorAll('button'))button.disabled=busy;
-    for(const button of detail.querySelectorAll('button'))button.disabled=busy||button.dataset.locked==='true'||(stale&&!!button.dataset.choice);
+    for(const button of detail.querySelectorAll('button'))button.disabled=busy||button.dataset.locked==='true'||
+      (stale&&(!!button.dataset.choice||!!button.dataset.readExit));
   }
   function matches(m){
     const term=search.value.trim().toUpperCase();
-    return (!filter.value||filter.value===m.status)&&(!term||(m.name+' '+m.symbol).toUpperCase().includes(term));
+    const state=filter.value==='exit'?!!m.exitAlert:filter.value==='info'?m.decisions.some(d=>d.action==='sell'):
+      !filter.value||filter.value===m.status;
+    return state&&(!term||(m.name+' '+m.symbol).toUpperCase().includes(term));
   }
   function row(m){
     const button=el('button',''),name=el('div',''),meta=el('div','');
     name.className=meta.className='messageLine';
-    const state=el('small',status(m));
-    if(m.status==='pending')state.className='unanswered';
+    const state=el('small',m.exitAlert?.unread?'未读 · 卖出提醒':status(m));
+    if(m.status==='pending'||m.exitAlert?.unread)state.className='unanswered';
     name.append(el('strong',m.name||m.symbol),state);
     meta.append(el('small',m.symbol),el('small',date(m.stamp).slice(0,11)));
     const actions=[...new Set(m.decisions.map(d=>d.operation))].join('、');
-    button.append(name,meta,el('small',actions+' · '+m.decisions.length+' 个账户'));
+    button.append(name,meta,el('small',actions+' · '+m.decisions.length+' 个账户'+
+      (m.exitAlert?.unread&&m.status==='pending'?' · 买入待回复':'')));
     button.setAttribute('aria-pressed',String(selected===m.id));
     button.onclick=()=>{
       if(busy||selected===m.id)return;
@@ -173,6 +186,7 @@ window.createMessageCenter=({load,stamp,selectDetail,decisionRow})=>{
       m.active&&'有效至 '+date(m.expires),m.active&&m.status==='answered'&&'可改选'].filter(Boolean).join(' · '));
     if(m.status==='pending')label.className='warning';
     area.append(label);
+    if(!demo&&m.choice==='yes')area.append(el('small',' · 对应策略模拟买入成交后，本轮减仓和卖出会在消息中心提醒。'));
     if(m.note)area.append(el('div',m.note));
     if(m.active){
       const buttons=el('div','');
@@ -204,6 +218,32 @@ window.createMessageCenter=({load,stamp,selectDetail,decisionRow})=>{
     }
     return area;
   }
+  function exitAlert(m){
+    const alert=m.exitAlert,section=el('div',''),line=el('div','');
+    section.className='exitAlert'+(alert.unread?' unread':'');
+    line.className='line';
+    line.append(el('strong','卖出提醒'),el('small',alert.unread?'未读':'已读 · '+date(alert.readAt)));
+    if(alert.unread){
+      const mark=el('button','标为已读');
+      mark.dataset.readExit='true';
+      mark.onclick=()=>{
+        if(busy||stale||selected!==m.id||demo)return;
+        notify('正在标记已读…');
+        load({op:'readExit',id:m.id});
+      };
+      line.append(mark);
+    }
+    section.append(line);
+    for(const src of alert.sources){
+      const order=m.decisions.find(d=>d.account===src.account&&d.action==='sell');
+      if(!order)continue;
+      const state={open:'待成交',partial:'部分成交',filled:'已成交',cancelled:'已撤销',expired:'已过期'}[order.status];
+      section.append(el('div',(accountNames[src.account]||src.account)+' · 模拟'+order.operation+
+        ' · 数量 '+order.qty+' · 限价 '+price(order.limit)+' · '+(state||'查看委托状态')));
+      section.append(el('small','来自你选择「打算买入」的研究 #'+src.jobId));
+    }
+    return section;
+  }
   function show(m){
     const heading=el('div',''),expanded=detail.dataset.id===String(m.id)&&detail.querySelector('details')?.open;
     heading.className='title';
@@ -214,7 +254,9 @@ window.createMessageCenter=({load,stamp,selectDetail,decisionRow})=>{
       heading.append(report);
     }else heading.append(el('small',demo?'示例消息':'原报告不可用'));
     detail.dataset.id=m.id;
-    detail.replaceChildren(heading,quotes(m));
+    detail.replaceChildren(heading);
+    if(m.exitAlert)detail.append(exitAlert(m));
+    detail.append(quotes(m));
     if(m.estimates?.length){
       const info=el('div','');
       info.className='help';
@@ -232,13 +274,16 @@ window.createMessageCenter=({load,stamp,selectDetail,decisionRow})=>{
       text.append(el('small',title),el('span',value));
       detail.append(text);
     }
-    detail.append(answer(m,expanded),el('h3','模拟委托 · '+m.decisions.length+' 个账户'),
+    if(!m.exitAlert||m.status!=='info')detail.append(answer(m,expanded));
+    detail.append(el('h3','模拟委托 · '+m.decisions.length+' 个账户'),
       ...m.decisions.map(d=>decisionRow(d,true)));
     controls(busy);
   }
   function draw(){
     const rows=demo?[demo]:data.items.filter(matches);
     count.textContent=demo?'示例':'待回复 '+data.pending+' 条'+(data.items.some(m=>m.reminded)?' · 提醒已到':'');
+    exits.hidden=!!demo||!data.exitUnread;
+    exits.textContent='未读卖出提醒 '+(data.exitUnread||0)+' 条';
     $('#messageDemo').hidden=!demo;
     $('#messageEmpty').hidden=!!demo||!!data.items.length;
     $('#messageNoMatch').hidden=!!demo||!data.items.length||!!rows.length;
@@ -277,13 +322,15 @@ window.createMessageCenter=({load,stamp,selectDetail,decisionRow})=>{
     locate=true;
     if(demo)endDemo();
   }
-  function selectPending(){
+  function selectPending(preferExit=false){
     clear();
-    selected=(data.items.find(m=>m.reminded)||data.items.find(m=>m.status==='pending'))?.id??null;
-    if(selected)filter.value='pending';
+    const alert=preferExit&&data.items.find(m=>m.exitAlert?.unread);
+    selected=(alert||data.items.find(m=>m.reminded)||data.items.find(m=>m.status==='pending'))?.id??null;
+    if(selected)filter.value=alert?'exit':'pending';
     locate=false;
   }
   count.onclick=()=>{selectPending();draw()};
+  exits.onclick=()=>{selectPending(true);draw()};
   function endDemo(){
     demo=null;
     clear();
@@ -315,7 +362,7 @@ window.createMessageCenter=({load,stamp,selectDetail,decisionRow})=>{
       if(demo.expires<=data.now)Object.assign(demo,{active:false,status:'expired'});
       else if(demo.status==='snoozed'&&data.now>=demo.remindAt)Object.assign(demo,{status:'pending',reminded:true});
     }
-    if(locate)selectPending();
+    if(locate)selectPending(true);
     const active=data.items.find(m=>m.id===selected);
     if(active&&!matches(active)){
       filter.value='';
@@ -325,9 +372,9 @@ window.createMessageCenter=({load,stamp,selectDetail,decisionRow})=>{
     draw();
     return title;
   }
-  function failure(err){
+  function failure(err,op){
     stale=true;
-    notify(err.status===409?'消息状态已变化，请核对最新状态后再选择。':'未确认答复结果，请核对答复历史。',true);
+    notify(op==='readExit'?'未确认已读状态，正在刷新。':err.status===409?'消息状态已变化，请核对最新状态后再选择。':'未确认答复结果，请核对答复历史。',true);
     queueMicrotask(()=>load());
   }
   function reset(){

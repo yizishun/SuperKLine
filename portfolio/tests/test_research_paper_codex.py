@@ -15,7 +15,7 @@ CODE, FUND, PEER = "600000.XSHG", "159919.XSHE", "000001.XSHE"
 IDS = ["free", "event", "value", "trend"]
 POSITION = dict(symbol=CODE, weightPct=12.4, sellable=True, pending=False)
 THESIS = dict(thesis="订单增长", invalidIf="合同取消", daysLeft=0)
-LIMITS = dict(maxBuyPct=10, maxPositionPct=25, dailyBuys=6)
+LIMITS = dict(maxBuyPct=10, maxPositionPct=25, dailyLimitEnabled=False, dailyBuys=6)
 REPORT = dict(summary="示例", conclusion="watch", analysis="正在核实", risks="披露延迟", followUp="复查公告",
               sources=[dict(title="示例公告", url="https://example.org/notice")], plans=[])
 BUY = dict(account="free", symbol=CODE, action="buy", sizePct=10, limit=10.23, days=7,
@@ -25,8 +25,12 @@ HOLD = dict(BUY, action="hold", sizePct=0, limit=0, days=365)
 
 
 def stock(*ids, positions=None):
-    accounts = [dict(id=key, positions=positions or []) for key in ids]
+    accounts = [dict(id=key, positions=positions or [], buysToday=0) for key in ids]
     return dict(symbol=CODE, market="CN", paper=dict(accounts=accounts, **LIMITS))
+
+
+def uncapped(task):
+    return {k:v for k,v in task["paper"].items() if k != "dailyBuys"}
 
 
 def scheduled(*ids):
@@ -123,11 +127,32 @@ class PaperResearch(unittest.TestCase):
                 self.assertIn("无需等待新公告", roles)
                 self.assertIn("利润兑现前", roles)
                 self.assertIn("安全边际", roles)
-                self.assertEqual(json.loads(payload)["paper"], task["paper"])
+                self.assertEqual(json.loads(payload)["paper"], uncapped(task))
+                self.assertIn("不限制每日模拟买入笔数", roles)
+                self.assertNotIn("dailyBuys", text)
                 self.assertEqual(text.count("资料如下。"), 1)
                 normal = runner._prompt({k:v for k,v in task.items() if k != "paper"}).decode()
                 self.assertNotIn("模拟决策", normal)
                 self.assertNotIn("decisions", normal)
+
+    def test_limit_context_recomputes_each_account_allowance_without_negative_counts(self):
+        task = scheduled("free", "probe")
+        paper = task["paper"]
+        paper["dailyLimitEnabled"] = True
+        paper["accounts"][0].update(buysToday=2, buysRemaining="PRIVATE")
+        paper["accounts"][1].update(buysToday=8)
+        text = runner._prompt(task).decode()
+        self.assertNotIn("PRIVATE", text)
+        self.assertIn("买入提议不得超过各自的 buysRemaining", text)
+        data = json.loads(text.split("资料如下。\n")[-1])["paper"]
+        self.assertTrue(data["dailyLimitEnabled"])
+        self.assertEqual(data["dailyBuys"], 6)
+        self.assertEqual([(a["buysToday"], a["buysRemaining"]) for a in data["accounts"]], [(2,4),(8,0)])
+        paper["dailyLimitEnabled"] = False
+        text = runner._prompt(task).decode()
+        self.assertNotIn("dailyBuys", text)
+        self.assertNotIn("buysRemaining", text)
+        self.assertEqual([a["buysToday"] for a in runner._paper_context(task)["accounts"]], [2,8])
 
     def test_probe_role_is_opt_in_and_cannot_bypass_initial_or_global_limits(self):
         first = dict(BUY, account="probe", sizePct=5)
@@ -155,22 +180,24 @@ class PaperResearch(unittest.TestCase):
         self.assertNotIn("PRIVATE", text)
         self.assertNotIn("自由投资", text)
         data = json.loads(text.split("资料如下。\n")[-1])
-        self.assertEqual(data["paper"], stock("event", positions=[dict(POSITION, **THESIS)])["paper"])
+        self.assertEqual(data["paper"], uncapped(stock("event", positions=[dict(POSITION, **THESIS)])))
         for change in (dict(thesis="https://example.org"), dict(invalidIf="<bad>"), dict(daysLeft=-1),
                        dict(thesis="算" * 301), dict(daysLeft=True)):
             task = stock("event", positions=[dict(position, **change)])
-            self.assertEqual(runner._paper_context(task), stock("event", positions=[POSITION])["paper"])
+            self.assertEqual(runner._paper_context(task), uncapped(stock("event", positions=[POSITION])))
 
     def test_invalid_context_cannot_enable_simulation_or_break_core_research(self):
         for value in (None, {}, [], dict(LIMITS, accounts="PRIVATE"), stock("unknown")["paper"],
                       stock(["free"])["paper"], dict(stock("free")["paper"], maxBuyPct=True),
-                      dict(stock("free")["paper"], maxPositionPct=9), dict(stock("free")["paper"], dailyBuys=51)):
+                      dict(stock("free")["paper"], maxPositionPct=9), dict(stock("free")["paper"], dailyBuys=51),
+                      dict(stock("free")["paper"], dailyLimitEnabled=1),
+                      dict(LIMITS, accounts=[dict(id="free", positions=[], buysToday="PRIVATE")])):
             task = dict(market="CN", symbol=CODE, paper=value)
             self.assertNotIn("paper", runner._prompt(task).decode())
             self.assertEqual(self.parse(task, [BUY]), REPORT)
         task = stock("free")
         task["paper"].update(maxBuyPct=30, maxPositionPct=100, dailyBuys=50)
-        self.assertEqual(runner._paper_context(task), task["paper"])
+        self.assertEqual(runner._paper_context(task), uncapped(task))
         self.assertEqual(self.parse(task, [dict(BUY, sizePct=30)])["paperRejected"], [])
 
     def test_exact_successful_public_quote_required_even_for_primary_stock(self):

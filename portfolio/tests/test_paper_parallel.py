@@ -61,7 +61,7 @@ class ParallelReports(unittest.TestCase):
 
     def test_last_daily_buy_is_shared_between_symbols_but_not_accounts(self):
         f = self.f
-        f.enable(dailyBuys=1)
+        f.enable(dailyLimitEnabled=True, dailyBuys=1)
         f.study(BUY, drain=False)
         peer = dict(BUY, symbol=PEER)
         f.study(peer, dict(peer, account="trend"), symbol=PEER, drain=False)

@@ -117,6 +117,15 @@ def day(ts):
     return _local(ts).date().isoformat()
 
 
+def previous_trading_day(day):
+    """Return the previous Shanghai session, skipping weekends and exchange holidays."""
+    for offset in range(1, 32):
+        candidate = day - timedelta(days=offset)
+        if research_calendar.window("CN", candidate, "post", "15:00")[1]:
+            return candidate.isoformat()
+    return None
+
+
 def session(ts):
     """Today's continuous auctions or the next open date for a queued order."""
     now = _local(ts)

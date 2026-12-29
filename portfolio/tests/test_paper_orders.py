@@ -136,6 +136,35 @@ class PaperOrders(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.view("unknown")
 
+    def test_daily_turnover_sums_fills_before_fees_and_keeps_order_days_separate(self):
+        self.place(300)
+        self.assertEqual(self.view()["auto"]["today"]["turnoverPct"], "0.00")
+        self.tick(asks=[(10100, 100)])
+        self.assertEqual(self.view()["auto"]["today"]["turnoverAmount"], "1010.00")
+        self.tick(asks=[(10000, 200)])
+        today = self.view()["auto"]["today"]
+        self.assertEqual(today,dict(day="2026-06-01",buys=0,turnoverAmount="3010.00",
+                                    turnoverPct="3.01",base="initial"))
+        self.ts = TOMORROW
+        self.place(300, "9.90", side="sell")
+        self.tick(bids=[(9900,100)])
+        self.tick(bids=[(9900,200)])
+        self.place(100, symbol=OTHER)
+        self.tick(OTHER)
+        self.assertIsNone(self.view()["auto"]["today"]["turnoverPct"])
+        with store.transaction(self.ts) as db:
+            db.execute("INSERT INTO equity_closes VALUES(?,?,?,?)", ("2026-06-01","free",99_500_000,NOW))
+        self.ts = stamp("15:10", "2026-06-02")
+        snapshot = self.view()
+        self.assertEqual(snapshot["session"]["day"],"2026-06-03")
+        self.assertEqual(snapshot["auto"]["today"],dict(day="2026-06-02",buys=0,turnoverAmount="3980.00",
+                                                         turnoverPct="4.00",base="previous"))
+        self.assertEqual(account(snapshot)["todaySellCount"], 1)
+        other = self.view("event")
+        self.assertEqual(other["auto"]["today"]["turnoverAmount"], "0.00")
+        self.assertEqual(other["accounts"][0]["todaySellCount"], 1)
+        self.assertEqual(account(other)["todaySellCount"], 0)
+
     def test_next_book_only_no_fill_on_last_price_or_same_instant(self):
         # The quote used for placement already crosses the limit. It cannot fill the order.
         data = self.place(300)

@@ -1,6 +1,6 @@
 """Private panel projection. No model, quote provider or order creation from a page view."""
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import paper_plans as plans
 import paper_records
@@ -15,13 +15,6 @@ import scan_store
 
 def _day(ts):
     return datetime.fromtimestamp(ts, scan_store.ZONES["CN"]).date()
-
-
-def previous(day):
-    for n in range(1, 32):
-        test = day - timedelta(days=n)
-        if calendar.window("CN", test, "post", "15:00")[1]:
-            return test.isoformat()
 
 
 def save_close(ts):
@@ -60,7 +53,7 @@ def _ledger(ts):
         config = paper_records.config(db)
         result["active"] = config["settings"]["enabled"]
         totals = result["totals"]
-        prev = previous(today)
+        prev = paper.market.previous_trading_day(today)
         daily = []
         for key, name in paper.ACCOUNTS.items():
             summary, _ = paper._summary(db, key, False, today.isoformat())

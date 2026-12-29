@@ -9,6 +9,7 @@ import re
 import sqlite3
 import time
 from contextlib import closing, contextmanager
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 import holdings
@@ -97,6 +98,9 @@ def transaction(ts, *, read_only=False):
         if db.execute("PRAGMA user_version").fetchone()[0] < 7:
             import paper_validation
             db.executescript("BEGIN IMMEDIATE;" + paper_validation.SCHEMA + "COMMIT;")
+        if db.execute("PRAGMA user_version").fetchone()[0] < 8:
+            import paper_messages
+            db.executescript("BEGIN IMMEDIATE;" + paper_messages.SCHEMA + "COMMIT;")
         db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
         yield db
 
@@ -358,8 +362,8 @@ def _cancel(db, body, ts):
 
 
 def _configure(db, body, ts):
-    settings = records.validate(body)
     state = records.config(db)
+    settings = records.validate(body, current=state["settings"])
     if state["revision"] != body["revision"]:
         raise Conflict("自动模拟设置已变更，请刷新后重试。")
     if settings == state["settings"]:
@@ -630,6 +634,24 @@ def _order(row):
     )
 
 
+def _today(db, account, day, gross):
+    """Two-sided turnover uses actual fills and a fixed prior close, never live marks."""
+    prior = market.previous_trading_day(date.fromisoformat(day))
+    close = db.execute("SELECT equity FROM equity_closes WHERE day=? AND account=?", (prior, account)).fetchone()
+    if close and close[0] > 0:
+        equity, base = close[0], "previous"
+    elif not close and not db.execute(
+        "SELECT 1 FROM fills WHERE account=? AND day<? LIMIT 1", (account, day)
+    ).fetchone():
+        equity, base = INITIAL, "initial"
+    else:
+        equity, base = None, "unavailable"
+    return dict(
+        day=day, buys=records.buy_count(db, account, day), turnoverAmount=_money(gross),
+        turnoverPct=_money(Decimal(gross) * 100_000 / equity) if equity else None, base=base,
+    )
+
+
 def snapshot(db, account, ts, message):
     error = ""
     try:
@@ -637,9 +659,22 @@ def snapshot(db, account, ts, message):
     except ValueError as exc:
         session = dict(day="", opens=0, closes=0, live=False)
         error = str(exc)
+    # At 14:57 the next order may already target tomorrow. Today's activity
+    # still belongs to today's calendar date and includes every split fill.
+    today = market.day(ts)
+    activity = {
+        row["account"]: (row["gross"], row["sells"])
+        for row in db.execute(
+            """SELECT account,sum(price*qty) gross,count(DISTINCT order_id) FILTER(WHERE side='sell') sells
+               FROM fills WHERE day=? GROUP BY account""", (today,)
+        )
+    }
+    auto = records.summary(db, account, session["day"])
+    auto["today"] = _today(db, account, today, activity.get(account, (0, 0))[0])
     accounts = []
     for key in ACCOUNTS:
-        summary, details = _summary(db, key, account == key, session["day"] or market.day(ts))
+        summary, details = _summary(db, key, account == key, session["day"] or today)
+        summary["todaySellCount"] = activity.get(key, (0, 0))[1]
         accounts.append(summary)
         if key == account:
             positions = details
@@ -647,9 +682,9 @@ def snapshot(db, account, ts, message):
         _order(r)
         for r in db.execute(
             """SELECT o.*,d.job FROM orders o LEFT JOIN decisions d ON d.order_id=o.id
-        WHERE o.account=? AND (o.status IN ('open','partial') OR o.id IN
-        (SELECT id FROM orders WHERE account=? ORDER BY id DESC LIMIT 100)) ORDER BY o.id DESC""",
-            (account, account),
+                 WHERE o.account=:account AND (o.status IN ('open','partial') OR o.id IN ("""
+            + records.recent_ids("orders") + ")) ORDER BY o.id DESC",
+            dict(account=account),
         )
     ]
     fills = [
@@ -669,8 +704,8 @@ def snapshot(db, account, ts, message):
         )
         for r in db.execute(
             """SELECT f.*,d.job FROM fills f LEFT JOIN decisions d ON d.order_id=f.order_id
-                            WHERE f.account=? ORDER BY f.id DESC LIMIT 100""",
-            (account,),
+                            WHERE f.id IN (""" + records.recent_ids("fills") + ") ORDER BY f.id DESC",
+            dict(account=account),
         )
     ]
     ledger = [
@@ -695,7 +730,7 @@ def snapshot(db, account, ts, message):
         orders=orders,
         fills=fills,
         ledger=ledger,
-        auto=records.summary(db, account, session["day"]),
+        auto=auto,
         decisions=records.decisions(db, account=account),
         message=message,
         error=error,

@@ -838,7 +838,7 @@ const simulated={now,account:'free',accounts:['free','event','value','trend','pr
   ledger:[{id:2,orderId:9,symbol:code,type:'buy',delta:'-2505.00',cash:'97495.00',frozen:'500.00',stamp:now},
     {id:1,orderId:null,symbol:'',type:'initial',delta:'100000.00',cash:'100000.00',frozen:'0.00',stamp:now}]}
 
-const automated={...simulated,auto:{revision:1,settings:{...paperPolicy,enabled:true},active:true,status:'运行中',buysToday:1},
+const automated={...simulated,auto:{revision:1,settings:{...paperPolicy,enabled:true,dailyLimitEnabled:true},active:true,status:'运行中',buysToday:1},
   orders:[{...simulated.orders[0],source:'codex',jobId:10,expires:paperChoice.expires}],
   fills:[{...simulated.fills[0],source:'codex',jobId:10}],decisions:[paperChoice,hold,blocked]}
 
@@ -938,6 +938,99 @@ test('off-hours manual limit buy requires confirmation, checks funds, pegs the s
   assert.equal(find('#paperQty').value,'')
 })
 
+test('sell ticket offers this account’s holdings and explains frozen or T+1 shares without placing an order',async t=>{
+  const held=simulated.positions[0]
+  const locked={...held,symbol:'600001.XSHG',name:'受限 <img>',available:0,frozen:150}
+  const {find,requests,tick}=await paperApp(t,'',{...simulated,positions:[held,locked]})
+  const sell=find('#paperSell'),picker=find('#paperSellSymbol'),preview=find('#paperPreview')
+  sell.click()
+  assert.equal(sell.getAttribute('aria-pressed'),'true')
+  assert.ok(find('#paperBuyField').hidden&&!find('#paperSellField').hidden)
+  assert.equal(preview.textContent,'预览卖出')
+  assert.ok(preview.disabled&&find('#paperQty').disabled)
+  assert.equal(picker.length,3)
+  assert.equal(picker.querySelector('img'),null)
+  picker.value=locked.symbol
+  picker.onchange()
+  requests[2].reply({...quote,symbol:locked.symbol})
+  await setImmediate()
+  assert.match(find('#paperSellInfo').textContent,/可卖 0股.*卖单冻结 150股.*T\+1 受限 100股/)
+  assert.ok(preview.disabled)
+  picker.value=code
+  picker.onchange()
+  requests[3].reply(quote)
+  await setImmediate()
+  assert.ok(!preview.disabled)
+  assert.equal(find('#paperPrice').value,'9.99')
+  find('#paperBuy').click()
+  assert.ok(!find('#paperBuyField').hidden&&find('#paperSellField').hidden)
+  assert.equal(preview.textContent,'预览买入')
+  assert.equal(find('#paperPrice').value,'10.01')
+  sell.click()
+  assert.equal(picker.value,code)
+  assert.equal(find('#paperQty').value,'100')
+  preview.click()
+  assert.match(find('#paperReview').textContent,/模拟卖出/)
+  tick(5000)
+  requests[4].reply({...simulated,positions:[{...held,available:50,frozen:100}]})
+  await setImmediate()
+  assert.ok(find('#paperConfirmation').hidden)
+  assert.match(find('#paperNotice').textContent,/可卖数量已变化/)
+  tick(5000)
+  requests[5].reply({...simulated,positions:[]})
+  await setImmediate()
+  assert.ok(preview.disabled&&picker.disabled)
+  assert.match(find('#paperSellInfo').textContent,/暂无持仓/)
+  assert.equal(find('#paperQuote').textContent,'')
+  assert.ok(requests.every(r=>!r.body))
+})
+
+test('sell fill shortcuts switch accounts and filter executed trades separately from order or decision history',async t=>{
+  const accounts=simulated.accounts.map(item=>({...item,todaySellCount:item.id==='trend'?1:0}))
+  const {w,find,requests,tick}=await paperApp(t,'',{...simulated,accounts})
+  const scrolled=[]
+  w.HTMLElement.prototype.scrollIntoView=function(){scrolled.push(this)}
+  find('#paperSellFills').click()
+  assert.equal(find('#paperRecordSide').value,'sell')
+  assert.match(find('#paperEmpty').textContent,/暂无卖出成交/)
+  assert.equal(scrolled[0],find('#paperEmpty'))
+  const shortcut=find('#paperAccounts .saleLink')
+  assert.match(shortcut.getAttribute('aria-label'),/趋势投资今日卖出成交 1 笔/)
+  shortcut.click()
+  assert.equal(requests[2].path,'paper?account=trend')
+  const sold={...simulated.fills[0],side:'sell',id:3,orderId:10,source:'codex',price:'10.25',qty:100,amount:'1025.00'}
+  const decision={...paperChoice,account:'trend',action:'sell',operation:'减仓',fillStamp:now,average:'10.2500',filled:100}
+  const selected={...simulated,accounts,account:'trend',fills:[...Array(100).fill(simulated.fills[0]),sold],
+    decisions:[...Array(100).fill(hold),decision]}
+  requests[2].reply(selected)
+  await setImmediate()
+  const table=find('#paperTable')
+  assert.match(table.textContent,/卖出#10 · Codex.*10\.25100.*02-02 00:05:00/)
+  assert.doesNotMatch(table.textContent,/买入#9/)
+  assert.equal(scrolled[1],table.tBodies[0].rows[0])
+  tick(5000)
+  requests[3].reply(selected)
+  await setImmediate()
+  assert.equal(scrolled.length,2)
+  assert.equal(find('#paperRecordSide').value,'sell')
+  find('#paperTabs button:nth-child(5)').click()
+  assert.match(find('#paperDecisions').textContent,/减仓.*成交均价 10\.2500 元/)
+  assert.doesNotMatch(find('#paperDecisions').textContent,/观望/)
+  find('#paperRecordSide').value=''
+  find('#paperRecordSide').onchange()
+  assert.equal(find('#paperDecisions').children.length,100)
+  assert.doesNotMatch(find('#paperDecisions').textContent,/减仓/)
+  find('#paperRecordSide').value='sell'
+  find('#paperRecordSide').onchange()
+  find('#paperTabs button:nth-child(2)').click()
+  assert.match(find('#paperEmpty').textContent,/暂无卖出委托/)
+  const direction=find('#paperRecordSide')
+  direction.value='buy'
+  direction.onchange()
+  assert.match(table.textContent,/买入#9/)
+  assert.ok(requests.every(r=>!r.body))
+})
+
 test('a partial paper order can cancel only its remainder and the position sale honors sellable inventory and odd lots',async t=>{
   const {find,requests,change}=await paperApp(t)
   find('#paperTable .operations button').click()
@@ -945,7 +1038,7 @@ test('a partial paper order can cancel only its remainder and the position sale 
   requests[2].reply(quote)
   await setImmediate()
   assert.equal(find('#paperPrice').value,'9.99')
-  assert.match(find('#paperQuote').textContent,/可卖 150股/)
+  assert.match(find('#paperSellInfo').textContent,/可卖 150股.*T\+1 受限 100股/)
   change('#paperQty','200')
   find('#paperPreview').click()
   assert.match(find('#paperNotice').textContent,/可卖数量不足/)
@@ -1051,6 +1144,39 @@ test('probe account has its own switch, profile, journal and versioned decisions
   assert.ok(requests.every(r=>r.body===null))
 })
 
+test('unlimited daily buys keep the per-account counter and actual turnover across a session rollover',async t=>{
+  const today={day:'2026-02-02',buys:7,turnoverPct:'18.26',turnoverAmount:'18260.00',base:'previous'}
+  const settings={...paperPolicy,enabled:true}
+  const fixture={...automated,session:{...simulated.session,day:'2026-02-03'},auto:{...automated.auto,settings,today,buysToday:0}}
+  const {find,requests,change}=await paperApp(t,'',fixture)
+  const toggle=find('#paperDailyLimitEnabled'),limit=find('#paperDailyBuys'),save=find('#paperAutoSave')
+  assert.ok(!toggle.checked&&limit.disabled&&save.disabled)
+  assert.match(find('#paperBalance').textContent,/今日自动买单 7 笔.*今日换手率 18\.26%/)
+  assert.match(find('#paperBalance span:last-child').title,/18,260\.00 元.*上一交易日/)
+  assert.match(find('#paperAutoStatus').textContent,/2026-02-03 本账户自动买单 0 笔.*不限笔数/)
+  toggle.click()
+  assert.ok(!limit.disabled)
+  change('#paperDailyBuys',9)
+  save.click()
+  const capped={...settings,dailyLimitEnabled:true,dailyBuys:9}
+  assert.deepEqual(requests[2].body.settings,capped)
+  requests[2].reply({...fixture,auto:{...fixture.auto,settings:capped,revision:2}})
+  await setImmediate()
+  assert.match(find('#paperAutoStatus').textContent,/0 \/ 9 笔/)
+  change('#paperDailyBuys','')
+  toggle.click()
+  assert.ok(limit.disabled)
+  assert.equal(limit.value,'9')
+  save.click()
+  const unlimited={...capped,dailyLimitEnabled:false}
+  assert.deepEqual(requests[3].body.settings,unlimited)
+  requests[3].reply({...fixture,auto:{...fixture.auto,revision:3,settings:unlimited,
+    today:{...today,turnoverPct:null,base:'unavailable'}}})
+  await setImmediate()
+  assert.match(find('#paperBalance').textContent,/今日自动买单 7 笔.*今日换手率 —/)
+  assert.match(find('#paperAutoStatus').textContent,/不限笔数/)
+})
+
 test('Codex simulation stays off until a revisioned save, checks all limits and leaves the manual ticket alone',async t=>{
   const {find,requests,change,tick}=await paperApp(t)
   const panel=find('#paperAuto'),save=find('#paperAutoSave'),enabled=find('#paperAutoEnabled')
@@ -1065,6 +1191,7 @@ test('Codex simulation stays off until a revisioned save, checks all limits and 
   save.click()
   assert.match(notice.textContent,/至少选择一个账户/)
   find('#paperAuto-value').click()
+  find('#paperDailyLimitEnabled').click()
   for(const [field,max] of [['#paperMaxBuyPct',30],['#paperMaxPositionPct',100],['#paperDailyBuys',50]]){
     for(const bad of [0,1.5,max+1,'']){
       change(field,bad)
@@ -1087,7 +1214,7 @@ test('Codex simulation stays off until a revisioned save, checks all limits and 
   save.click()
   save.click()
   assert.ok(enabled.disabled&&find('#paperBuy').disabled)
-  const settings={enabled:true,accounts:{free:false,event:false,value:true,trend:false,probe:false},maxBuyPct:30,maxPositionPct:30,dailyBuys:50}
+  const settings={enabled:true,accounts:{free:false,event:false,value:true,trend:false,probe:false},maxBuyPct:30,maxPositionPct:30,dailyBuys:50,dailyLimitEnabled:true}
   assert.equal(requests.length,4)
   assert.equal(requests[3].path,'paper')
   assert.deepEqual(requests[3].body,{op:'autoSettings',revision:0,account:'free',settings})
@@ -1128,7 +1255,7 @@ test('automated policy protects drafts on stale polls and 409s, and shows cancel
   await setImmediate()
   find('#paperAutoEnabled').click()
   save.click()
-  assert.deepEqual(requests[6].body,{op:'autoSettings',account:'free',revision:3,settings:paperPolicy})
+  assert.deepEqual(requests[6].body,{op:'autoSettings',account:'free',revision:3,settings:{...paperPolicy,dailyLimitEnabled:true}})
   requests[6].reply({...simulated,auto:{...paperAuto,revision:4},message:'自动模拟设置已保存。已撤销 1 笔未结自动委托。'})
   await setImmediate()
   assert.match(notice.textContent,/已撤销 1 笔/)
@@ -1160,10 +1287,11 @@ test('decision journal shows linked paper execution, follows updates in the repo
   assert.match(find('#researchBack').textContent,/返回 模拟投资/)
   tick(5000)
   assert.equal(requests[3].path,'research?id=10')
-  const filled={...paperChoice,status:'filled',filled:300,note:'已全部成交'}
+  const filled={...paperChoice,status:'filled',filled:300,note:'已全部成交',average:'9.9988',fillStamp:now}
   requests[3].reply({...detail,decisions:[filled,sell]})
   await setImmediate()
   assert.match(article.textContent,/已成交.*300 \/ 300/)
+  assert.match(article.textContent,/成交均价 9\.9988 元.*最后成交 02-02 00:05:00.*限价 10\.00 元/)
   assert.equal(jobs.size,0)
   find('#researchBack').click()
   requests[4].reply({...automated,decisions:[filled]})
@@ -1267,6 +1395,33 @@ async function messageApp(t,fixture=inbox,bell=false){
   await setImmediate()
   return {...a,updates}
 }
+
+test('an unread sell linked to a yes takes precedence and acknowledgement never sends a trading reply',async t=>{
+  const exitAlert={unread:true,accounts:['trend'],sources:[{account:'trend',messageId:2,jobId:42}],readAt:0}
+  const sale={...sellMessage,exitAlert}
+  const current={...inbox,exitUnread:1,exitLatestId:sale.id,items:[sale,pendingMessage]}
+  const {find,requests,w}=await messageApp(t,current,true)
+  const article=find('#messageDetail')
+  assert.equal(find('#messageFilter').value,'exit')
+  assert.match(find('#messageList').textContent,/未读 · 卖出提醒/)
+  assert.match(article.querySelector('.exitAlert').textContent,/趋势投资.*模拟减仓.*打算买入.*#42/)
+  assert.equal(article.querySelectorAll('[data-choice]').length,0)
+  const button=article.querySelector('[data-read-exit]')
+  button.click()
+  assert.equal(button.disabled,true)
+  assert.deepEqual(requests[1].body,{op:'readExit',id:sale.id})
+  requests[1].reply({...current,exitUnread:0,exitLatestId:0,message:'卖出提醒已读。',
+    items:[{...sale,exitAlert:{...exitAlert,unread:false,readAt:now}},pendingMessage]})
+  await setImmediate()
+  assert.equal(find('#messageExitCount').hidden,true)
+  assert.equal(article.querySelector('[data-read-exit]'),null)
+  assert.match(article.querySelector('.exitAlert').textContent,/已读/)
+  w.portfolioResearch.openMessages()
+  requests[2].reply({...inbox,exitUnread:0})
+  await setImmediate()
+  assert.equal(find('#messageFilter').value,'pending')
+  assert.equal(article.querySelector('h2').textContent,pendingMessage.name)
+})
 
 test('bell opens pending decisions directly, combines strategies and returns from a report to the same message',async t=>{
   const {find,w,requests,updates}=await messageApp(t,inbox,true)

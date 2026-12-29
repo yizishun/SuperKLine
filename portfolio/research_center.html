@@ -298,7 +298,8 @@ window.portfolioResearch=(()=>{
     ...window.createResearchSchedule({load,selectDetail,scheduledRecords,stamp,metricGrid,statuses,pending,taskRow})};
   const paper=Object.assign(window.createPaperTrading({load,stamp,metricGrid,selectDetail}),{
     tab:$('#researchSimulation'),view:$('#paperTrading'),postPath:'paper'});
-  const messages=Object.assign(window.createMessageCenter({load,stamp,selectDetail,decisionRow:paper.decisionRow}),{
+  const messages=Object.assign(window.createMessageCenter({load,stamp,selectDetail,decisionRow:paper.decisionRow,
+    accountNames:paper.accountNames}),{
     tab:$('#researchMessagesTab'),view:$('#messageCenter'),postPath:'messages'});
   const monitor={tab:$('#researchMonitorTab'),view:$('#monitor'),path:'monitor',postPath:'monitor',
     ...window.createResearchMonitor({load,selectDetail,selectScope})};

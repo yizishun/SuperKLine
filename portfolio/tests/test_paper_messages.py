@@ -179,6 +179,155 @@ class PaperMessages(unittest.TestCase):
         with self.assertRaises(store.Conflict):
             self.inbox(reply(row, "yes"))
 
+    def test_accepted_exit_alert_is_immediate_unread_and_replay_safe(self):
+        source = self.only(reply(self.buy(), "yes"))
+        self.f.tick()
+        self.f.ts = fixture.stamp(day="2026-06-02")
+        job = self.f.study(SELL, drain=False)
+        with fixture.research.transaction() as db:
+            staged = tuple(db.execute("SELECT * FROM paper_queue").fetchone())
+        self.assertTrue(fixture.auto.drain(lambda: self.f.ts))
+        sale, original = self.inbox()["items"]
+        self.assertEqual((sale["jobId"], sale["status"], sale["decisions"][0]["status"]), (job,"info","open"))
+        self.assertEqual(sale["exitAlert"], dict(
+            unread=True, readAt=0, accounts=["free"],
+            sources=[dict(account="free", messageId=source["id"], jobId=source["jobId"])]))
+        self.assertIsNone(original["exitAlert"])
+        self.assert_pending(0)
+        for data in (self.inbox(), messages.badge(self.f.ts)):
+            self.assertEqual((data["exitUnread"], data["exitLatestId"]), (1, sale["id"]))
+        self.f.tick()
+        self.f.ts += 3600
+        self.assertEqual(messages.badge(self.f.ts)["exitUnread"], 1)
+        req = dict(op="readExit", id=sale["id"])
+        before = self.f.view()
+        acknowledged = self.inbox(req)
+        read = acknowledged["items"][0]
+        self.assertEqual((acknowledged["exitUnread"], acknowledged["exitLatestId"]), (0,0))
+        self.assertEqual(read["exitAlert"], dict(sale["exitAlert"], unread=False, readAt=self.f.ts))
+        self.assertFalse(read["history"] or read["choice"])
+        self.assertEqual(acknowledged["items"][1]["history"], source["history"])
+        self.assertEqual(self.f.view(), before)
+        self.f.ts += 3
+        self.assertEqual(self.inbox(req)["items"][0]["exitAlert"], read["exitAlert"])
+        with fixture.research.transaction(True) as db:
+            db.execute("INSERT INTO paper_queue VALUES(?,?)", staged)
+        self.assertTrue(fixture.auto.drain(lambda: self.f.ts))
+        self.assertEqual(self.inbox()["exitUnread"], 0)
+        self.assertEqual(len(self.inbox()["items"]), 2)
+
+    def test_partial_sales_continue_tracking_and_new_holding_is_separate(self):
+        self.inbox(reply(self.buy(), "yes"))
+        self.f.tick(qty=100)
+        self.f.tick()
+        self.f.ts = fixture.stamp(day="2026-06-02")
+        first = self.f.study(dict(SELL, sizePct=50))
+        self.f.tick()
+        last = self.f.study(SELL)
+        self.f.tick()
+        self.assertFalse(self.f.view()["positions"])
+        self.f.study(BUY)
+        self.f.tick()
+        self.f.ts = fixture.stamp(day="2026-06-03")
+        unrelated = self.f.study(SELL)
+        inbox = self.inbox()
+        self.assertEqual(inbox["exitUnread"], 2)
+        final, reduced, other = inbox["items"][:3]
+        self.assertEqual((final["jobId"], reduced["jobId"], other["jobId"]), (last,first,unrelated))
+        self.assertIsNone(other["exitAlert"])
+        self.assertEqual(reduced["exitAlert"]["accounts"], ["free"])
+        self.assertEqual(len(reduced["exitAlert"]["sources"]), 1)
+        self.assertEqual(reduced["decisions"][0]["operation"], "减仓")
+        unread = self.inbox(dict(op="readExit",id=final["id"]))
+        self.assertEqual((unread["exitUnread"], unread["exitLatestId"]), (1,reduced["id"]))
+
+    def test_changed_choice_and_other_strategy_do_not_trigger_exit_alert(self):
+        yes = self.only(reply(self.buy(), "yes"))
+        self.inbox(reply(yes, "no"))
+        self.f.tick()
+        self.f.study(dict(BUY, account="trend"))
+        self.f.tick()
+        self.f.ts = fixture.stamp(day="2026-06-02")
+        self.f.study(SELL,dict(SELL, account="trend"))
+        self.assertFalse(self.inbox()["exitUnread"])
+        self.assertIsNone(self.inbox()["items"][0]["exitAlert"])
+
+    def test_account_and_stock_scope_grouped_exit_with_independent_buy_reply(self):
+        source = self.buy(BUY, dict(BUY, account="trend"))
+        self.inbox(reply(source, "yes"))
+        self.f.tick()
+        self.f.study(dict(BUY, account="event"))
+        self.f.tick()
+        self.f.study(dict(BUY, symbol=PEER), symbol=PEER)
+        self.f.ts += 1
+        store.process(self.f.book(PEER), self.f.ts)
+        self.f.ts = fixture.stamp(day="2026-06-02")
+        self.f.study(dict(SELL, symbol=PEER), symbol=PEER)
+        self.assertFalse(self.inbox()["exitUnread"])
+        self.f.study(SELL, dict(SELL, account="trend"), dict(SELL, account="event"),
+                     dict(BUY, account="value"))
+        sale = self.inbox()["items"][0]
+        self.assertEqual(sale["exitAlert"]["accounts"], ["free", "trend"])
+        self.assertEqual(len(sale["exitAlert"]["sources"]), 2)
+        self.assert_pending(1)
+        self.assertEqual(messages.badge(self.f.ts)["pendingExits"], 1)
+        answered = self.inbox(reply(sale,"no"))
+        self.assertEqual(answered["pendingExits"], 0)
+        self.assertEqual((answered["pending"],answered["exitUnread"]), (0,1))
+        done = self.inbox(dict(op="readExit", id=sale["id"]))
+        self.assertEqual((done["pending"],done["exitUnread"]), (0,0))
+        self.assertEqual(done["items"][0]["choice"], "no")
+
+    def test_unfilled_add_and_blocked_sale_never_create_a_followup(self):
+        self.buy()
+        self.f.tick()
+        self.f.ts += 1801
+        self.f.study(dict(BUY, sizePct=5))
+        add = self.inbox()["items"][0]
+        self.inbox(reply(add,"yes"))
+        store.handle(dict(op="cancel", account="free", id=add["decisions"][0]["orderId"]), self.f.ts)
+        self.f.ts = fixture.stamp(day="2026-06-02")
+        self.f.study(SELL)
+        self.assertIsNone(self.inbox()["items"][0]["exitAlert"])
+        self.assertFalse(self.inbox()["exitUnread"])
+
+    def test_unaccepted_sell_and_invalid_acknowledgements_never_mutate_intent(self):
+        buy = self.only(reply(self.buy(), "yes"))
+        self.f.tick()
+        self.f.ts = fixture.stamp(day="2026-06-02")
+        self.f.study(dict(SELL, limit=12))
+        self.assertEqual(self.f.view()["decisions"][0]["status"], "blocked")
+        self.assertFalse(self.inbox()["exitUnread"])
+        for body in (dict(op="readExit",id=buy["id"]), dict(op="readExit",id=True),
+                     dict(op="readExit",id=buy["id"],choice="yes"), dict(op="readExit",id=-1)):
+            with self.subTest(body=body), self.assertRaises(ValueError):
+                self.inbox(body)
+        self.assertEqual(self.only()["history"], buy["history"])
+
+    def test_upgrade_does_not_promote_old_sales_and_unread_survives_history_limit(self):
+        self.inbox(reply(self.buy(), "yes"))
+        self.f.tick()
+        self.f.ts = fixture.stamp(day="2026-06-02")
+        old = self.f.study(dict(SELL, sizePct=50))
+        with store.transaction(self.f.ts) as db:
+            db.execute("DROP TABLE message_exit_alerts")
+            db.execute("PRAGMA user_version=7")
+        self.assertFalse(self.inbox()["exitUnread"])
+        self.f.tick()
+        new = self.f.study(SELL)
+        now = self.f.ts + 3600
+        with store.transaction(now) as db:
+            db.executemany("""INSERT INTO message_inbox(job,symbol,name,stamp,expires,has_buy,
+                              reference,quote_stamp,summary,risks)
+                              VALUES(?,?,?,1,2,0,10000,1,'','')""",
+                           [(n, CODE, "样例") for n in range(500, 601)])
+        self.f.ts = now
+        inbox = self.inbox()
+        self.assertEqual(inbox["exitUnread"], 1)
+        self.assertEqual(inbox["items"][0]["jobId"], new)
+        self.assertNotIn(old, [r["jobId"] for r in inbox["items"]])
+        self.assertEqual(len(inbox["items"]), 101)
+
     def test_no_never_cancels_and_yes_never_places_orders_or_changes_fills(self):
         initial = self.buy()
         before = self.f.view()

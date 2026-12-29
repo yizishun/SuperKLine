@@ -230,7 +230,7 @@ _PAPER_INSTRUCTION = """本次在同一次研究中完成研究报告和本机�
 各策略自主决定愿意承担的仓位。最低比例仅说明能否买一手，不是仓位建议。若不愿承担最低仓位、超过
 策略上限或无法核实比例，选 hold 并写明原因。不要机械加仓凑够一手。买入时简述选该比例的依据。
 buy 的 sizePct 是新增模拟净值百分比整数，1 至 maxBuyPct。原有 weightPct 加新增不得超过
-maxPositionPct，每策略每日新买最多 dailyBuys 次。sell 须有 sellable 为真的仓位，sizePct 为可卖
+maxPositionPct。sell 须有 sellable 为真的仓位，sizePct 为可卖
 数量的 1 至 100 整数百分比。买卖 limit 是人民币元正数，股票最多两位小数，ETF 最多三位，与
 现价偏差不超过 3%。模拟委托仅在本交易日或下一交易日有效，最多覆盖 30 分钟连续竞价。
 有 pending 委托时不重复提议。hold 表示不操作，sizePct 和 limit 均为 0。每项都给出 days
@@ -280,8 +280,11 @@ def _paper_context(task):
         except ValueError:
             return None
     limits = {k: paper.get(k) for k in ("maxBuyPct", "maxPositionPct", "dailyBuys")}
+    limits["dailyLimitEnabled"] = paper.get("dailyLimitEnabled", False)
     if not paper_records.valid_limits(limits):
         return None
+    if not limits["dailyLimitEnabled"]:
+        del limits["dailyBuys"]
     accounts = {}
     for entry in paper["accounts"]:
         if not isinstance(entry, dict) or not isinstance(entry.get("positions"), list):
@@ -293,7 +296,12 @@ def _paper_context(task):
         for row in entry["positions"]:
             if position := _paper_position(row, symbol):
                 positions[position["symbol"]] = position
-        accounts[key] = dict(id=key, positions=list(positions.values()))
+        count = entry.get("buysToday")
+        if type(count) is not int or count < 0:
+            continue
+        accounts[key] = dict(id=key, positions=list(positions.values()), buysToday=count)
+        if limits["dailyLimitEnabled"]:
+            accounts[key]["buysRemaining"] = max(0, limits["dailyBuys"] - count)
     if not accounts:
         return None
     context=dict(accounts=list(accounts.values()), **limits)
@@ -323,6 +331,10 @@ def _encode_prompt(task, prompt, payload):
             if "review" in paper:
                 scope+="本次专门复核，限 review 中列明的已有持仓。禁止新增其他标的或普通观察。\n"
             scope+=paper_plans.INSTRUCTIONS
+        scope += ("每个账户每委托交易日最多登记 dailyBuys 笔自动买入，含加仓。buysToday 为已用笔数，"
+                  "本次各账户的买入提议不得超过各自的 buysRemaining，卖出不受此限。\n"
+                  if paper["dailyLimitEnabled"] else
+                  "不限制每日模拟买入笔数，buysToday 仅用于统计。仍须遵守仓位、资金和委托限制。\n")
         # Scope the public report separately. Only eligible research gets the
         # simulation section, and every role sees the same verified facts.
         prompt = ("【公开研究】\n" + prompt.removesuffix(_DATA_MARKER) +

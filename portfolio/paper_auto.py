@@ -182,7 +182,7 @@ def prepare(task, job, ts, revision, scope):
                 if plan:
                     current.append(dict(json.loads(plan["body"]),nextAt=plan["next_at"]))
             if positions or targets is None:
-                accounts.append(dict(id=key,positions=positions))
+                accounts.append(dict(id=key,positions=positions,buysToday=records.buy_count(db,key,day)))
         if not accounts:
             return None
         task.update(manage=True,overview=overview,currentPlans=current)
@@ -191,6 +191,7 @@ def prepare(task, job, ts, revision, scope):
             accounts=accounts,
             maxBuyPct=policy["maxBuyPct"],
             maxPositionPct=policy["maxPositionPct"],
+            dailyLimitEnabled=policy["dailyLimitEnabled"],
             dailyBuys=policy["dailyBuys"],
         )
         return dict(
@@ -301,7 +302,7 @@ def _place(db, job, guard, proposal, book, ts, limit):
     held = holding["qty"] if holding else 0
     day = guard["day"]
     if action == "buy":
-        if records.buy_count(db, account, day) >= policy["dailyBuys"]:
+        if policy["dailyLimitEnabled"] and records.buy_count(db, account, day) >= policy["dailyBuys"]:
             raise ValueError("委托日自动买入笔数已达上限")
         if db.execute(
             """SELECT 1 FROM decisions d JOIN orders o ON o.id=d.order_id
@@ -493,6 +494,7 @@ def drain(now=time.time):
             blocked = blocked or _blocked(db, job, guard, ts)
             if (
                 state["revision"] != guard["revision"]
+                or not records.valid_limits(guard["policy"])
                 or state["settings"] != guard["policy"]
                 or not guard["policy"]["enabled"]
                 or guard["version"] != records.STRATEGY_VERSION

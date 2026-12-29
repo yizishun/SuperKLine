@@ -1,13 +1,14 @@
 """Local-only strategy policy, decision journal and panel projections."""
 
 import json
+from decimal import Decimal
 
 ACCOUNTS = {"free": "Codex 自由投资", "event": "事件驱动", "value": "中长期投资",
             "trend": "趋势投资", "probe": "进攻试仓"}
 PROBE_ENTRY_PCT = 5
 DEFAULTS = dict(
     enabled=False, accounts={key: key != "probe" for key in ACCOUNTS},
-    maxBuyPct=10, maxPositionPct=25, dailyBuys=6
+    maxBuyPct=10, maxPositionPct=25, dailyLimitEnabled=False, dailyBuys=6
 )
 STRATEGY_VERSION = 2
 
@@ -47,6 +48,8 @@ def config(db):
     settings = json.loads(row["settings"])
     # Opening a pre-v4 ledger must not opt another strategy into automation.
     settings["accounts"].setdefault("probe", False)
+    # Preserve the saved count for opt-in, including on read-only legacy ledgers.
+    settings.setdefault("dailyLimitEnabled", False)
     return dict(revision=row["revision"], settings=settings, changed=row["changed"])
 
 
@@ -58,6 +61,7 @@ def buy_limit(policy, account, held):
 def valid_limits(settings):
     return (
         isinstance(settings, dict)
+        and type(settings.get("dailyLimitEnabled")) is bool
         and all(type(settings.get(k)) is int for k in ("maxBuyPct", "maxPositionPct", "dailyBuys"))
         and 1 <= settings["maxBuyPct"] <= min(30, settings["maxPositionPct"])
         and 1 <= settings["maxPositionPct"] <= 100
@@ -65,15 +69,17 @@ def valid_limits(settings):
     )
 
 
-def validate(body):
+def validate(body, *, current):
     if (
         set(body) != {"op", "revision", "account", "settings"}
         or type(body["revision"]) is not int
         or not isinstance(body["settings"], dict)
-        or body["settings"].keys() != DEFAULTS.keys()
+        or body["settings"].keys() | {"dailyLimitEnabled"} != DEFAULTS.keys()
     ):
         raise ValueError("模拟设置无效，请刷新后重试。")
-    settings = body["settings"]
+    # A tab opened before the update has no switch. Preserve its current state.
+    settings = dict(body["settings"])
+    settings.setdefault("dailyLimitEnabled", current["dailyLimitEnabled"])
     accounts = settings["accounts"]
     if (
         type(settings["enabled"]) is not bool
@@ -103,14 +109,33 @@ def summary(db, account, day):
     return dict(state, buysToday=buy_count(db, account, day))
 
 
+def recent_ids(table):
+    """Include the last 100 per direction so frequent holds cannot hide sells.
+
+    The table and column are fixed by the caller, never supplied by the panel.
+    The unfiltered decision view also includes holds and blocked proposals.
+    """
+    column = {"orders": "side", "fills": "side", "decisions": "action"}[table]
+    filters = [f" AND {column}='buy'", f" AND {column}='sell'"]
+    if table == "decisions":
+        filters.append("")
+    return " UNION ALL ".join(
+        f"SELECT id FROM (SELECT id FROM {table} WHERE account=:account{clause} ORDER BY id DESC LIMIT 100)"
+        for clause in filters
+    )
+
+
 def decisions(db, *, account=None, job=None):
-    where, arg = ("d.job=?", job) if job is not None else ("d.account=?", account)
+    from paper_store import _money
+
+    where = "d.job=:job" if job is not None else "d.id IN (" + recent_ids("decisions") + ")"
     rows = db.execute(
-        """SELECT d.*,o.status,o.qty,o.filled,o.closes,o.note order_note FROM decisions d
+        """SELECT d.*,o.status,o.qty,o.filled,o.gross,o.closes,o.note order_note,
+                  (SELECT max(f.stamp) FROM fills f WHERE f.order_id=o.id) fillStamp FROM decisions d
                        LEFT JOIN orders o ON d.order_id=o.id WHERE """
         + where
-        + " ORDER BY d.id DESC LIMIT 100",
-        (arg,),
+        + " ORDER BY d.id DESC",
+        dict(account=account,job=job),
     )
     return [
         dict(
@@ -133,6 +158,8 @@ def decisions(db, *, account=None, job=None):
             orderId=r["order_id"],
             qty=r["qty"] or 0,
             filled=r["filled"] or 0,
+            average=_money(Decimal(r["gross"]) / r["filled"], 4) if r["filled"] else None,
+            fillStamp=r["fillStamp"] or 0,
             expires=r["closes"] or 0,
         )
         for r in rows
