@@ -117,7 +117,7 @@ def poll(ts):
         title = "AI 观察 · " + _NAMES[mode]
         lead = dict(key="rotation-"+uuid.uuid4().hex, kind="rotation", market=market, mode=mode,
                     symbol="", title=title, source="AI 观察", stamp=ts, detected=ts,
-                    revision=state["revision"], parent=parent["revision"], expires=min(ts+1800,end))
+                    revision=state["revision"], parent=parent["policyRevision"], expires=min(ts+1800,end))
         job = db.execute("""INSERT INTO jobs
             (symbol,name,market,priority,kind,status,reason,created,ready,expires,score)
             VALUES('',?,?,'P1','rotation','queued',?,?,?,?,0)""",
@@ -130,7 +130,7 @@ def poll(ts):
 def permitted(db, lead, ts):
     state, parent = watch.config(db), store.config(db)
     scope = scan_store.market_scope()
-    return (state["revision"] == lead["revision"] and parent["revision"] == lead["parent"]
+    return (state["revision"] == lead["revision"] and parent["policyRevision"] == lead["parent"]
             and lead["market"] in scope and lead["expires"] > ts
             and _enabled(db, state, parent, ts)
             and any((m, mode) == (lead["market"], lead["mode"])
@@ -249,7 +249,7 @@ def apply(db, lead, source, changes, ts, guard):
         return ""
     scope, versions = guard
     state, parent = watch.config(db), store.config(db)
-    if (state["revision"] != lead["revision"] or parent["revision"] != lead["parent"]
+    if (state["revision"] != lead["revision"] or parent["policyRevision"] != lead["parent"]
             or scope != scan_store.market_scope() or ts > lead["expires"]+240):
         return "比较期间设置或时段已变化，未调整"
     watch.sync_paper(db, ts)

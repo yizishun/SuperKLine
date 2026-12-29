@@ -7,6 +7,7 @@ import json
 import paper_plans as plans
 import paper_records
 import paper_store
+import research_appointments as appointments
 import research_calendar as calendar
 import research_schedule as schedule
 import research_store as store
@@ -35,6 +36,7 @@ def group(ts):
         groups.setdefault(r["symbol"], [])
         if r["body"] and enabled(policy, r):
             r["plan"] = json.loads(r["body"])
+            r["policyChanged"] = policy["changed"]
             groups[r["symbol"]].append(r)
     return groups
 
@@ -70,11 +72,16 @@ def _send(db, w, ts, row, label, trigger, token, **extra):
         version=row["version"],
         stamp=ts,
         detected=ts,
-        expires=ts + 1800,
+        expires=scan_store.market_expiry("CN", extra["quoteAt"]) if trigger == "price" else ts + 1800,
         source="持仓管理",
         title=title,
         **extra,
     )
+    if trigger == "time" and not appointments.prepare(
+        db, w, lead, row["next_at"], ts, changed=row["policyChanged"]
+    ):
+        return False
+    title = lead["title"]
     job = store.enqueue(db, lead, "P1", ts)
     if job:
         db.execute(
@@ -95,13 +102,16 @@ def permitted(db, lead, ts):
         return False
     import research_watch
 
-    if not research_watch.config(db)["settings"]["enabled"]:
+    control = research_watch.config(db)
+    if not control["settings"]["enabled"]:
+        return False
+    if (lead.get("retryOf") or lead.get("trigger") == "price") and control["since"] > lead["detected"]:
         return False
     if lead["kind"] == "portfolio":
         return bool(batch(db, lead, ts))
     if lead["trigger"] in ("price", "close"):
         with scan_store.transaction() as quotes:
-            if not scan_store.config(quotes)[1]["enabled"]:
+            if not scan_store.price_enabled(quotes, "CN", lead["detected"]):
                 return False
     if lead["trigger"] == "news" and not research_watch.config(db)["settings"]["news"]:
         return False
@@ -110,7 +120,11 @@ def permitted(db, lead, ts):
             "SELECT 1 FROM watches WHERE id=? AND status='active' AND paper AND since<=?",
             (lead["watch"], lead["detected"]),
         ).fetchone()
-    ) and any(r["version"] == lead["version"] for r in group(ts).get(lead["symbol"], []))
+    ) and any(
+        r["version"] == lead["version"]
+        and (not lead.get("retryOf") or r["policyChanged"] <= lead["detected"])
+        for r in group(ts).get(lead["symbol"], [])
+    )
 
 
 def _covered_time(db, row, ts):
@@ -145,6 +159,22 @@ def timers(db, w, ts, articles):
                 _send(db, w, ts, r, "新进展 · " + article["title"][:96], "news", article["key"])
 
 
+def matches(condition, price, cost, high, volume=None):
+    """Use the same plan thresholds at the crossing and on a new quote after lunch."""
+    kind, value = condition["kind"], condition["value"]
+    if kind in ("price_above", "close_above"):
+        return price >= value
+    if kind in ("price_below", "close_below"):
+        return price <= value
+    if kind == "rise":
+        return price >= cost * (1 + value / 100)
+    if kind == "fall":
+        return price <= cost * (1 - value / 100)
+    if kind == "drawdown":
+        return price <= high * (1 - value / 100)
+    return kind == "volume" and volume is not None and volume >= value
+
+
 def prices(db, w, ts, price, stamp, volume=None, *, closing=False):
     """Latch each crossing, keeping a high-water mark through plan revisions."""
     if not price or stamp > ts or stamp < w["since"] or (not closing and stamp < w["quoteAt"]):
@@ -175,18 +205,9 @@ def prices(db, w, ts, price, stamp, volume=None, *, closing=False):
             ):
                 continue
             key = f"{kind}:{v:g}"
-            hit = {
-                "price_above": price >= v,
-                "price_below": price <= v,
-                "close_above": price >= v,
-                "close_below": price <= v,
-                "rise": price >= cost * (1 + v / 100),
-                "fall": price <= cost * (1 - v / 100),
-                "volume": (volume or 0) >= v,
-                "drawdown": price <= high * (1 - v / 100),
-            }[kind]
+            hit = matches(c, price, cost, high, volume)
             if hit and (not flags.get(key) or closing and flags[key] != _time(ts).date().isoformat()):
-                hits.append((key, plans.label(c)))
+                hits.append((key, c))
             if not hit:
                 flags.pop(key, None)
         if hits and _send(
@@ -194,11 +215,14 @@ def prices(db, w, ts, price, stamp, volume=None, *, closing=False):
             w,
             ts,
             r,
-            "、".join(h[1] for h in hits),
+            "、".join(plans.label(c) for _, c in hits),
             "close" if closing else "price",
             f"quote:{stamp}",
             price=price,
             quoteAt=stamp,
+            criteria=[dict(kind=c["kind"], value=c["value"]) for _, c in hits],
+            cost=cost,
+            high=high,
         ):
             flags.update(dict.fromkeys((k for k, _ in hits), _time(ts).date().isoformat()))
         db.execute(

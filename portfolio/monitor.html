@@ -281,7 +281,7 @@ window.createResearchMonitor=({load,selectDetail,selectScope})=>{
     table.querySelector('tbody').replaceChildren(...shown.map(signalRow));
     $('#monitorStatus').textContent=shown.length?'':term||filter.value?'当前筛选下没有匹配的候选。':
       expired?'近期列表中暂无已过期候选。':data.settings.enabled?'当前没有有效候选。':'开启自动盯盘并保存后，交易时段会在这里记录行情异动。';
-    $('#monitorLimit').textContent='候选从行情时间起 30 分钟内有效，保留 7 天。'+
+    $('#monitorLimit').textContent='候选自行情时间起 30 分钟内有效，沪深及港股不计各自的午休时间。记录保留 7 天。'+
       (data.totalCount>data.signals.length?'共 '+data.totalCount+' 条，其中 '+data.activeCount+' 条有效。仅显示和筛选最近 '+data.signals.length+' 条。':'');
   }
   tabs.forEach((tab,i)=>tab.onclick=()=>{expired=Boolean(i);showSignals()});

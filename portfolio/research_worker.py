@@ -3,7 +3,8 @@
 import json
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
+from dataclasses import asdict
 
 import paper_auto
 import paper_worker
@@ -33,6 +34,9 @@ _EVENTS = {k: threading.Event() for k in ("ingest", "screen", "codex", "urgent",
                                            "watch", "watch_news", "schedule", "rotation", "samples", "paths")}
 _ERRORS = set()
 _CANCEL = threading.Event()
+# Only preflight is serialized per lane. A slow quote must never block P0,
+# and no network call or Codex process holds a research write transaction.
+_PREFLIGHT = {"normal": threading.Lock(), "urgent": threading.Lock()}
 
 
 def now():
@@ -149,15 +153,16 @@ def ingest():
     if signals or news:
         _EVENTS["urgent"].set()
         _EVENTS["codex"].set()
+        _EVENTS["screen"].set()
 
 
 def _screen_room(db, state, ts):
     settings = state["settings"]
     pace = store.screen_pace(db, ts)
     # Store the ordinary deadline, then allow an early batch only for an
-    # actual backlog. An outstanding request or failed batch cannot accelerate.
+    # actual backlog. A failed batch retains the normal backoff.
     due = state["next_screen"] - SCREEN_INTERVAL + pace["interval"]
-    if pace["busy"] or ts < due:
+    if pace["inFlight"] >= settings["screenConcurrency"] or ts < due:
         return "", 0
     counts = store.budget(db, settings, ts)
     start = store.day_start(ts)
@@ -165,8 +170,12 @@ def _screen_room(db, state, ts):
                       (start, start+86400)).fetchone()[0]
     screen = store.screen_budget(settings, used, ts)
     reason = store.no_budget(counts, "P2") or screen["reason"]
-    # Bound the downstream backlog even when the daily allowance is large.
-    return reason, max(0, min(store.SCREEN_QUEUE, counts["exploreRemaining"]) - pace["pending"])
+    available = store.budget(db, settings, ts, reserve_pending=True)["exploreRemaining"]
+    # A full pool may still admit better arrivals. When only a few calls
+    # remain, don't pay for more batches than can feed them.
+    if available < store.SCREEN_QUEUE:
+        available -= pace["pending"] + 2 * pace["inFlight"]
+    return reason, max(0, min(2, available))
 
 
 def _skip_unavailable(db, ts, reason, where):
@@ -181,7 +190,8 @@ def _skip_unavailable(db, ts, reason, where):
 def _screen_batch(db, ts):
     # Keep the strongest candidates first, then fill four slots by waiting
     # time. Only internal numeric IDs leave these queries.
-    query = "SELECT id FROM jobs WHERE status='screening' AND expires>? ORDER BY "
+    query = """SELECT id FROM jobs WHERE status='screening' AND expires>?
+               AND id NOT IN (SELECT job FROM screening_jobs) ORDER BY """
     strongest = [r[0] for r in db.execute(query + "score DESC,created,id LIMIT ?", (ts, store.SCREEN_BATCH))]
     if len(strongest) < store.SCREEN_BATCH:
         return strongest
@@ -198,14 +208,20 @@ def screen():
         if not settings["enabled"] or not settings["screen"]:
             return
         _prune_markets(db, ts)
-        ids = _screen_batch(db, ts)
-        if not ids:
+        if not db.execute("SELECT 1 FROM jobs WHERE status='screening' LIMIT 1").fetchone():
             return
         reason, room = _screen_room(db, state, ts)
         if reason:
-            _skip_unavailable(db, ts, reason, "status='screening'")
+            # The other worker may be using the last paid batch. Its jobs are
+            # still 'screening' until its response is committed.
+            _skip_unavailable(db, ts, reason,
+                              "status='screening' AND id NOT IN (SELECT job FROM screening_jobs)")
             return
         if not room:
+            return
+        _prune_late(db, ts, "screening")
+        ids = _screen_batch(db, ts)
+        if not ids:
             return
         batch = {i:max(store.evidence(db,i),key=lambda e:e["stamp"]) for i in ids}
 
@@ -226,8 +242,12 @@ def screen():
             if blocked or left < min(room, 2):
                 reservation_declined = True
                 return False
+            if start != ts:
+                # Gathering headline context may have used up the remaining margin.
+                _prune_late(db, start, "screening")
             for identity in batch:
-                if not db.execute("SELECT 1 FROM jobs WHERE id=? AND status='screening'",(identity,)).fetchone():
+                if not db.execute("""SELECT 1 FROM jobs WHERE id=? AND status='screening'
+                        AND id NOT IN (SELECT job FROM screening_jobs)""",(identity,)).fetchone():
                     reservation_declined = True
                     return False
             batch_id = db.execute("INSERT INTO batches(started,state) VALUES(?,'running')",(start,)).lastrowid
@@ -270,7 +290,32 @@ def screen():
         db.execute("UPDATE batches SET state=?,selected=?,rejected=? WHERE id=?",
                    ("failed" if failed else "done",kept,rejected,batch_id))
         db.execute("DELETE FROM screening_jobs WHERE batch=?", (batch_id,))
+        if kept:
+            urgent_until = _prune_late(db, ended, "queued")
+            store.rebalance(db, ended, urgent_until)
     _EVENTS["codex"].set()
+
+
+def _price_lead(item):
+    return item["kind"] == "market" or (
+        item["kind"] in ("watch", "position") and item.get("trigger") == "price")
+
+
+def _prune_late(db, ts, status):
+    """Save model calls for viable price leads. Never preempt emergency,
+    manual, news, or portfolio reviews based on an estimated duration."""
+    needed = store.estimated_seconds(db, ts) + store.TIME_BUFFER
+    threshold = ts + needed
+    # A regular lunch is resumable. A closing auction or early end of trading
+    # cannot be followed by a valid same-day quote.
+    closing = [market for market in scan_store.HOURS
+               if ts < scan_store.day_close(market, ts) <= threshold]
+    places = ",".join("?" for _ in closing) or "NULL"
+    store.drop(db, ts, store.TOO_LATE, """status=? AND kind='market' AND priority<>'P0'
+        AND expires>? AND (expires<=? OR market IN (""" + places + """))
+        AND id NOT IN (SELECT job FROM screening_jobs)""", (status, ts, threshold, *closing))
+    # With time for only one more study, prioritize impending deadlines.
+    return ts + 2 * needed
 
 
 def _refresh(item, ts):
@@ -281,7 +326,13 @@ def _refresh(item, ts):
         return True
     if item["kind"] in ("position","portfolio"):
         with store.transaction() as db:
-            return positions.permitted(db,item,ts)
+            if not positions.permitted(db,item,ts):
+                return False
+        close, _ = scan_store.lunch_window(item["market"], ts)
+        if (_price_lead(item) and close
+                and item.get("quoteAt", item["stamp"]) <= close <= ts):
+            return bool(item.get("criteria")) and conditions.price_trigger(item, ts, now)
+        return True
     if item["kind"] == "rotation":
         with store.transaction() as db:
             return rotation.permitted(db, item, ts)
@@ -293,16 +344,12 @@ def _refresh(item, ts):
     if item["kind"] == "news":
         return leads.news_active(item, now=ts)
     with scan_store.transaction() as db:
-        if not scan_store.config(db)[1]["enabled"]:
+        if not scan_store.price_enabled(db, item["market"], item["detected"]):
             return False
-    market, code = item["market"], item["symbol"]
-    if not scan_store.window(market,ts)[0]:
+    q = conditions.research_quote(item, ts, now)
+    if not q:
         return False
-    q = scan_feeds.quotes(market,[code]).get(code)
-    if not q or q["stamp"] < item["stamp"] or not scan_store.valid_time(market,q["stamp"],now()):
-        return False
-    delta = round((q["price"]/item["base"]-1)*100,8)
-    return delta * item["change"] > 0 and abs(delta) >= item["threshold"]
+    return conditions.matches_price(item, q["price"])
 
 
 def _active(items, ts):
@@ -320,6 +367,18 @@ def _active(items, ts):
     return valid
 
 
+def _recheck(items, ts):
+    """A slow morning-bar request may span the reopening. Re-read in that case."""
+    valid = _active(items, ts)
+    checked = now()
+    if checked != ts and any(_price_lead(item) and
+                             ts < scan_store.lunch_window(item["market"], ts)[1] <= checked
+                             for item in items):
+        valid = _active(items, checked)
+        checked = now()
+    return valid, checked
+
+
 def _next(db, ts, lane=None):
     """Choose again under the write lock after the network preflight."""
     state = store.config(db)
@@ -335,58 +394,96 @@ def _next(db, ts, lane=None):
         reason = store.no_budget(counts, priority)
         if reason:
             _skip_unavailable(db, ts, reason, "priority='" + priority + "'")
+    urgent_until = _prune_late(db, ts, "queued")
     # A claimed job reserves one call until Popen succeeds. A failed launch
     # releases the reservation without charging or dropping any waiting jobs.
-    running = db.execute("SELECT priority,started FROM jobs WHERE status='running'").fetchall()
-    slots = counts["remaining"] - sum(not r["started"] for r in running)
-    busy = {"urgent" if r["priority"]=="P0" else "normal" for r in running}
-    if slots <= 0 or lane in busy:
+    running = db.execute("SELECT * FROM jobs WHERE status='running'").fetchall()
+    available = store.budget(db, state["settings"], ts, reserve_pending=True)
+    slots = available["remaining"]
+    if slots <= 0:
         return None
+    limit = state["settings"]["codexConcurrency"]
+    normal = [r for r in running if r["priority"] != "P0"]
+    busy = {"urgent": len(normal) < len(running), "normal": len(normal) >= limit}
+    # When both kinds have work, keep one worker for P1 and let the others
+    # explore. Idle workers may take either type.
+    prefer_explore = (limit > 1 and any(r["priority"] == "P1" for r in normal)
+                      and sum(r["priority"] == "P2" for r in normal) < limit - 1)
+    occupied = paper_auto.pending_symbols(db, ts).union(*(_symbols(db, r) for r in running))
     for kind in ("urgent", "normal"):
         # If just one call remains, a ready P0 gets first refusal even when
         # both workers wake together. Never run two reports for one symbol.
-        if kind in busy or (lane and kind != lane and slots > 1):
+        if busy[kind] or (lane and kind != lane and slots > 1):
             continue
-        row = db.execute("""SELECT * FROM jobs WHERE status='queued' AND ready<=?
-            AND (priority='P0')=? AND (priority!='P2' OR ?)
-            AND NOT EXISTS(SELECT 1 FROM jobs active WHERE active.status='running'
-                           AND active.symbol=jobs.symbol)
+        rows = db.execute("""SELECT * FROM jobs WHERE status='queued' AND ready<=?
+            AND (priority='P0')=? AND (priority!='P2' OR ?) AND (priority!='P1' OR ?)
             AND (NOT EXISTS(SELECT 1 FROM dispatch_pauses WHERE lane IN ('all',?) AND until_ts>?)
                  OR EXISTS(SELECT 1 FROM evidence WHERE job=jobs.id AND kind='manual'))
-            ORDER BY priority,kind NOT IN ('position','portfolio'),ready,id LIMIT 1""", (ts,kind=="urgent",counts["exploreRemaining"],kind,ts)).fetchone()
-        if row:
+            ORDER BY (priority='P2')=? DESC,kind NOT IN ('position','portfolio'),
+                     """ + store.POOL_ORDER + ",ready,id",
+            (ts, kind=="urgent", available["exploreRemaining"], available["focusRemaining"],
+             kind, ts, prefer_explore, urgent_until, ts))
+        for row in rows:
+            if occupied.intersection(_symbols(db, row)):
+                continue
             return row if lane is None or lane == kind else None
     return None
 
 
+def _symbols(db, job):
+    if job["kind"] == "portfolio":
+        return {target[1] for item in store.evidence(db, job["id"]) for target in item["targets"]}
+    if job["kind"] == "scheduled" and job["market"] == "CN":
+        # CN scheduled research can review every managed position.
+        return {""} | {row[0] for row in db.execute("SELECT symbol FROM watches WHERE paper=1 AND status='active'")}
+    return {job["symbol"]}
+
+
 def dispatch(stop, lane=None):
+    with _PREFLIGHT.get(lane, nullcontext()):
+        claim = _claim(stop, lane)
+    if isinstance(claim, bool):
+        return claim
+    return _execute(stop, lane, **claim)
+
+
+def _claim(stop, lane):
+    if stop.is_set():
+        return False
     ts = now()
     with store.transaction(True) as db:
         row = _next(db,ts,lane)
         if not row:
             return False
         identity = row["id"]
-        revision = store.config(db)["revision"]
+        revision = store.config(db)["policyRevision"]
         original = store.evidence(db,identity)
         standalone = row["kind"] == "recap"
         scheduled = row["kind"] == "scheduled"
         rotating = row["kind"] == "rotation"
         grouped = row["kind"] == "portfolio"
     try:
-        items = _active(original,ts)
+        items, ts = _recheck(original, ts)
+        if items and all(e.get("retryOf") for e in items):
+            conditions.check_retry_quote(items[0], ts)
         if scheduled and items:
             brief = research_brief.context(row["market"], ts)
     except Exception:
         # Temporary source failure: defer this symbol and let others proceed.
+        close, resume = scan_store.lunch_window(row["market"], ts)
+        wait_for_open = close <= ts < resume and all(
+            _price_lead(e) or e.get("retryOf") for e in original)
+        due = resume if wait_for_open else ts + (10 if resume and resume <= ts < resume+120 else 60)
+        note = "待复市核验行情" if wait_for_open else "数据源暂不可用，稍后复核"
         with store.transaction(True) as db:
             if original == store.evidence(db,identity):
-                db.execute("""UPDATE jobs SET ready=?,message='数据源暂不可用，稍后复核'
+                db.execute("""UPDATE jobs SET ready=?,message=?
                               WHERE id=? AND priority=? AND status='queued'""",
-                           (ts+60,identity,row["priority"]))
+                           (due,note,identity,row["priority"]))
         return False
     ts = now()
     with store.transaction(True) as db:
-        if stop.is_set() or store.config(db)["revision"] != revision:
+        if stop.is_set() or store.config(db)["policyRevision"] != revision:
             return False
         check = _next(db,ts,lane)
         if not check or check["id"] != identity or original != store.evidence(db,identity):
@@ -448,6 +545,16 @@ def dispatch(stop, lane=None):
             retry_pauses = db.execute("""SELECT lane,until_ts FROM dispatch_pauses
                 WHERE lane IN ('all',?) AND until_ts>?""", ("urgent" if tier=="P0" else "normal",ts)).fetchall()
 
+    return dict(row=row, revision=revision, items=items, task=task, guard=guard, scope=scope,
+                ts=ts, cancel=cancel, retry_pauses=retry_pauses, tier=tier)
+
+
+def _execute(stop, lane, *, row, revision, items, task, guard, scope, ts, cancel, retry_pauses, tier):
+    identity = row["id"]
+    standalone = row["kind"] == "recap"
+    scheduled = row["kind"] == "scheduled"
+    rotating = row["kind"] == "rotation"
+    grouped = row["kind"] == "portfolio"
     # Research remains usable if the experimental paper store is offline.
     try:
         paper = None if rotating or standalone else paper_auto.prepare(task,row,ts,revision,scope)
@@ -500,11 +607,16 @@ def dispatch(stop, lane=None):
 
     report = None
     pause = None
+    finished = 0
+    unavailable = False
     try:
         report = codex.run(task,stop=cancel,on_started=started)
         try:
-            message = "" if standalone or rotating or scheduled or _active(items, now()) else "研究期间线索已失效，仅供回顾"
-        except Exception:
+            if not (standalone or rotating or scheduled):
+                items, finished = _recheck(items, now())
+            message = "" if items else "研究期间线索已失效，仅供回顾"
+        except OSError:
+            unavailable = True
             message = "完成时行情无法复核，仅供回顾"
     except codex.ResearchError as exc:
         message = exc.message
@@ -515,7 +627,19 @@ def dispatch(stop, lane=None):
     except Exception:
         message = "未取得完整结果，未重复提交。"
         pause = ("urgent" if tier == "P0" else "normal", 300)
-    finished = now()
+    finished = finished or now()
+    resume_at = 0
+    if report and (not message or unavailable) and paper and items and all(_price_lead(e) for e in items):
+        close, resume = scan_store.lunch_window(row["market"], finished)
+        if close <= finished < resume and (report.get("decisions") or report.get("paperRejected")):
+            # An outage at completion permits only a pending review. The
+            # original triggers must pass on fresh quotes before any action.
+            message = ""
+            resume_at = resume
+            paper.update(resumeAt=resume, signalKeys=[e["key"] for e in items])
+            if guard and report.get("plans"):
+                paper["pendingWatch"] = dict(symbol=task["symbol"], market=task["market"],
+                                             watchLimits=task["watchLimits"], guard=asdict(guard))
     with store.transaction(True) as db:
         if report:
             daily=report.pop("daily",None)
@@ -552,7 +676,7 @@ def dispatch(stop, lane=None):
             db.execute("""UPDATE jobs SET status='done',message=?,finished=?,summary=?,conclusion=?,report=?
                           WHERE id=?""", (message,finished,report["summary"],report["conclusion"],
                                           json.dumps(report,ensure_ascii=False),identity))
-            if not standalone and not message and not stop.is_set() and not cancel.is_set():
+            if not standalone and not resume_at and not message and not stop.is_set() and not cancel.is_set():
                 db.execute("SAVEPOINT follow_up")
                 try:
                     if rotating:
@@ -569,7 +693,7 @@ def dispatch(stop, lane=None):
         else:
             db.execute("UPDATE jobs SET status='failed',message=?,finished=? WHERE id=?",
                        (message,finished,identity))
-            if pause and store.config(db)["revision"] == revision:
+            if pause and store.config(db)["policyRevision"] == revision:
                 target, seconds = pause
                 db.execute("""INSERT INTO dispatch_pauses(lane,until_ts,reason) VALUES(?,?,?)
                     ON CONFLICT(lane) DO UPDATE SET until_ts=excluded.until_ts,reason=excluded.reason
@@ -583,7 +707,23 @@ def dispatch(stop, lane=None):
     return True
 
 
-def _poll(name, stop):
+def apply_resumed_watch(db, job, guard, ts):
+    """Reapply the same watch-version guard after the deferred decision has been checked."""
+    db.execute("SAVEPOINT resumed_watch")
+    try:
+        task = guard["pendingWatch"]
+        saved = dict(task["guard"])
+        if saved["current"] is not None:
+            saved["current"] = tuple(saved["current"])
+        watch.apply(db, task, job["id"], json.loads(job["report"]), ts, watch.Guard(**saved))
+    except Exception:
+        db.execute("ROLLBACK TO resumed_watch")
+        db.execute("UPDATE jobs SET message='已保存报告，观察条件未能应用' WHERE id=?", (job["id"],))
+    finally:
+        db.execute("RELEASE resumed_watch")
+
+
+def _poll(name, stop, slot=0):
     event = _EVENTS[name]
     attempts = {}
     pending_context = True
@@ -593,6 +733,13 @@ def _poll(name, stop):
         if stop.is_set():
             break
         try:
+            if slot:
+                key = "codexConcurrency" if name == "codex" else "screenConcurrency"
+                with store.transaction() as db:
+                    settings = store.config(db)["settings"]
+                if not settings["enabled"] or slot >= settings[key]:
+                    event.wait(15)
+                    continue
             if name=="samples":
                 if "CN" in scan_store.market_scope():
                     paper_evidence.sample(now())
@@ -640,7 +787,7 @@ def _poll(name, stop):
                 delay = 60
             else:
                 screen()
-                delay = 15
+                delay = 2
             _ERRORS.discard(name)
         except Exception:
             _ERRORS.add(name)
@@ -665,14 +812,18 @@ async def lifespan(_app):
     except Exception:
         # Local research storage must not block access to the portfolio panel.
         _ERRORS.add("ingest")
-    workers = {key:threading.Thread(target=_poll,args=(key,stop),daemon=True,name="research-"+key)
-               for key in _EVENTS}
-    for worker in workers.values():
+    sizes = {"codex": store.MAX_CODEX, "screen": store.MAX_SCREEN}
+    workers = [(key, threading.Thread(target=_poll, args=(key,stop,slot), daemon=True,
+                                      name=f"research-{key}-{slot}"))
+               for key in _EVENTS for slot in range(sizes.get(key, 1))]
+    for _, worker in workers:
         worker.start()
     try:
         yield
     finally:
         stop.set()
         wake(cancel=True)
-        for key in ("codex","urgent","paper"):
-            workers[key].join(timeout=2.5)
+        deadline = time.monotonic() + 5
+        for key, worker in workers:
+            if key in ("codex","urgent","paper"):
+                worker.join(timeout=max(0, deadline-time.monotonic()))

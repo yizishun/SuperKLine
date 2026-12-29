@@ -202,14 +202,14 @@ def snapshot(ts):
                 (start,),
             )
         ]
-        missed = set()
+        missed = {}
         names = {r["symbol"]: r["name"] for r in result["positions"]}
         for check in result["checks"]:
             affected = []
             for pair in check.pop("pairs").split(","):
                 account, symbol = pair.split("/")
                 if check["status"] in ("漏检", "待补查"):
-                    missed.add((account, symbol))
+                    missed.setdefault((account, symbol), check["stamp"])
                 affected.append(names.get(symbol, symbol) + " · " + paper_records.ACCOUNTS[account])
             check["items"] = "、".join(affected)
             if check["status"] in ("漏检", "待补查"):
@@ -247,10 +247,10 @@ def snapshot(ts):
             r["state"] = "监控中"
             if not r["enabled"]:
                 r["state"] = "暂停中"
-            elif (r["account"], code) in missed:
-                r["state"] = "待补查"
             elif latest and (latest["status"] in ("queued", "running") or latest["pending"]):
                 r["state"] = "排队中" if latest["status"] == "queued" else "复核中"
+            elif missed.get((r["account"], code), -1) >= entry["stamp"]:
+                r["state"] = "待补查"
             elif latest or ts > r["due"] + 300:
                 r["state"] = "待补查"
                 alerts.append(r["name"] + " · " + name + " 复核未完成")

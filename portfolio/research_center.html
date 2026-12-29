@@ -53,7 +53,7 @@
 #researchQuotaGrid .meter div { height:100%; background:var(--accent); }
 #researchQuotaGrid .meter.inactive div { background:#a6afb9; }
 #researchQuotaGrid small { display:block; }
-#researchQuotaSlots { font-size:11px; color:var(--text-soft); display:flex; flex-wrap:wrap; gap:3px 18px; padding:3px 0; }
+#researchQuotaSlots,#researchDispatch { font-size:11px; color:var(--text-soft); display:flex; flex-wrap:wrap; gap:3px 18px; padding:3px 0; }
 #researchQuotas .warning { font-size:11px; }
 #researchCenter #researchPolicy .controls { padding:6px 0 9px; gap:8px 18px; }
 #researchPolicy .policyBlock { padding:9px 0 6px; border-bottom:1px solid var(--border); }
@@ -118,6 +118,7 @@
 }
 @media(max-width:460px) {
   #researchCenter .heading { column-gap:9px; }
+  #researchCenter #researchPolicy .controls { column-gap:9px; }
   #researchCenter .heading .tools { padding:4px 0; }
   #researchCenter #researchState { flex:1 0 50%; order:0; }
   #researchCenter .statsLine { gap:2px 10px; }
@@ -190,6 +191,16 @@
           <label>初筛每日上限 <input id="researchScreenLimit" type="number" min="1" max="200" required> 批</label>
         </div>
         <p class="help">探索与初筛按上午 45%、下午 45%、机动 10% 分配，次数取整。机动全天可用，13:00 起可用全部余量。</p>
+        <p class="help">每批最多筛 12 条，积压时每 5～10 秒可启动一批。探索候选池按优先级保留最多 20 条，满额时仍可初筛。</p>
+      </div>
+      <div class="policyBlock">
+        <h3>并发上限</h3>
+        <div class="controls">
+          <label>Codex 普通研究 <input id="researchCodexConcurrency" type="number" min="1" max="6" aria-describedby="researchConcurrencyHelp researchConcurrencyHint" required> 路</label>
+          <label>DeepSeek 初筛 <input id="researchScreenConcurrency" type="number" min="1" max="2" aria-describedby="researchConcurrencyHelp" required> 路</label>
+          <small id="researchConcurrencyHint"></small>
+        </div>
+        <p class="help" id="researchConcurrencyHelp">普通研究可设 1～6 路，初筛可设 1～2 路。同一证券依次研究，调低上限不会中断进行中的任务。</p>
       </div>
       <div class="save">
         <button id="researchSave" class="btn action" disabled>保存设置</button>
@@ -208,10 +219,11 @@
       </div>
       <div id="researchPause" class="warning" hidden></div>
       <dl class="metrics" id="researchMetrics"></dl>
+      <div id="researchDispatch" role="group" aria-label="当前并发与探索候选池"></div>
       <details id="researchCounts">
         <summary>查看调用明细与放弃原因</summary>
         <div id="researchBreakdown"></div>
-        <p class="help">DeepSeek 每批最多筛 12 条。待筛满 12 条或最久等待达 10 分钟时，间隔从 5 分钟缩短至 90 秒。已有 2 条探索任务等候 Codex 时暂停送筛。重点标的、事件和主动研究直接进入 Codex 队列。紧急与普通研究各可同时运行一项，同一证券依次执行。</p>
+        <p class="help">探索候选池只统计初筛入选后等待 Codex 的任务。异动幅度和等待时间共同决定优先级，满池时较强的新线索可替换末位。重点标的、事件和主动研究直接进入 Codex 队列。</p>
         <p class="help">每日按北京时间归零。Codex 按启动的研究任务计数，单个任务可能请求模型多次。放弃指调用前终止，合并的线索单列。</p>
       </details>
       <section id="researchQuotas" aria-label="今日额度">
@@ -268,7 +280,8 @@ window.portfolioResearch=(()=>{
   const state=$('#researchState'),error=$('#researchError'),feedback=$('#researchFeedback'),scopeButton=$('#researchScope');
   const lookup=$('#researchLookup'),run=$('#researchRun'),symbol=$('#researchSymbol'),filter=$('#researchFilter'),kind=$('#researchKind');
   const fields={enabled:$('#researchEnabled'),limit:$('#researchLimit'),reserve:$('#researchReserve'),
-    focusLimit:$('#researchFocusLimit'),exploreLimit:$('#researchExploreLimit'),screen:$('#researchScreen'),screenLimit:$('#researchScreenLimit')};
+    focusLimit:$('#researchFocusLimit'),exploreLimit:$('#researchExploreLimit'),screen:$('#researchScreen'),screenLimit:$('#researchScreenLimit'),
+    codexConcurrency:$('#researchCodexConcurrency'),screenConcurrency:$('#researchScreenConcurrency')};
   const table=$('#researchTable'),body=table.querySelector('tbody'),article=$('#researchArticle');
   const statuses={queued:'待 Codex',running:'研究中',done:'已完成',failed:'失败',dropped:'已放弃',screening:'待初筛'};
   const stages=$('#researchQueue').querySelectorAll('button');
@@ -354,6 +367,8 @@ window.portfolioResearch=(()=>{
       '初筛'+(base.settings.screen?'已开启':'已关闭'),conflict?'请重载':edited()?'尚未保存':''].filter(Boolean).join(' · ');
     $('#researchPolicyHint').textContent=Number.isInteger(cap)&&cap>0?
       '重点与探索共用 '+cap+' 次普通额度，各自上限可设为 0 至 '+cap+' 次。保存后立即生效，今日已用次数保留。':'请先设置每日上限和紧急预留。';
+    $('#researchConcurrencyHint').textContent='紧急研究独立 1 路'+(fields.codexConcurrency.validity.valid?
+      ' · Codex 合计最多 '+(fields.codexConcurrency.valueAsNumber+1)+' 路':'');
     if(!data)return;
     const blocked=conflict||edited()?'请先在「调用设置」保存或重载设置。':!base.settings.enabled?'请在「调用设置」开启自动研究并保存后再发起任务。':
       data.stats.focusReason||(!data.stats.normalRemaining?'今日普通额度已用完。':'');
@@ -394,6 +409,12 @@ window.portfolioResearch=(()=>{
     if(cap>0&&excess&&(!invalid||invalid===excess)){
       notify('重点和探索上限各自须为 0 至 '+cap+' 的整数。',true);
       excess.focus();
+      return;
+    }
+    if(invalid===fields.codexConcurrency||invalid===fields.screenConcurrency){
+      const label=invalid===fields.codexConcurrency?'Codex 普通研究':'DeepSeek 初筛';
+      notify(label+'并发上限须为 1 至 '+invalid.max+' 的整数。',true);
+      invalid.focus();
       return;
     }
     if(invalid||settings.reserve>=settings.limit){
@@ -438,12 +459,12 @@ window.portfolioResearch=(()=>{
     const focus=!c.focusLimit?'上限为 0':s.focusReason||'当前可用 '+s.focusRemaining+' 次';
     const explore=!c.exploreLimit?'上限为 0':untilAfternoon?'余 '+a.remaining+' 次 · 13:00 开放':
       s.exploreReason||'当前可用 '+s.exploreRemaining+' 次';
-    const pace=s.screenPace;
-    const speed=pace?.busy?'筛选中':pace?.full?'等待 Codex':pace?.interval===90?'加速 · 90 秒':'常规 · 5 分钟';
+    const pace=s.screenPace,seconds=pace?.interval;
+    const speed=!seconds?'':pace.inFlight?'筛选中':'间隔 '+(seconds%60?seconds+' 秒':seconds/60+' 分钟');
     const screen=!c.screen?'已关闭':!b.remaining?'今日初筛已用完':
       !c.enabled||s.exploreReason?'余 '+b.remaining+' 批 · 暂停初筛':
       !b.available?'余 '+b.remaining+' 批 · 13:00 开放':
-      s.screening&&pace?speed+' · 可用 '+b.available+' 批':'当前可用 '+b.available+' 批';
+      s.screening&&speed?speed+' · 可用 '+b.available+' 批':'当前可用 '+b.available+' 批';
     $('#researchQuotaGrid').replaceChildren(
       quota('紧急研究',s.urgentCalls,c.limit,'可用 '+s.remaining+' 次 · 含预留 '+reserve,!s.remaining,' 次'),
       quota('重点研究',s.focusCalls,c.focusLimit,focus,!!s.focusReason),
@@ -479,6 +500,17 @@ window.portfolioResearch=(()=>{
     pause.hidden=!pause.childElementCount;
     metricGrid($('#researchMetrics'),[['Codex 已调用',s.calls,c.limit],['已完成',s.success],['失败',s.failed],
       ['放弃',s.dropped],['合并',s.merged],['DeepSeek 筛选',s.screenCalls,c.screenLimit]]);
+    const pace=s.screenPace,dispatch=$('#researchDispatch');
+    dispatch.replaceChildren();
+    if(pace)dispatch.append(
+      el('span','普通研究 '+(s.running-(s.runningUrgent||0))+' / '+c.codexConcurrency),
+      el('span','紧急研究 '+(s.runningUrgent||0)+' / 1'),
+      el('span','初筛并发 '+(pace.inFlight||0)+' / '+c.screenConcurrency),
+      el('span','探索候选池 '+pace.pending+' / '+pace.capacity+(pace.full?' · 动态替换':'')),
+      el('span','今日淘汰 '+(s.poolReplaced||0)+' 条'));
+    if(s.estimatedSeconds>0)dispatch.append(el('span','单次研究预计 '+s.estimatedSeconds+' 秒'));
+    if(s.awaitingReopen>0)dispatch.append(el('span','待复市核验 '+s.awaitingReopen+' 份'));
+    dispatch.hidden=!dispatch.childElementCount;
     $('#researchBreakdown').replaceChildren(
       statsLine('Codex 调用','普通 '+s.normalCalls,'紧急 '+s.urgentCalls,'普通剩余 '+s.normalRemaining,'总剩余 '+s.remaining),
       statsLine('当前任务','紧急等待 '+(s.queuedUrgent||0),'紧急研究中 '+(s.runningUrgent||0),
@@ -487,7 +519,8 @@ window.portfolioResearch=(()=>{
       statsLine('DeepSeek 筛选','入选 '+s.screenSelected,'未入选 '+s.screenRejected,'筛选失败 '+s.screenFailed),
       statsLine('放弃原因',...(s.dropReasons.length?s.dropReasons.map(r=>r.reason+' '+r.count):['暂无放弃记录'])),
       statsLine('研究结论','暂不跟进 '+s.skip,'继续关注 '+s.watch,'需要复核 '+s.review));
-    $('#researchCounts summary').textContent='查看调用明细与放弃原因 · 其中过期 '+s.expired+' 条';
+    $('#researchCounts summary').textContent='查看调用明细与放弃原因 · 其中过期 '+s.expired+' 条'+
+      (s.tooLate?' · 时间不足未启动 '+s.tooLate+' 条':'');
   }
   function cell(text,sub=''){
     const td=el('td','');
@@ -576,7 +609,13 @@ window.portfolioResearch=(()=>{
       }
       if(detail.paperPending||detail.decisions?.length){
         lines.push(el('h4','Codex 自动模拟'));
-        if(detail.paperPending)lines.push(el('small','正在核对模拟决策，结果会自动更新。'));
+        if(detail.paperPending){
+          const resume=detail.resumeAt;
+          const status=!resume?'正在核对模拟决策，结果会自动更新。':detail.now<resume?
+            '待复市核验 · 北京时间 '+stamp(resume).slice(11,16)+' 复市后，将用最新行情核验模拟决策。':
+            '复市核验中 · 正在核对最新行情和模拟决策，结果会自动更新。';
+          lines.push(el('small',status));
+        }
         if(detail.decisions?.length)lines.push(...detail.decisions.map(row=>paper.decisionRow(row,true)));
       }
       if(report.sources?.length){

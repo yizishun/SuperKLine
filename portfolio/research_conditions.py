@@ -52,24 +52,84 @@ def _valid(market, code, quote, since, ts):
             and scan_store.valid_time(market, quote["stamp"], ts))
 
 
+def check_retry_quote(lead, ts):
+    """Defer a catch-up until the market provides a current, in-session quote."""
+    market, code = lead["market"], lead["symbol"]
+    quote = scan_feeds.quotes(market, [code]).get(code)
+    if not _valid(market, code, quote, 0, max(ts, int(time.time()))):
+        raise OSError("补查需要本交易时段的有效报价")
+
+
+def research_quote(lead, ts, clock):
+    """Only research may use the verified morning close. Never pass this to the matcher."""
+    market, code = lead["market"], lead["symbol"]
+    close, resume = scan_store.lunch_window(market, ts)
+    since = lead.get("quoteAt", lead["stamp"])
+    if close <= ts < resume:
+        if market == "CN":
+            from paper_market import fetch_morning_close
+            bar = fetch_morning_close(code)
+            if (bar and bar.get("symbol") == code and bar.get("stamp") == close
+                    and type(bar.get("price")) is int and bar["price"] > 0 and since <= close):
+                return dict(symbol=code, stamp=close, price=bar["price"]/1000)
+        else:
+            # No mainland minute feed for HK. Only accept a snapshot actually
+            # timestamped at the break, never a restamped indicative price.
+            q = scan_feeds.quotes(market, [code]).get(code)
+            if (q and q["symbol"] == code and since <= q["stamp"] == close
+                    and math.isfinite(q["price"]) and q["price"] > 0):
+                return q
+        raise OSError("等待复市行情核验")
+    if not scan_store.window(market, ts)[0]:
+        return None
+    q = scan_feeds.quotes(market, [code]).get(code)
+    ended = clock()
+    if _valid(market, code, q, since, ended):
+        # Only the outbox supplies this in-memory receipt on a private lead copy.
+        # The later execution book must be at least as recent as the trigger.
+        if "_resumeCheck" in lead:
+            lead["_resumeCheck"]["stamp"] = q["stamp"]
+        return q
+    if close and (ts < close <= ended or since <= close and ts >= resume):
+        # A lunch quote can still be cached in the first seconds after reopen.
+        raise OSError("等待开盘后的新行情")
+    return None
+
+
+def matches_price(lead, price, ratio=None):
+    """Match one fresh price against the original thresholds, without I/O."""
+    if lead["kind"] == "market":
+        delta = round((price / lead["base"] - 1) * 100, 8)
+        return delta * lead["change"] > 0 and abs(delta) >= lead["threshold"]
+    if lead["kind"] == "position":
+        return any(positions.matches(c, price, lead["cost"], lead["high"], ratio)
+                   for c in lead["criteria"])
+    return any(_matches(c, price, lead["base"], ratio) for c in lead["criteria"])
+
+
+def price_trigger(lead, ts, clock):
+    q = research_quote(lead, ts, clock)
+    if not q:
+        return False
+    if matches_price(lead, q["price"]):
+        return True
+    if any(c["kind"] == "volume" for c in lead["criteria"]):
+        ratio = _volume(lead["symbol"], ts)
+        if ratio is None:
+            raise OSError("暂时无法核对成交量")
+        if "_resumeCheck" in lead:
+            lead["_resumeCheck"]["ratio"] = ratio
+        return matches_price(lead, q["price"], ratio)
+    return False
+
+
 def refresh(lead, ts):
     with store.transaction() as db:
         if not watch.allowed(db, lead, ts):
             return False
     if lead["trigger"] != "price":
         return True
-    code, market = lead["symbol"], lead["market"]
-    q = scan_feeds.quotes(market, [code]).get(code)
-    if not _valid(market, code, q, lead["stamp"], int(time.time())):
-        return False
-    # A day's total volume is cumulative, but the vendor can correct a misprint.
-    criteria = lead["criteria"]
-    if any(_matches(c, q["price"], lead["base"], None) for c in criteria):
-        return True
-    if any(c["kind"] == "volume" for c in criteria):
-        ratio = _volume(code, ts)
-        return any(_matches(c, q["price"], lead["base"], ratio) for c in criteria)
-    return False
+    return price_trigger(lead, ts, lambda: int(time.time()))
 
 
 def _scheduled(db, w, ts):
@@ -79,7 +139,7 @@ def _scheduled(db, w, ts):
             continue
         stamp = watch.deadline(market, w["updated"], c["value"], morning=True)
         close = watch.deadline(market, w["updated"], c["value"])
-        if w["since"] <= stamp <= ts < close and stamp > w["lastTrigger"]:
+        if w["since"] <= stamp <= ts < close:
             key = f"follow:{w['id']}:{w['version']}:{stamp}"
             if watch.queue(db, w, ts, "time", key, watch.label(c), stamp=stamp):
                 return True

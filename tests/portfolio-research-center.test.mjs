@@ -15,7 +15,8 @@ const page=read('research_center.html').replace('<!-- monitor -->',()=>read('mon
   .replace('<!-- message-center -->',()=>read('message_center.html'))
 const now=Date.UTC(2026,1,1,16,5)/1000
 const code='600000.XSHG'
-const settings={enabled:true,limit:30,reserve:6,focusLimit:24,exploreLimit:12,screen:true,screenLimit:20}
+const settings={enabled:true,limit:30,reserve:6,focusLimit:24,exploreLimit:12,screen:true,screenLimit:20,
+  codexConcurrency:3,screenConcurrency:2}
 const stats={calls:8,urgentCalls:1,normalCalls:7,remaining:22,normalRemaining:17,screening:159,queued:3,running:1,
   queuedUrgent:1,runningUrgent:0,pauses:[],
   focusCalls:3,focusRemaining:17,exploreRemaining:3,focusReason:'',exploreReason:'',
@@ -120,6 +121,58 @@ test('quota shows current usable allowance, subsequent release and independent s
   assert.match(find('#researchQuotaStatus').textContent,/已入选的任务仍可/)
   assert.match(find('#researchCost').textContent,/重点研究额度已用完/)
   assert.equal(find('#researchRun').disabled,true)
+})
+
+test('ordinary Codex and screening limits are editable separately from the reserved emergency lane',async t=>{
+  const {find,requests,change}=app(t)
+  find('#researchToggle').click()
+  requests[0].reply()
+  await setImmediate()
+  find('#researchSettingsLink').click()
+  requests[1].reply()
+  await setImmediate()
+  assert.equal(find('#researchCodexConcurrency').value,'3')
+  assert.equal(find('#researchScreenConcurrency').value,'2')
+  assert.match(find('#researchConcurrencyHint').textContent,/紧急研究独立 1 路.*合计最多 4 路/)
+  const save=find('#researchSave')
+  for(const [key,max] of [['Codex',6],['Screen',2]]){
+    const selector='#research'+key+'Concurrency'
+    for(const value of [0,1.5,max+1,'']){
+      change(selector,value)
+      save.click()
+      assert.match(find('#researchNotice').textContent,new RegExp('并发上限须为 1 至 '+max))
+      assert.equal(requests.length,2)
+    }
+    change(selector,key==='Codex'?6:1)
+  }
+  assert.match(find('#researchConcurrencyHint').textContent,/合计最多 7 路/)
+  save.click()
+  const changed={...settings,codexConcurrency:6,screenConcurrency:1}
+  assert.deepEqual(requests[2].body,{op:'settings',revision:1,settings:changed})
+  requests[2].reply({revision:2,settings:changed})
+  await setImmediate()
+  assert.equal(save.disabled,true)
+  assert.equal(find('#researchPolicy').hidden,false)
+  assert.equal(find('#researchScreenConcurrency').value,'1')
+})
+
+test('live research capacity distinguishes urgent calls and keeps showing screening at a full pool',async t=>{
+  const {find,requests}=app(t)
+  find('#researchToggle').click()
+  const screenPace={interval:5,pending:20,capacity:20,full:true,inFlight:1,busy:true,waited:33}
+  const busy={...stats,screenPace,queued:24,running:3,runningUrgent:1,poolReplaced:5,
+    estimatedSeconds:123,tooLate:7,awaitingReopen:2}
+  requests[0].reply({stats:busy})
+  await setImmediate()
+  assert.match(find('#researchDispatch').textContent,/普通研究 2 \/ 3.*紧急研究 1 \/ 1.*初筛并发 1 \/ 2.*探索候选池 20 \/ 20.*动态替换.*今日淘汰 5 条/)
+  assert.match(find('#researchQuotaGrid').textContent,/筛选中/)
+  assert.match(find('#researchDispatch').textContent,/单次研究预计 123 秒.*待复市核验 2 份/)
+  assert.match(find('#researchCounts summary').textContent,/过期 3 条.*时间不足未启动 7 条/)
+  find('#researchRefresh').click()
+  requests[1].reply({stats:{...busy,screenPace:{...screenPace,inFlight:0,busy:false}}})
+  await setImmediate()
+  assert.match(find('#researchQuotaGrid').textContent,/间隔 5 秒/)
+  assert.doesNotMatch(find('#researchQuotaGrid').textContent,/等待 Codex/)
 })
 
 test('research and monitor keep separate drafts, API paths and revision checks on tab switches',async t=>{
@@ -1150,6 +1203,22 @@ test('immediate research describes paper consequences without starting research 
   assert.match(hint.textContent,/自动模拟已开启/)
   assert.ok(hint.classList.contains('warning'))
   assert.ok(requests.every(r=>!r.body&&r.path==='research'))
+})
+
+test('a lunch report waits for the afternoon quote and indicates when revalidation starts',async t=>{
+  const {w,find,requests,tick}=app(t)
+  const resumeAt=Date.UTC(2026,1,2,5)/1000
+  const pending={...detail,paperPending:true,resumeAt,decisions:[]}
+  w.portfolioResearch.open('',done.id)
+  requests[0].reply({...pending,now:resumeAt-300})
+  await setImmediate()
+  const article=find('#researchArticle')
+  assert.match(article.textContent,/待复市核验.*北京时间 13:00/)
+  tick(5000)
+  requests[1].reply({...pending,now:resumeAt})
+  await setImmediate()
+  assert.match(article.textContent,/复市核验中/)
+  assert.doesNotMatch(article.textContent,/待复市核验/)
 })
 
 test('a completed report keeps polling only until the journal is ready and stays readable when the ledger is unavailable',async t=>{

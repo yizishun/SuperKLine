@@ -71,6 +71,11 @@ def market_scope():
         return {m: progress(db, m).get("resumed", 0) for m in ZONES if flags[m]}
 
 
+def price_enabled(db, market, detected):
+    """A price-only restart must not revive a pending signal or reset news tracking."""
+    return config(db)[1]["enabled"] and detected >= progress(db, market).get("priceResumed", 0)
+
+
 class Conflict(Exception):
     pass
 
@@ -109,6 +114,8 @@ def update(body, now):
             # so editing a rule never replays the same quote as a new crossing.
             for market in ZONES:
                 p = progress(db, market)
+                if s["enabled"] and not old["enabled"]:
+                    p["priceResumed"] = now
                 if old["markets"][market] != s["markets"][market]:
                     p["focusWarning"] = ""
                     if s["markets"][market]:
@@ -134,6 +141,42 @@ def save(db, market, state, symbols=None):
 
 def day(market, now):
     return datetime.fromtimestamp(now, ZONES[market]).date().isoformat()
+
+
+def lunch_window(market, ts):
+    """The exchange-local day's regular break, even outside market hours."""
+    sessions = HOURS.get(market, ())
+    if len(sessions) != 2:
+        return 0, 0
+    # The exchange calendar imports ZONES from this module.
+    import research_calendar as calendar
+
+    local = datetime.fromtimestamp(ts, ZONES[market])
+    _, _, closed = calendar.window(market, local.date(), "noon", calendar.RANGES[market]["noon"][0])
+    if closed:  # Includes holidays, half days and unknown years.
+        return 0, 0
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    close = int((midnight + timedelta(minutes=sessions[0][1])).timestamp())
+    resume = int((midnight + timedelta(minutes=sessions[1][0])).timestamp())
+    return close, resume
+
+
+def day_close(market, ts):
+    """Actual end of the exchange day, accounting for scheduled half days."""
+    import research_calendar as calendar
+
+    day = datetime.fromtimestamp(ts, ZONES[market]).date()
+    end, _, closed = calendar.window(market, day, "post", calendar.RANGES[market]["post"][0])
+    return 0 if closed else end
+
+
+def market_expiry(market, stamp, ttl=TTL):
+    """Pause the quote clock only for the remaining part of today's lunch."""
+    expires = stamp + ttl
+    close, resume = lunch_window(market, stamp)
+    if close and ttl > 0 and stamp < resume and expires > close:
+        expires += resume - max(stamp, close)
+    return expires
 
 
 def window(market, now):
@@ -196,7 +239,7 @@ def _crossings(q, prior, session, focus, settings, market):
 def _candidate(q, market, focus, settings, hit, now):
     rule, base, change = hit
     return dict(market=market, symbol=q["symbol"], name=q["name"], rule=rule, stamp=q["stamp"],
-                detected=now, expires=q["stamp"] + TTL, price=q["price"], base=base, change=change,
+                detected=now, expires=market_expiry(market, q["stamp"]), price=q["price"], base=base, change=change,
                 source=q["source"], priority=focus, threshold=settings[rule])
 
 
@@ -243,7 +286,7 @@ def run_test(now):
         q = dict(symbol="DEMO", name="模拟标的", price=106, previous=100, stamp=due, source="本机模拟")
         hits, _, _ = _crossings(q, None, due, False, DEFAULTS, "CN")
         test = _candidate(q, "CN", False, DEFAULTS, hits[0], now)
-        db.execute("UPDATE config SET test_due=0,test=?", (json.dumps(dict(test, id=0, missed=now >= due + TTL)),))
+        db.execute("UPDATE config SET test_due=0,test=?", (json.dumps(dict(test, id=0, missed=now >= test["expires"])),))
 
 
 def candidates(db, now, *, market=None, symbol=None, active_only=False, limit=200):

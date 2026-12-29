@@ -7,6 +7,7 @@ import json
 import sqlite3
 import time
 
+import research_appointments as appointments
 import research_calendar as calendar
 import research_codex as codex
 from research_leads import NEWS_TTL
@@ -390,27 +391,31 @@ def prepare(db, task, ts):
                                immediate=s["immediate"] and not child)
     current = db.execute("""SELECT id,version FROM watches WHERE symbol=?
                           AND status IN ('active','paused','candidate')""", (code,)).fetchone()
-    return Guard(state["revision"], store.config(db)["revision"], code, scope,
+    return Guard(state["revision"], store.config(db)["policyRevision"], code, scope,
                  tuple(current) if current else None)
 
 
 def queue(db, w, ts, trigger, key, title, *, stamp=None, **facts):
     """Book one follow-up through the normal Codex queue, never through the emergency reserve."""
     s = config(db)["settings"]
-    if w["lastTrigger"] and ts-w["lastTrigger"] < s["cooldown"]*60:
-        return 0
     if db.execute("SELECT 1 FROM jobs WHERE symbol=? AND status='running'", (w["symbol"],)).fetchone():
         return 0
     expiry = min(w["until"], ts+1800)
     if trigger == "news":
         expiry = min(expiry, stamp+NEWS_TTL)
     elif trigger == "price":
-        expiry = min(expiry, stamp+scan_store.TTL)
+        expiry = min(w["until"], scan_store.market_expiry(w["market"], stamp))
     if expiry <= ts:
         return 0
     lead = dict(key=key, kind="watch", symbol=w["symbol"], name=w["name"], market=w["market"],
                 watch=w["id"], version=w["version"], trigger=trigger, stamp=stamp or ts,
                 detected=ts, expires=expiry, title=title, source="AI 观察", **facts)
+    if trigger == "time" and not appointments.prepare(db, w, lead, stamp, ts):
+        return 0
+    # The first queue entry consumed cooldown but never reached Codex.
+    if not lead.get("retryOf") and w["lastTrigger"] and ts-w["lastTrigger"] < s["cooldown"]*60:
+        return 0
+    title = lead["title"]
     identity = store.enqueue(db, lead, "P1", ts)
     if identity:
         db.execute("UPDATE watches SET lastTrigger=?,lastJob=?,message=? WHERE id=?",
@@ -521,7 +526,7 @@ def apply(db, task, source, report, ts, guard):
     state = config(db)
     code, limits = task["symbol"], task["watchLimits"]
     scope = scan_store.market_scope()
-    if (state["revision"] != guard.revision or store.config(db)["revision"] != guard.parent_revision
+    if (state["revision"] != guard.revision or store.config(db)["policyRevision"] != guard.parent_revision
             or scope.get(task["market"]) != guard.scope.get(task["market"])):
         _log(db, code, "ignored", ts, "研究期间设置已变化，未改动观察名单", source)
         return
@@ -560,7 +565,7 @@ def allowed(db, lead, ts):
     article = lead["trigger"] == "news"
     if lead["trigger"] == "price":
         with scan_store.transaction() as conn:
-            if not scan_store.config(conn)[1]["enabled"]:
+            if not scan_store.price_enabled(conn, lead["market"], lead["detected"]):
                 return False
     return any(w["id"] == lead["watch"] and w["version"] == lead["version"]
                and w["symbol"] == lead["symbol"] and w["since"] <= lead["stamp"]

@@ -354,37 +354,38 @@ class ResearchWorker(unittest.TestCase):
         return [self.queue(lead(str(i), f"60{i:04d}.XSHG", change=6+i/10, focus=False, when=self.ts), "P2")
                 for i in range(start, start+count)]
 
-    def test_accelerates_on_arrivals_reserves_old_slots_and_bounds_downstream_work(self):
+    def test_accelerates_on_arrivals_reserves_old_slots_and_feeds_pool(self):
         self.configure(limit=100, reserve=5, exploreLimit=90, screenLimit=100)
         self.add_bulk(0, 1)
         worker.screen()
-        self.ts += 30
+        self.ts += 2
         self.add_bulk(1, 5)
-        self.ts += 59
+        self.ts += 2
         self.add_bulk(6, 20)
         worker.screen()
         self.screen.assert_called_once()
-        self.assertEqual(self.stats()["screenPace"]["interval"], 90)
+        self.assertEqual(self.stats()["screenPace"]["interval"], 5)
         self.ts += 1
         worker.screen()
         self.assertEqual(self.screen.call_count, 2)
         picked = [int(x["key"]) for x in self.screen.call_args.args[0]]
         self.assertEqual(picked, list(range(25,17,-1)) + [1,2,3,4])
-        self.assertEqual(self.screen.call_args.kwargs["limit"], 1)
-        self.assertTrue(self.stats()["screenPace"]["full"])
-        self.ts += 90
+        self.assertEqual(self.screen.call_args.kwargs["limit"], 2)
+        self.assertFalse(self.stats()["screenPace"]["full"])
+        self.assertEqual(self.stats()["screenPace"]["pending"], 3)
+        self.ts += 9
         worker.screen()
         self.assertEqual(self.screen.call_count, 2)
-        self.assertTrue(self.dispatch())
+        self.ts += 1
         worker.screen()
         self.assertEqual(self.screen.call_count, 3)
         self.assertEqual(self.stats()["screening"], 1)
         self.assertEqual(self.stats()["screenPace"]["interval"], 300)
         self.assertTrue(self.dispatch())
-        self.ts += 299
+        self.ts += 44
         worker.screen()
         self.assertEqual(self.screen.call_count, 3)
-        self.ts += 1
+        self.ts += 5
         worker.screen()
         self.assertEqual(self.stats()["screening"], 0)
 
@@ -398,7 +399,7 @@ class ResearchWorker(unittest.TestCase):
         self.assertIn("1", [row["key"] for row in self.screen.call_args.args[0]])
         self.assertTrue(self.dispatch())
         self.assertTrue(self.dispatch())
-        self.ts += 90
+        self.ts += 50
         worker.screen()
         self.screen.assert_called_once()
         with store.transaction(True) as db:
@@ -419,7 +420,7 @@ class ResearchWorker(unittest.TestCase):
         self.assertEqual(self.screen.call_count, 3)
 
     def test_double_reservation_and_running_batch_cannot_consume_another_call(self):
-        self.configure(limit=100, reserve=5, screenLimit=100)
+        self.configure(limit=100, reserve=5, screenLimit=100, screenConcurrency=1)
         self.add_bulk(1, 30)
         def slow(batch, *, limit, before_call, now):
             self.assertTrue(before_call())
@@ -431,6 +432,147 @@ class ResearchWorker(unittest.TestCase):
         worker.screen()
         self.screen.assert_called_once()
         self.assertEqual(self.stats()["screening"], 18)
+
+    def test_two_independent_screen_batches_can_finish_out_of_order(self):
+        self.configure(limit=100, reserve=5, exploreLimit=80, screenLimit=100)
+        self.add_bulk(1, 40)
+        batches = []
+        def overlapping(batch, **kwargs):
+            result = self.choose(batch, **kwargs)
+            batches.append({x["key"] for x in batch})
+            self.assertEqual(self.stats()["screenPace"]["inFlight"], len(batches))
+            self.ts += 10
+            worker.screen()
+            return result
+        self.screen.side_effect = overlapping
+        worker.screen()
+        self.assertEqual(len(batches), 2)
+        self.assertEqual(len(batches[0] | batches[1]), 24)
+        stats = self.stats()
+        self.assertEqual((stats["screenSelected"], stats["screening"], stats["screenPace"]["inFlight"]), (4,16,0))
+
+    def test_last_paid_screen_batch_is_not_dropped_by_second_worker(self):
+        self.configure(limit=100, reserve=5, exploreLimit=80, screenLimit=1)
+        self.add_bulk(1, 40)
+        def last_batch(batch, **kwargs):
+            result = self.choose(batch, **kwargs)
+            self.ts += 8
+            worker.screen()
+            return result
+        self.screen.side_effect = last_batch
+        worker.screen()
+        stats = self.stats()
+        self.assertEqual((stats["screenCalls"],stats["screenSelected"],stats["screenRejected"]), (1,2,10))
+        self.assertIn(dict(reason=store.SCREEN_LIMIT,count=28), stats["dropReasons"])
+        self.assertEqual(stats["queued"],2)
+
+    def test_full_pool_replaces_weaker_member_without_evicting_focus_or_running_jobs(self):
+        self.configure(limit=100, reserve=5, exploreLimit=80, screenLimit=100)
+        ids = self.add_bulk(1, 21)
+        manual = self.run_manual(US)
+        with store.transaction(True) as db:
+            db.execute("UPDATE jobs SET status='queued' WHERE priority='P2'")
+            db.execute("UPDATE jobs SET status='running' WHERE id=?", (ids[0],))
+        self.assertTrue(self.stats()["screenPace"]["full"])
+        stronger = self.queue(lead("better", HK, focus=False, change=10), "P2")
+        worker.screen()
+        self.assertEqual(self.job(stronger)["status"], "queued")
+        self.assertEqual(self.job(ids[0])["status"], "running")
+        self.assertEqual(self.job(ids[1])["message"], store.REPLACED)
+        self.assertEqual(self.job(manual)["status"], "queued")
+        self.assertEqual(self.stats()["poolReplaced"], 1)
+        self.assertEqual(self.stats()["screenPace"]["pending"], 20)
+
+    def test_concurrency_validation_policy_guard_and_legacy_form(self):
+        self.configure()
+        for key, limit in (("screenConcurrency", 2), ("codexConcurrency", 6)):
+            for bad in (0, limit+1, False, 1.2, "1"):
+                with self.assertRaises(ValueError):
+                    self.configure(**{key:bad})
+        before = store.snapshot(self.ts)
+        self.configure(**before["settings"])  # Filling in legacy caps preserves effective policy.
+        self.configure(screenConcurrency=1, codexConcurrency=6)
+        with store.transaction() as db:
+            self.assertEqual(store.config(db)["policyRevision"], before["revision"])
+        self.configure(limit=40)
+        with store.transaction() as db:
+            self.assertNotEqual(store.config(db)["policyRevision"], before["revision"])
+
+    def test_multiple_studies_can_overlap_but_a_lower_cap_waits_for_completion(self):
+        self.configure()
+        for n in range(4):
+            self.run_manual(f"60000{n}.XSHG")
+        ready = threading.Barrier(4)
+        release = threading.Event()
+        def study(task, *, on_started, stop):
+            on_started()
+            ready.wait(5)
+            release.wait(5)
+            return REPORT.copy()
+        self.codex.side_effect = study
+        with ThreadPoolExecutor(max_workers=3) as workers:
+            jobs = [workers.submit(worker.dispatch, self.stop, "normal") for _ in range(3)]
+            try:
+                ready.wait(5)
+                self.assertEqual(self.stats()["running"], 3)
+                self.assertFalse(worker.dispatch(self.stop, "normal"))
+                self.configure(codexConcurrency=1)
+                self.assertFalse(worker.dispatch(self.stop, "normal"))
+                self.assertEqual(self.stats()["queued"], 1)
+            finally:
+                release.set()
+            self.assertTrue(all(job.result(5) for job in jobs))
+        self.assertEqual(self.stats()["success"], 3)
+        self.codex.side_effect = self.report
+        self.assertTrue(worker.dispatch(self.stop, "normal"))
+
+    def test_unstarted_slots_protect_subquotas_and_release_on_failed_launch(self):
+        self.configure(limit=8, reserve=2, focusLimit=1, exploreLimit=2)
+        self.run_manual(CN)
+        self.run_manual(HK)
+        self.add_bulk(1, 2)
+        with store.transaction(True) as db:
+            db.execute("UPDATE jobs SET status='queued' WHERE priority='P2'")
+            db.execute("UPDATE jobs SET status='running' WHERE symbol IN (?,?)", (CN, "600001.XSHG"))
+            self.assertEqual(store.budget(db, store.config(db)["settings"], self.ts)["calls"], 0)
+            self.assertIsNone(worker._next(db, self.ts, "normal"))
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs WHERE status='queued'").fetchone()[0], 2)
+            db.execute("UPDATE jobs SET status='failed' WHERE status='running'")
+            self.assertEqual(worker._next(db, self.ts, "normal")["symbol"], HK)
+
+    def test_borrowing_and_portfolio_overlap(self):
+        self.configure()
+        focus = self.run_manual(CN)
+        self.run_manual(HK)
+        self.queue(lead("bulk",US,focus=False), "P2")
+        worker.screen()
+        with store.transaction(True) as db:
+            self.assertEqual(worker._next(db, self.ts, "normal")["id"],focus)
+            db.execute("UPDATE jobs SET status='running' WHERE id=?", (focus,))
+            self.assertEqual(worker._next(db, self.ts, "normal")["symbol"],US)
+            db.execute("UPDATE jobs SET status='running' WHERE symbol=?", (US,))
+            self.assertEqual(worker._next(db, self.ts, "normal")["symbol"],HK)
+            db.execute("UPDATE jobs SET symbol='',kind='portfolio' WHERE id=?", (focus,))
+            db.execute("UPDATE evidence SET data=? WHERE job=?",
+                       (json.dumps({"targets":[["example",HK,1]]}),focus))
+            self.assertIsNone(worker._next(db,self.ts,"normal"))
+            db.execute("UPDATE jobs SET status='done' WHERE symbol=?", (US,))
+            db.execute("UPDATE jobs SET status='queued' WHERE id=?", (focus,))
+            db.execute("UPDATE jobs SET status='running' WHERE symbol=?", (HK,))
+            self.assertIsNone(worker._next(db,self.ts,"normal"))
+
+    def test_pending_simulated_plan_occupies_only_its_symbol_until_ledger_commit(self):
+        self.configure()
+        first = self.run_manual(CN)
+        self.assertTrue(self.dispatch())
+        follow = self.run_manual(CN)
+        other = self.run_manual(HK)
+        with store.transaction(True) as db:
+            db.execute("INSERT INTO paper_queue VALUES(?,?)",
+                       (first, json.dumps({"decisions":[{"symbol":CN}]})))
+            self.assertEqual(worker._next(db,self.ts,"normal")["id"], other)
+            db.execute("DELETE FROM paper_queue WHERE job=?", (first,))
+            self.assertEqual(worker._next(db,self.ts,"normal")["id"], follow)
 
     def test_screening_batch_size_timing_quota_and_beijing_midnight(self):
         self.configure(limit=4,reserve=1,screenLimit=1)
@@ -478,13 +620,15 @@ class ResearchWorker(unittest.TestCase):
         with store.transaction(True) as db:
             db.execute("UPDATE control SET settings=?", (json.dumps(old),))
         data = store.snapshot(self.ts)
-        self.assertEqual(data["settings"], dict(old, focusLimit=44, exploreLimit=22))
+        self.assertEqual(data["settings"], dict(old, focusLimit=44, exploreLimit=22,
+                                                codexConcurrency=3, screenConcurrency=2))
         self.assertEqual(data["stats"]["exploreRemaining"], 12)
-        self.configure(exploreLimit=31, focusLimit=14)
+        self.configure(exploreLimit=31, focusLimit=14, codexConcurrency=4, screenConcurrency=1)
         with store.transaction(True) as db:
             store.change(db, dict(op="settings", revision=1, settings=dict(old, screenLimit=16)), self.ts)
         self.assertEqual(store.snapshot(self.ts)["settings"],
-                         dict(old, screenLimit=16, focusLimit=14, exploreLimit=31))
+                         dict(old, screenLimit=16, focusLimit=14, exploreLimit=31,
+                              codexConcurrency=4, screenConcurrency=1))
         for key in ("focusLimit", "exploreLimit"):
             for value in (-1, 45, False, 1.2, "1"):
                 with self.assertRaises(ValueError):
@@ -661,6 +805,120 @@ class ResearchWorker(unittest.TestCase):
         self.assertNotIn("private-", self.job(two)["message"])
         self.assertEqual(self.codex.call_count, 2)
 
+    def test_estimate_excludes_failures_market_reports_and_old_or_invalid_durations(self):
+        self.configure()
+        self.assertEqual(self.stats()["estimatedSeconds"], 120)
+        with store.transaction(True) as db:
+            def sample(seconds, code=CN, age=1, status="done"):
+                end = self.ts - age
+                db.execute("INSERT INTO jobs(status,symbol,started,finished) VALUES(?,?,?,?)",
+                           (status,code,end-seconds,end))
+            for seconds in (30,70,86,90,240):
+                sample(seconds)
+            sample(160, status="failed")
+            sample(171, code="")
+            sample(205, age=15*86400)
+            sample(241)
+            self.assertEqual(store.estimated_seconds(db,self.ts), 86)
+            for _ in range(30):
+                sample(30)
+            self.assertEqual(store.estimated_seconds(db,self.ts), 60)
+
+    def test_insufficient_time_drops_only_unclaimed_market_jobs_without_charge(self):
+        self.configure()
+        deadline = self.ts + 120 + store.TIME_BUFFER
+        late = self.queue(lead("a", expires=deadline))
+        screen = self.queue(lead("b",HK,focus=False,expires=deadline),"P2")
+        worker.screen()
+        self.assertFalse(self.dispatch(16))
+        self.assertEqual([self.job(i)["message"] for i in (late,screen)], [store.TOO_LATE]*2)
+        self.screen.assert_not_called()
+        self.codex.assert_not_called()
+        stats = self.stats()
+        self.assertEqual((stats["tooLate"], stats["expired"], stats["calls"], stats["screenCalls"]), (2,0,0,0))
+        self.queue(lead("risk", change=-7, expires=deadline), "P0")
+        self.queue(lead("article", HK, kind="news", expires=deadline))
+        self.run_manual(US)
+        for _ in range(3):
+            self.assertTrue(self.dispatch(16))
+        self.assertEqual(self.codex.call_count, 3)
+
+    def test_time_spent_gathering_screen_context_can_cancel_before_billing(self):
+        self.configure()
+        pending = self.queue(lead("p", focus=False, expires=self.ts+132), "P2")
+        def slow_batch(batch, *, limit, before_call, now):
+            self.ts += 3
+            self.assertFalse(before_call())
+            raise RuntimeError("cancelled before sending")
+        self.screen.side_effect = slow_batch
+        worker.screen()
+        self.assertEqual(self.job(pending)["message"],store.TOO_LATE)
+        self.assertEqual(self.stats()["screenCalls"],0)
+
+    def test_near_deadline_exploration_takes_precedence_over_score_while_still_viable(self):
+        self.configure()
+        fast = self.queue(lead("strong", change=10,focus=False),"P2")
+        soon = self.queue(lead("soon", HK,change=5,focus=False,expires=self.ts+202),"P2")
+        with patch.object(store, "SCREEN_QUEUE", 1):
+            worker.screen()
+        self.assertEqual(self.job(fast)["message"], store.REPLACED)
+        other = self.queue(lead("another", US, change=10, focus=False),"P2")
+        with store.transaction(True) as db:
+            db.execute("UPDATE jobs SET status='queued' WHERE id=?", (other,))
+        self.assertTrue(self.dispatch())
+        self.assertEqual(self.job(soon)["status"],"done")
+        self.assertEqual(self.job(other)["status"],"queued")
+
+    def test_close_blocks_new_ordinary_study_but_lunch_does_not(self):
+        self.configure()
+        self.ts = NOW + 89*60
+        morning = self.queue(lead("morning",when=self.ts,expires=scan_store.market_expiry("CN",self.ts)))
+        self.assertTrue(self.dispatch(16))
+        self.assertEqual(self.job(morning)["status"],"done")
+        self.ts = NOW + 299*60
+        closing = self.queue(lead("closing",when=self.ts))
+        self.assertFalse(self.dispatch(16))
+        self.assertEqual(self.job(closing)["message"],store.TOO_LATE)
+        self.codex.assert_called_once()
+
+    def test_lunch_outage_does_not_use_a_stale_quote_or_repeat_a_paid_call(self):
+        self.configure()
+        self.set_markets("CN")
+        self.refresh.side_effect = self.review
+        self.ts = NOW + 88*60
+        job = self.queue(lead("at_break", when=self.ts, expires=scan_store.market_expiry("CN", self.ts)))
+        self.ts = NOW + 91*60
+        with patch("paper_market.fetch_morning_close", return_value=None) as bars:
+            self.assertFalse(self.dispatch())
+            self.assertFalse(self.dispatch(60))
+            bars.assert_called_once()
+        self.assertEqual(self.job(job)["status"],"queued")
+        self.assertIn("待复市",self.job(job)["message"])
+        self.ts = NOW + 180*60
+        self.quotes.return_value = {CN:dict(symbol=CN,stamp=NOW+90*60,price=106)}
+        self.assertFalse(self.dispatch())
+        self.codex.assert_not_called()
+        self.quotes.return_value = {CN:dict(symbol=CN,stamp=self.ts+10,price=106)}
+        self.assertTrue(self.dispatch(10))
+        self.assertEqual(self.job(job)["status"],"done")
+        self.codex.assert_called_once()
+
+    def test_lunch_quote_that_arrives_after_reopen_must_not_override_new_live_price(self):
+        self.configure()
+        self.set_markets("CN")
+        self.refresh.side_effect = self.review
+        self.ts = NOW + 88*60
+        job = self.queue(lead("crossing",when=self.ts,expires=scan_store.market_expiry("CN",self.ts)))
+        self.ts = NOW + 179*60
+        def slow_quote(code):
+            self.ts = NOW + 180*60 + 1
+            self.quotes.return_value = {CN:dict(symbol=code,stamp=self.ts,price=101)}
+            return dict(symbol=code,stamp=NOW+90*60,price=106000)
+        with patch("paper_market.fetch_morning_close", side_effect=slow_quote):
+            self.dispatch()
+        self.assertEqual(self.job(job)["status"], "dropped")
+        self.codex.assert_not_called()
+
     def test_expired_before_during_preflight_and_after_launch(self):
         self.configure()
         expired = self.queue(lead("a", expires=self.ts))
@@ -670,7 +928,9 @@ class ResearchWorker(unittest.TestCase):
             self.ts += 5
             return True
         self.refresh.side_effect = pause
-        self.queue(lead("b", expires=self.ts+18))
+        # Urgent checks bypass the duration estimate but still have to be
+        # valid at the end of preflight.
+        self.queue(lead("b", expires=self.ts+18), "P0")
         self.dispatch(16)
         self.codex.assert_not_called()
         self.assertEqual(self.stats()["expired"], 2)
@@ -772,7 +1032,7 @@ class ResearchWorker(unittest.TestCase):
         self.codex.assert_not_called()
 
     def test_urgent_runs_alongside_ordinary_with_one_worker_per_lane(self):
-        self.configure()
+        self.configure(codexConcurrency=1)
         normal = self.run_manual(CN)
         started, release = threading.Event(), threading.Event()
         def study(task, *, on_started, stop):

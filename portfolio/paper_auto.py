@@ -23,6 +23,7 @@ import research_store as research
 import scan_store
 
 _MAX_DELAY = 120
+_RECHECK = 6
 _COOLDOWN = 1800
 
 
@@ -53,9 +54,10 @@ def annotate(data, identity):
     data["decisions" if identity else "paperActive"] = [] if identity else False
     if identity:
         with research.transaction() as db:
-            data["paperPending"] = bool(
-                db.execute("SELECT 1 FROM paper_queue WHERE job=?", (identity,)).fetchone()
-            )
+            row = db.execute("SELECT json_extract(payload,'$.resumeAt') FROM paper_queue WHERE job=?",
+                             (identity,)).fetchone()
+            data["paperPending"] = bool(row)
+            data["resumeAt"] = (row[0] or 0) if row else 0
     if store.path().is_file():
         with store.transaction(data.get("now", int(time.time()))) as db:
             if identity:
@@ -215,25 +217,43 @@ def stage(db, identity, guard, report, stopped):
     )
 
 
+def pending_symbols(db, ts):
+    """A finished report may still be updating the plan in the serial ledger worker."""
+    pending = db.execute("""SELECT q.payload FROM paper_queue q JOIN jobs j ON j.id=q.job
+                            WHERE coalesce(json_extract(q.payload,'$.resumeAt'),j.finished)
+                            BETWEEN ? AND ?""", (ts - _MAX_DELAY, ts))
+    return {item["symbol"] for row in pending for item in json.loads(row[0])["decisions"]}
+
+
 def _blocked(db, job, guard, ts):
     if job["market"] != "CN" or job["status"] != "done" or not 0 < job["started"] <= job["finished"] <= ts:
         return "没有可核验的已完成沪深研究任务"
     if guard["stopped"] or job["message"]:
         return "原研究已失效，仅保留研究记录"
     state = research.config(db)
-    if not state["settings"]["enabled"] or state["revision"] != guard["research"]:
+    if not state["settings"]["enabled"] or state["policyRevision"] != guard["research"]:
         return "研究设置已经变化"
     if scan_store.market_scope().get("CN") != guard["resumed"]:
         return "A 股研究已暂停或重新开启"
     try:
-        day = market.session(ts)["day"]
+        session = market.session(ts)
     except ValueError:
         return "无法核对委托交易日，不补单"
+    due = job["finished"]
+    if guard.get("resumeAt"):
+        lunch, due = scan_store.lunch_window("CN", job["finished"])
+        if due != guard["resumeAt"] or not (lunch <= job["finished"] < due <= ts and session["live"]):
+            return "无法核对午后复核时段，不补单"
+        with scan_store.transaction() as quotes:
+            if not scan_store.price_enabled(quotes, "CN", job["created"]):
+                return "行情盯盘已关闭或重新开启，不补单"
+    # Exclude only the wait after the report, never the actual research time.
+    delay = ts - due
     if (
-        ts - job["finished"] > _MAX_DELAY
-        or ts - job["started"] > 360
+        delay > _MAX_DELAY
+        or job["finished"] - job["started"] + delay > 360
         or ts >= job["expires"]
-        or guard["day"] != day
+        or guard["day"] != session["day"]
     ):
         return "研究已超时或跨委托交易日，不补单"
     report = json.loads(job["report"])
@@ -284,8 +304,8 @@ def _place(db, job, guard, proposal, book, ts, limit):
         if records.buy_count(db, account, day) >= policy["dailyBuys"]:
             raise ValueError("委托日自动买入笔数已达上限")
         if db.execute(
-            """SELECT 1 FROM decisions WHERE order_id IS NOT NULL AND action='buy'
-                        AND account=? AND symbol=? AND stamp>?""",
+            """SELECT 1 FROM decisions d JOIN orders o ON o.id=d.order_id
+                        WHERE d.action='buy' AND d.account=? AND d.symbol=? AND o.created>?""",
             (account, code, ts - _COOLDOWN),
         ).fetchone():
             raise ValueError("同一标的自动买入间隔不足 30 分钟")
@@ -399,27 +419,73 @@ def _record(db, job, guard, proposal, book, ts, blocked):
             plans.save(db,plan,job["id"],ts,"持仓复核",started=job["started"])
 
 
+def _resumed_trigger(db, active, book, resume, ts):
+    """Return None for lagging data, False for a current book that invalidates the signal."""
+    from research_conditions import matches_price
+
+    if not market.valid(book, ts) or book["stamp"] < resume:
+        return None
+    if book["stamp"] < max(item["_resumeCheck"]["stamp"] for item in active):
+        return None
+    # The matcher may have seen a newer book while the outbox was fetching its own.
+    mark = db.execute("SELECT price,stamp FROM marks WHERE symbol=?", (book["symbol"],)).fetchone()
+    if mark and (mark["stamp"] > book["stamp"]
+                 or (mark["stamp"] == book["stamp"] and mark["price"] != book["last"])):
+        return None
+    return any(matches_price(item, book["last"] / 1000, item["_resumeCheck"].get("ratio"))
+               for item in active)
+
+
 def drain(now=time.time):
     """Retry persisted work after restart. Never reinterpret earlier free-text reports."""
+    ts = int(now())
     with research.transaction() as db:
         job = db.execute(
             """SELECT j.*,q.payload FROM paper_queue q JOIN jobs j ON j.id=q.job
-                          ORDER BY q.job LIMIT 1"""
+               WHERE coalesce(json_extract(q.payload,'$.retryAt'),
+                              json_extract(q.payload,'$.resumeAt'),0)<=?
+               ORDER BY q.job LIMIT 1""", (ts,)
         ).fetchone()
         if not job:
             return False
         guard = json.loads(job["payload"])
-        blocked = _blocked(db, job, guard, int(now()))
+        blocked = _blocked(db, job, guard, ts)
+        resume = guard.get("resumeAt")
+        if resume and not blocked:
+            keys = set(guard.get("signalKeys", []))
+            items = [dict(e, _resumeCheck={}) for e in research.evidence(db, job["id"]) if e["key"] in keys]
     # Do not hold either file open for writes while waiting for external quotes.
+    retry = ""
+    if resume and not blocked:
+        import research_worker
+
+        try:
+            active = research_worker._active(items, ts) if items else []
+            if not active:
+                blocked = "午后复核时原行情条件已失效，不补单"
+        except OSError:
+            retry = "午后未取得可核对的行情，不补单"
     codes = {p["symbol"] for p in guard["decisions"] if p["action"] in ("buy", "sell")}
     books = {}
-    if codes and not blocked:
+    if codes and not blocked and not retry:
         with ThreadPoolExecutor(max_workers=4) as pool:
             books = dict(zip(sorted(codes), pool.map(lambda code: _book(code, now), sorted(codes))))
     # Always take the research lock before the simulation lock.
     with research.transaction(True) as db:
-        if not db.execute("SELECT 1 FROM paper_queue WHERE job=?", (job["id"],)).fetchone():
+        if not db.execute("SELECT 1 FROM paper_queue WHERE job=? AND payload=?",
+                          (job["id"], job["payload"])).fetchone():
             return False
+        if resume and not blocked and not retry:
+            # Conditions can expire or be withdrawn during the book request.
+            ts = int(now())
+            active = [
+                item for item in active if item["expires"] > ts
+                and item.get("_resumeCheck", {}).get("stamp", 0) >= resume
+                and research_worker.watch.allowed(db, item, ts)
+                and (item["kind"] != "position" or research_worker.positions.permitted(db, item, ts))
+            ]
+            if not active:
+                blocked = "午后复核时原行情条件已失效，不补单"
         with store.transaction(int(now())) as ledger:
             ts = int(now())
             store.expire(ledger, ts)
@@ -435,11 +501,32 @@ def drain(now=time.time):
             paused = set(guard.get("paused", []))
             paused.update(r[0] for r in db.execute(
                 "SELECT symbol FROM watches WHERE paper AND (status='paused' OR since>?)", (job["started"],)))
+            if resume and not blocked:
+                if job["symbol"] in paused:
+                    blocked = "该股复核已暂停或设置已变化"
+                elif codes and not retry:
+                    matched = _resumed_trigger(ledger, active, books.get(job["symbol"]), resume, ts)
+                    if matched is None:
+                        retry = "午后未取得有效盘口，不补单"
+                    elif not matched:
+                        blocked = "午后盘口已不满足原行情条件，不补单"
+                if retry and not blocked:
+                    # Give the opening feed time to catch up without delaying other reports.
+                    until = min(job["expires"], resume + _MAX_DELAY,
+                                resume + 360 - (job["finished"] - job["started"]))
+                    if ts < until:
+                        db.execute("UPDATE paper_queue SET payload=json_set(payload,'$.retryAt',?) WHERE job=?",
+                                   (min(ts + _RECHECK, until), job["id"]))
+                        return True
+                    blocked = retry
+                    books = {}
             for proposal in guard["decisions"] + guard["rejected"]:
                 reason = "该股复核已暂停或设置已变化" if proposal["symbol"] in paused else blocked
                 _record(ledger, job, guard, proposal, books.get(proposal["symbol"]), ts, reason)
             paper_validation.freeze(ledger,job)
             paper_messages.record(ledger, job)
             paper_evidence.capture(ledger,job,research.evidence(db,job["id"]),guard,books,ts)
+        if resume and not blocked and guard.get("pendingWatch"):
+            research_worker.apply_resumed_watch(db, job, guard, ts)
         db.execute("DELETE FROM paper_queue WHERE job=?", (job["id"],))
     return True

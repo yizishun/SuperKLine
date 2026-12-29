@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import statistics
 import time
 import uuid
 from contextlib import closing, contextmanager
@@ -10,15 +11,24 @@ import holdings
 from scan_feeds import market_for
 from tools.fetch import _canonical_market_symbol
 
+MAX_CODEX = 6
+MAX_SCREEN = 2
 DEFAULTS = dict(enabled=False, limit=30, reserve=6, screen=True, screenLimit=20,
-                focusLimit=None, exploreLimit=None)
+                focusLimit=None, exploreLimit=None, codexConcurrency=3, screenConcurrency=2)
 OPEN = ("screening", "queued")
 SCREEN_BATCH = 12
 SCREEN_INTERVAL = 300
-SCREEN_FAST = 90
-SCREEN_WAIT = 600
-SCREEN_QUEUE = 2
+SCREEN_FAST = 5
+SCREEN_WAIT = 60
+SCREEN_QUEUE = 20
+REPLACED = "候选池优先级较低，已淘汰"
+# A ten-point move already gets full price weight. Every four minutes of
+# waiting adds one point, capped so a stronger new lead can still get in.
+POOL_ORDER = """CASE WHEN priority='P2' AND expires<=? THEN expires END ASC NULLS LAST,
+                CASE WHEN priority='P2' THEN min(score,10.0)+min(2.5,max(0,?-created)/240.0) END DESC"""
 EXPIRED = "线索已过期"
+TOO_LATE = "剩余时间不足，未启动研究"
+TIME_BUFFER = 10
 BUDGET = "普通研究额度已用完"
 EXHAUSTED = "今日研究额度已用完"
 FOCUS_LIMIT = "重点研究额度已用完"
@@ -126,6 +136,9 @@ def transaction(write=False):
 def config(db):
     row = dict(db.execute("SELECT * FROM control").fetchone())
     row["settings"] = {**DEFAULTS, **json.loads(row["settings"])}
+    # Concurrency edits conflict with stale forms but need not invalidate an
+    # already-authorized report or its simulated-account checks.
+    row["policyRevision"] = row["settings"].pop("_policyRevision", row["revision"])
     return row
 
 
@@ -162,11 +175,19 @@ def split(limit, used, now):
                 releaseAt=release if now < release and afternoon and used < limit else 0)
 
 
-def budget(db, settings, now):
+def budget(db, settings, now, *, reserve_pending=False):
     start = day_start(now)
     calls, urgent, explored = db.execute("""SELECT count(*),count(*) FILTER (WHERE priority='P0'),
         count(*) FILTER (WHERE priority='P2') FROM jobs WHERE started>=? AND started<?""",
         (start, start+86400)).fetchone()
+    if reserve_pending:
+        # A worker has claimed a slot but Popen has not yet confirmed the
+        # charge. Do not publish these as calls or drop other jobs for them.
+        held = [row[0] for row in db.execute(
+            "SELECT priority FROM jobs WHERE status='running' AND started=0")]
+        calls += len(held)
+        urgent += held.count("P0")
+        explored += held.count("P2")
     remaining = max(0, settings["limit"] - calls)
     regular = min(remaining, max(0, settings["limit"] - settings["reserve"] - (calls - urgent)))
     caps = limits(settings)
@@ -193,6 +214,15 @@ def screen_budget(settings, used, now):
     result = split(settings["screenLimit"], used, now)
     result["reason"] = "" if result["available"] else SCREEN_MORNING if result["releaseAt"] else SCREEN_LIMIT
     return result
+
+
+def estimated_seconds(db, now):
+    """Recent wall time of completed single-symbol studies, without queueing or preflight."""
+    samples = [row[0] for row in db.execute(
+        """SELECT finished-started FROM jobs WHERE status='done' AND symbol<>'' AND started>0
+           AND finished BETWEEN ? AND ? AND finished-started BETWEEN 1 AND 240
+           ORDER BY finished DESC,id DESC LIMIT 30""", (now - 14*86400, now))]
+    return max(60, min(240, round(statistics.median(samples)))) if len(samples) >= 5 else 120
 
 
 def drop(db, now, reason, where, args=()):
@@ -222,6 +252,12 @@ def change(db, body, now):
     caps = ("focusLimit", "exploreLimit")
     if isinstance(s, dict) and not s.keys() & set(caps):
         s = dict(s, **{key: state["settings"][key] for key in caps})
+    if isinstance(s, dict):
+        s = dict(s)
+        for key, maximum in (("codexConcurrency", MAX_CODEX), ("screenConcurrency", MAX_SCREEN)):
+            s.setdefault(key, state["settings"][key])
+            if type(s[key]) is not int or not 1 <= s[key] <= maximum:
+                raise ValueError(f"并发数须为 1 至 {maximum} 的整数。")
     if (set(body) != {"op","settings","revision"} or body["op"] != "settings"
             or type(body["revision"]) is not int or not isinstance(s, dict) or s.keys() != DEFAULTS.keys()
             or any(type(s[k]) is not bool for k in ("enabled", "screen"))
@@ -235,6 +271,11 @@ def change(db, body, now):
         raise Conflict()
     if state["settings"] == s:
         return 0
+    def policy(settings):
+        return {k:v for k,v in dict(settings, **limits(settings)).items()
+                if k not in ("codexConcurrency", "screenConcurrency")}
+    if policy(state["settings"]) == policy(s):
+        s["_policyRevision"] = state["policyRevision"]
     db.execute("UPDATE control SET settings=?,revision=revision+1", (json.dumps(s),))
     if state["settings"]["enabled"] != s["enabled"]:
         # No retroactive dispatch of signals from before opt-in or while paused.
@@ -303,19 +344,31 @@ def recover(db, now):
     drop(db, now, EXPIRED, "expires<=?", (now,))
 
 
+def rebalance(db, now, urgent_until):
+    """Only compete for unclaimed exploration slots. Never evict P0/P1 or a running study."""
+    drop(db, now, EXPIRED, "priority='P2' AND expires<=?", (now,))
+    drop(db, now, REPLACED, """id IN (
+        SELECT id FROM jobs WHERE priority='P2' AND status='queued'
+        ORDER BY """ + POOL_ORDER + ",created,id LIMIT -1 OFFSET ?)", (urgent_until, now, SCREEN_QUEUE))
+
+
 def screen_pace(db, now):
     """Re-evaluate new arrivals during cooldown, including after a restart."""
     count, oldest, pending = db.execute("""SELECT
-        count(*) FILTER(WHERE status='screening'),
-        min(created) FILTER(WHERE status='screening'),
-        count(*) FILTER(WHERE priority='P2' AND (status='queued' OR (status='running' AND started=0)))
-        FROM jobs WHERE status IN ('screening','queued','running') AND expires>?""", (now,)).fetchone()
+        count(*) FILTER(WHERE status='screening' AND batch IS NULL),
+        min(created) FILTER(WHERE status='screening' AND batch IS NULL),
+        count(*) FILTER(WHERE priority='P2' AND status='queued')
+        FROM jobs LEFT JOIN screening_jobs ON jobs.id=screening_jobs.job
+        WHERE status IN ('screening','queued') AND expires>?""", (now,)).fetchone()
     waited = max(0, now - oldest) if count else 0
-    previous = db.execute("SELECT state FROM batches ORDER BY id DESC LIMIT 1").fetchone()
-    fast = (count >= SCREEN_BATCH or waited >= SCREEN_WAIT) and (not previous or previous[0] == "done")
-    return dict(waited=waited, interval=SCREEN_FAST if fast else SCREEN_INTERVAL,
-                pending=pending, full=pending >= SCREEN_QUEUE,
-                busy=bool(previous and previous[0] == "running"))
+    inflight, failures = db.execute("""SELECT count(*) FILTER(WHERE state='running'),
+        count(*) FILTER(WHERE state='failed' AND started>?) FROM batches""",
+        (now-SCREEN_INTERVAL,)).fetchone()
+    interval = SCREEN_FAST if count >= SCREEN_BATCH * 2 else 10
+    if failures or (count < SCREEN_BATCH and waited < SCREEN_WAIT):
+        interval = SCREEN_INTERVAL
+    return dict(waited=waited, interval=interval, pending=pending, capacity=SCREEN_QUEUE,
+                full=pending >= SCREEN_QUEUE, inFlight=inflight, busy=bool(inflight))
 
 
 def stats(db, settings, now):
@@ -348,6 +401,12 @@ def stats(db, settings, now):
     out["exploreReason"] = no_budget(out, "P2")
     out["dropReasons"] = [dict(row) for row in db.execute("""SELECT message reason,count(*) count
         FROM jobs WHERE status='dropped' AND finished>=? GROUP BY message ORDER BY count(*) DESC""",(start,))]
+    out["poolReplaced"] = sum(row["count"] for row in out["dropReasons"] if row["reason"] == REPLACED)
+    out["tooLate"] = sum(row["count"] for row in out["dropReasons"] if row["reason"] == TOO_LATE)
+    out["estimatedSeconds"] = estimated_seconds(db, now)
+    out["awaitingReopen"] = db.execute(
+        "SELECT count(*) FROM paper_queue WHERE json_extract(payload,'$.resumeAt')>?", (now,)
+    ).fetchone()[0]
     return out
 
 
@@ -364,7 +423,7 @@ def snapshot(now=None, *, code="", identity=0, selected=0, status="", kind=""):
                      for l in evidence(db,identity)]
             outcomes = [dict(r) for r in db.execute(
                 "SELECT symbol,message FROM watch_log WHERE source=? ORDER BY id", (identity,))]
-            return dict(item=item,report=report,leads=leads,outcomes=outcomes)
+            return dict(now=now,item=item,report=report,leads=leads,outcomes=outcomes)
         state = config(db)
         settings = state["settings"]
         data = stats(db, settings, now)
